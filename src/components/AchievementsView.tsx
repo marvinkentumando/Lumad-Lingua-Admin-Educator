@@ -1,13 +1,14 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { ACHIEVEMENT_ICON_NAMES, AchievementIcon } from '../lib/achievementIcons';
-import type { Achievement, LearnerUser } from '../types/lumad';
+import type { Achievement, AdminRole, LearnerUser } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
 interface AchievementsViewProps {
   achievements: Achievement[];
   users: LearnerUser[];
+  adminRole: AdminRole;
   onCreate: (achievement: Achievement) => Promise<void>;
   onUpdate: (achievementId: string, patch: Partial<Achievement>) => Promise<void>;
   onDelete: (achievementId: string) => Promise<void>;
@@ -16,6 +17,7 @@ interface AchievementsViewProps {
 export function AchievementsView({
   achievements,
   users,
+  adminRole,
   onCreate,
   onUpdate,
   onDelete,
@@ -115,15 +117,15 @@ export function AchievementsView({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="relative flex-1 max-w-sm min-w-[220px]">
           <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
             aria-hidden="true"
           />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search badges by title or ID..."
-            className="w-full rounded-md border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            placeholder="Search badges by title or description..."
+            className="brand-input w-full py-2 pl-10 pr-3 text-sm"
             aria-label="Search achievements"
           />
         </div>
@@ -131,16 +133,16 @@ export function AchievementsView({
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
         >
-          <Plus className="h-4 w-4" aria-hidden="true" />
+          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
           <span>New Badge</span>
         </button>
       </div>
 
       {sortedAchievements.length === 0 ? (
-        <div className="rounded-lg border border-slate-200 bg-white px-6 py-12 text-center">
-          <p className="text-sm text-slate-500">
+        <div className="brand-card px-6 py-12 text-center">
+          <p className="text-sm text-cream-text2">
             {achievements.length === 0
               ? 'No gamification badges defined yet.'
               : 'No badges match your search.'}
@@ -149,7 +151,7 @@ export function AchievementsView({
             <button
               type="button"
               onClick={openCreate}
-              className="mt-4 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800"
+              className="brand-btn-primary mt-4 px-4 py-2 text-sm"
             >
               Create First Badge
             </button>
@@ -161,23 +163,17 @@ export function AchievementsView({
             const unlockedCount = users.filter((u) => u.totalXp >= badge.xpRequirement).length;
 
             return (
-              <article
-                key={badge.achievementId}
-                className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-5"
-              >
+              <article key={badge.achievementId} className="brand-card flex flex-col justify-between p-5">
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-gold-300 bg-gold-100 text-gold-800">
                         <AchievementIcon iconName={badge.iconName} className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
-                        <h3 className="text-base font-semibold text-slate-900 truncate">
+                        <h3 className="font-display text-lg font-semibold text-cream-text truncate">
                           {badge.title}
                         </h3>
-                        <div className="font-mono text-xs text-slate-400 truncate">
-                          {badge.achievementId} · {badge.iconName}
-                        </div>
                       </div>
                     </div>
 
@@ -185,7 +181,7 @@ export function AchievementsView({
                       <button
                         type="button"
                         onClick={() => openEdit(badge)}
-                        className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-900"
+                        className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
                         aria-label={`Edit ${badge.title}`}
                       >
                         <Pencil className="h-4 w-4" />
@@ -193,7 +189,7 @@ export function AchievementsView({
                       <button
                         type="button"
                         onClick={() => setDeletingBadge(badge)}
-                        className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
                         aria-label={`Delete ${badge.title}`}
                       >
                         <Trash2 className="h-4 w-4" />
@@ -201,16 +197,18 @@ export function AchievementsView({
                     </div>
                   </div>
 
-                  <p className="mt-3 text-sm text-slate-600">{badge.description}</p>
+                  <p className="mt-3 text-sm text-cream-text2">{badge.description}</p>
                 </div>
 
-                <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
-                  <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                <div className="mt-4 flex items-center justify-between border-t border-cream-border/70 pt-3 text-xs">
+                  <span className="font-mono font-bold text-gold-800 tabular-nums">
                     Unlock at {badge.xpRequirement.toLocaleString()} XP
                   </span>
-                  <span className="font-mono text-slate-500 tabular-nums">
-                    {unlockedCount} / {users.length} learners earned
-                  </span>
+                  {adminRole === 'superAdmin' && (
+                    <span className="font-mono font-medium text-cream-text2 tabular-nums">
+                      {unlockedCount} / {users.length} learners earned
+                    </span>
+                  )}
                 </div>
               </article>
             );
@@ -221,17 +219,14 @@ export function AchievementsView({
       <SlideOverDrawer
         open={drawerOpen}
         title={editingBadge ? `Edit Badge: ${editingBadge.title}` : 'Create Achievement Badge'}
-        subtitle={
-          editingBadge
-            ? `Document ID: achievements/${editingBadge.achievementId}`
-            : 'Collection: achievements'
-        }
+        subtitle={editingBadge ? `ID: ${editingBadge.achievementId}` : 'New Achievement Badge'}
+        copyId={editingBadge?.achievementId}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="ach-id" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="ach-id" className="block text-xs font-bold text-cream-text">
                 Document ID (achievementId)
               </label>
               <input
@@ -242,13 +237,13 @@ export function AchievementsView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, achievementId: e.target.value }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-500"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
                 required
               />
             </div>
 
             <div>
-              <label htmlFor="ach-xp" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="ach-xp" className="block text-xs font-bold text-cream-text">
                 XP Requirement (xpRequirement)
               </label>
               <input
@@ -259,14 +254,14 @@ export function AchievementsView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, xpRequirement: Number(e.target.value) }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
                 required
               />
             </div>
           </div>
 
           <div>
-            <label htmlFor="ach-title" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="ach-title" className="block text-xs font-bold text-cream-text">
               Badge Title (title)
             </label>
             <input
@@ -274,13 +269,13 @@ export function AchievementsView({
               type="text"
               value={formState.title}
               onChange={(e) => setFormState((prev) => ({ ...prev, title: e.target.value }))}
-              className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               required
             />
           </div>
 
           <div>
-            <label htmlFor="ach-desc" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="ach-desc" className="block text-xs font-bold text-cream-text">
               Description (description)
             </label>
             <textarea
@@ -290,13 +285,13 @@ export function AchievementsView({
               onChange={(e) =>
                 setFormState((prev) => ({ ...prev, description: e.target.value }))
               }
-              className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
             />
           </div>
 
           <div>
-            <span className="block text-xs font-medium text-slate-700">
-              Icon (iconName: <span className="font-mono">{formState.iconName}</span>)
+            <span className="block text-xs font-bold text-cream-text">
+              Icon (iconName: <span className="font-mono font-normal text-cream-text2">{formState.iconName}</span>)
             </span>
             <div className="mt-2 grid grid-cols-6 gap-2">
               {ACHIEVEMENT_ICON_NAMES.map((name) => {
@@ -306,10 +301,10 @@ export function AchievementsView({
                     key={name}
                     type="button"
                     onClick={() => setFormState((prev) => ({ ...prev, iconName: name }))}
-                    className={`flex flex-col items-center justify-center gap-1 rounded-md border p-2.5 text-[11px] transition-colors ${
+                    className={`flex flex-col items-center justify-center gap-1 rounded-[12px] border p-2.5 text-[11px] transition-colors ${
                       selected
-                        ? 'border-emerald-700 bg-emerald-50 text-emerald-800'
-                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        ? 'border-gold-600 bg-gold-100 text-gold-900'
+                        : 'border-cream-border bg-cream-surface text-cream-text2 hover:bg-gold-50 hover:text-cream-text'
                     }`}
                     title={name}
                   >
@@ -321,23 +316,26 @@ export function AchievementsView({
           </div>
 
           {formError && (
-            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+            <p
+              className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-sm font-medium text-semantic-red-dark"
+              role="alert"
+            >
               {formError}
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+          <div className="flex items-center justify-end gap-3 border-t border-cream-border/70 pt-4">
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
-              className="rounded-md border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="brand-btn-secondary px-4 py-2 text-sm"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+              className="brand-btn-primary px-4 py-2 text-sm disabled:opacity-50"
             >
               {saving ? 'Saving...' : editingBadge ? 'Update Badge' : 'Create Badge'}
             </button>

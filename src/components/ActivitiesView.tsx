@@ -1,5 +1,16 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, Check, Pencil, Plus, Search, Trash2, Volume2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
 import {
   ACTIVITY_TYPES,
   type ActivityType,
@@ -48,6 +59,57 @@ export function ActivitiesView({
 
   const [newOptionText, setNewOptionText] = useState('');
   const [newTokenText, setNewTokenText] = useState('');
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const handlePlayAudio = (activity: LearningActivity) => {
+    const path = activity.audioAssetPath.trim();
+    if (!path) return;
+
+    audioRef.current?.pause();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    const speakFallback = () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const text = activity.targetMansaka.trim() || activity.questionText.trim();
+        if (!text) return;
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = 0.88;
+        utterance.onend = () => setPlayingId(null);
+        utterance.onerror = () => setPlayingId(null);
+        setPlayingId(activity.activityId);
+        window.speechSynthesis.speak(utterance);
+      }
+    };
+
+    if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('/')) {
+      const audio = new Audio(path);
+      audioRef.current = audio;
+      setPlayingId(activity.activityId);
+      audio.onended = () => setPlayingId(null);
+      audio.onerror = () => {
+        setPlayingId(null);
+        speakFallback();
+      };
+      void audio.play().catch(() => {
+        setPlayingId(null);
+        speakFallback();
+      });
+    } else {
+      speakFallback();
+    }
+  };
 
   useEffect(() => {
     setLessonFilter(initialLessonFilter);
@@ -311,7 +373,7 @@ export function ActivitiesView({
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
           <div className="relative flex-1 max-w-xs min-w-[200px]">
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
               aria-hidden="true"
             />
             <input
@@ -319,7 +381,7 @@ export function ActivitiesView({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search question or Mansaka target..."
-              className="w-full rounded-md border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+              className="brand-input w-full py-2 pl-10 pr-3 text-sm"
               aria-label="Search learning activities"
             />
           </div>
@@ -328,7 +390,7 @@ export function ActivitiesView({
             value={lessonFilter}
             onChange={(e) => setLessonFilter(e.target.value)}
             aria-label="Filter activities by lesson"
-            className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            className="brand-input px-3.5 py-2 text-sm font-medium"
           >
             <option value="all">All Lessons ({activities.length})</option>
             {lessons.map((l) => {
@@ -346,7 +408,7 @@ export function ActivitiesView({
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
             aria-label="Filter activities by exercise type"
-            className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            className="brand-input px-3.5 py-2 text-sm font-medium"
           >
             <option value="all">All Types</option>
             {ACTIVITY_TYPES.map((t) => (
@@ -360,16 +422,16 @@ export function ActivitiesView({
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
         >
-          <Plus className="h-4 w-4" aria-hidden="true" />
+          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
           <span>New Activity</span>
         </button>
       </div>
 
       {filteredActivities.length === 0 ? (
-        <div className="rounded-lg border border-slate-200 bg-white px-6 py-12 text-center">
-          <p className="text-sm text-slate-500">
+        <div className="brand-card px-6 py-12 text-center">
+          <p className="text-sm text-cream-text2">
             {activities.length === 0
               ? 'No learning activities created yet.'
               : 'No activities match the current filters.'}
@@ -378,62 +440,88 @@ export function ActivitiesView({
             <button
               type="button"
               onClick={openCreate}
-              className="mt-4 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800"
+              className="brand-btn-primary mt-4 px-4 py-2 text-sm"
             >
               Create First Activity
             </button>
           )}
         </div>
       ) : (
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <div className="divide-y divide-slate-200">
+        <div className="brand-card overflow-hidden">
+          <div className="divide-y divide-cream-border/60">
             {filteredActivities.map((activity) => {
               const lesson = lessonMap.get(activity.lessonId);
               const unit = lesson ? unitMap.get(lesson.unitId) : undefined;
+              const expectsAudio =
+                activity.type === 'listeningExercise' ||
+                activity.type === 'pronunciationPractice';
+              const hasAudio = activity.audioAssetPath.trim().length > 0;
 
               return (
                 <div
                   key={activity.activityId}
-                  className="flex flex-col justify-between gap-4 p-5 transition-colors hover:bg-slate-50/70 lg:flex-row lg:items-start"
+                  className="flex flex-col justify-between gap-4 p-5 transition-colors hover:bg-gold-50/70 lg:flex-row lg:items-start"
                 >
                   <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      <span className="font-medium text-emerald-700">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-cream-text2">
+                      <span className="font-bold text-forest-500">
                         {TYPE_LABEL_MAP[activity.type] ?? activity.type}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span>
-                        {unit ? `Unit ${unit.unitNumber}` : ''} {lesson ? `/ ${lesson.title}` : activity.lessonId}
+                      <span className="font-medium">
+                        {unit ? `Unit ${unit.unitNumber} · ` : ''}
+                        {lesson ? lesson.title : 'Unassigned Lesson'}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono text-slate-400">{activity.activityId}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono font-medium text-slate-700 tabular-nums">
+                      <span className="font-mono font-bold text-gold-800 tabular-nums">
                         +{activity.xpReward} XP
                       </span>
                     </div>
 
-                    <div className="text-sm font-semibold text-slate-900">{activity.questionText}</div>
-
-                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-slate-600">
-                      {activity.targetMansaka && (
-                        <div>
-                          <span className="text-slate-400">Target Mansaka:</span>{' '}
-                          <span className="font-medium text-slate-800">{activity.targetMansaka}</span>
-                        </div>
-                      )}
-                      {activity.audioAssetPath && (
-                        <div className="inline-flex items-center gap-1 font-mono text-slate-500">
-                          <Volume2 className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                          <span>{activity.audioAssetPath}</span>
-                        </div>
-                      )}
+                    <div className="font-display text-base font-semibold text-cream-text">
+                      {activity.questionText}
                     </div>
 
+                    {(activity.targetMansaka || expectsAudio) && (
+                      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-cream-text2">
+                        {activity.targetMansaka && (
+                          <div>
+                            <span>Target Mansaka:</span>{' '}
+                            <span className="font-semibold text-cream-text">
+                              {activity.targetMansaka}
+                            </span>
+                          </div>
+                        )}
+                        {expectsAudio &&
+                          (hasAudio ? (
+                            <button
+                              type="button"
+                              onClick={() => handlePlayAudio(activity)}
+                              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-[12px] border px-3 py-1.5 text-xs font-bold transition-colors ${
+                                playingId === activity.activityId
+                                  ? 'border-forest-300 bg-forest-50 text-forest-500'
+                                  : 'border-cream-border bg-cream-surface text-cream-text hover:bg-gold-50 hover:text-forest-500'
+                              }`}
+                              title="Play pronunciation audio"
+                            >
+                              <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                {playingId === activity.activityId ? 'Playing...' : 'Play Audio'}
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-xs font-bold text-terracotta">
+                              <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Audio Missing</span>
+                            </span>
+                          ))}
+                      </div>
+                    )}
+
                     {activity.type === 'wordArrangement' && activity.correctArrangement.length > 0 && (
-                      <div className="pt-1 text-xs text-slate-600">
-                        <span className="text-slate-400">Correct order:</span>{' '}
-                        <span className="font-mono text-slate-800">
+                      <div className="pt-1 text-xs text-cream-text2">
+                        <span>Correct order:</span>{' '}
+                        <span className="font-mono font-medium text-cream-text">
                           {activity.correctArrangement.join(' → ')}
                         </span>
                       </div>
@@ -450,7 +538,9 @@ export function ActivitiesView({
                               <span
                                 key={`${activity.activityId}_opt_${idx}`}
                                 className={`inline-flex items-center gap-1 ${
-                                  isCorrect ? 'font-semibold text-emerald-700' : 'text-slate-500'
+                                  isCorrect
+                                    ? 'font-bold text-semantic-green-dark'
+                                    : 'text-cream-text2'
                                 }`}
                               >
                                 {isCorrect && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -467,7 +557,7 @@ export function ActivitiesView({
                     <button
                       type="button"
                       onClick={() => openEdit(activity)}
-                      className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                      className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
                       aria-label={`Edit activity ${activity.activityId}`}
                     >
                       <Pencil className="h-4 w-4" />
@@ -475,7 +565,7 @@ export function ActivitiesView({
                     <button
                       type="button"
                       onClick={() => setDeletingActivity(activity)}
-                      className="rounded-md p-2 text-slate-500 hover:bg-red-50 hover:text-red-600"
+                      className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
                       aria-label={`Delete activity ${activity.activityId}`}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -497,15 +587,16 @@ export function ActivitiesView({
         }
         subtitle={
           editingActivity
-            ? `learning_activities/${editingActivity.activityId} · ${TYPE_LABEL_MAP[formState.type]}`
-            : `Collection: learning_activities · ${TYPE_LABEL_MAP[formState.type]}`
+            ? `ID: ${editingActivity.activityId} · ${TYPE_LABEL_MAP[formState.type]}`
+            : `Type: ${TYPE_LABEL_MAP[formState.type]}`
         }
+        copyId={editingActivity?.activityId}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="act-id" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="act-id" className="block text-xs font-bold text-cream-text">
                 Document ID (activityId)
               </label>
               <input
@@ -516,13 +607,13 @@ export function ActivitiesView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, activityId: e.target.value }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-500"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
                 required
               />
             </div>
 
             <div>
-              <label htmlFor="act-lesson" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="act-lesson" className="block text-xs font-bold text-cream-text">
                 Parent Lesson (lessonId)
               </label>
               <select
@@ -531,7 +622,7 @@ export function ActivitiesView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, lessonId: e.target.value }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
                 required
               >
                 <option value="">Select lesson</option>
@@ -546,14 +637,14 @@ export function ActivitiesView({
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="act-type" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="act-type" className="block text-xs font-bold text-cream-text">
                 Activity Type (type)
               </label>
               <select
                 id="act-type"
                 value={formState.type}
                 onChange={(e) => handleTypeChange(e.target.value as ActivityType)}
-                className="mt-1.5 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               >
                 {ACTIVITY_TYPES.map((t) => (
                   <option key={t.value} value={t.value}>
@@ -564,7 +655,7 @@ export function ActivitiesView({
             </div>
 
             <div>
-              <label htmlFor="act-xp" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="act-xp" className="block text-xs font-bold text-cream-text">
                 XP Reward (xpReward)
               </label>
               <input
@@ -575,13 +666,13 @@ export function ActivitiesView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, xpReward: Number(e.target.value) }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
               />
             </div>
           </div>
 
           <div>
-            <label htmlFor="act-question" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="act-question" className="block text-xs font-bold text-cream-text">
               {isPronunciationEditor
                 ? 'Speaking Instruction (questionText)'
                 : isArrangementEditor
@@ -595,14 +686,14 @@ export function ActivitiesView({
               onChange={(e) =>
                 setFormState((prev) => ({ ...prev, questionText: e.target.value }))
               }
-              className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               required
             />
           </div>
 
           <div className={`grid grid-cols-1 gap-4 ${isAudioEditor ? 'sm:grid-cols-2' : ''}`}>
             <div>
-              <label htmlFor="act-mansaka" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="act-mansaka" className="block text-xs font-bold text-cream-text">
                 {isPronunciationEditor
                   ? 'Target Mansaka Phrase to Speak (targetMansaka)'
                   : 'Target Mansaka (targetMansaka)'}
@@ -616,13 +707,13 @@ export function ActivitiesView({
                 }
                 placeholder="e.g., Maayad na allaw"
                 required={isPronunciationEditor}
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               />
             </div>
 
             {isAudioEditor && (
               <div>
-                <label htmlFor="act-audio" className="block text-xs font-medium text-slate-700">
+                <label htmlFor="act-audio" className="block text-xs font-bold text-cream-text">
                   Audio Asset Path (audioAssetPath)
                 </label>
                 <input
@@ -633,23 +724,23 @@ export function ActivitiesView({
                     setFormState((prev) => ({ ...prev, audioAssetPath: e.target.value }))
                   }
                   placeholder="assets/audio/greetings/..."
-                  className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900"
+                  className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
                 />
               </div>
             )}
           </div>
 
           {isChoiceEditor && (
-            <div className="border-t border-slate-200 pt-4">
+            <div className="border-t border-cream-border/70 pt-4">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-800">
+                <span className="text-xs font-bold text-cream-text">
                   {formState.type === 'wordMatching'
                     ? 'Matching Choices & Correct Match'
                     : formState.type === 'listeningExercise'
                       ? 'Listening Choices & Correct Option'
                       : 'Multiple Choice Options & Correct Answer'}
                 </span>
-                <span className="text-xs text-slate-500">Select radio for correct answer</span>
+                <span className="text-xs text-cream-text2">Select radio for correct answer</span>
               </div>
 
               <div className="mt-2.5 space-y-2">
@@ -663,7 +754,7 @@ export function ActivitiesView({
                         setFormState((prev) => ({ ...prev, correctOptionIndex: idx }))
                       }
                       aria-label={`Mark option ${idx + 1} as correct`}
-                      className="h-4 w-4 text-emerald-700 focus:ring-emerald-700"
+                      className="h-4 w-4 accent-forest-500"
                     />
                     <input
                       type="text"
@@ -676,12 +767,12 @@ export function ActivitiesView({
                           options: prev.options.map((item, i) => (i === idx ? val : item)),
                         }));
                       }}
-                      className="flex-1 rounded-md border border-slate-200 px-3 py-1.5 text-sm text-slate-900"
+                      className="brand-input flex-1 px-3 py-1.5 text-sm"
                     />
                     <button
                       type="button"
                       onClick={() => handleRemoveOption(idx)}
-                      className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600"
+                      className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
                       aria-label={`Remove option ${idx + 1}`}
                     >
                       <X className="h-4 w-4" />
@@ -701,12 +792,12 @@ export function ActivitiesView({
                       }
                     }}
                     placeholder="Add an option..."
-                    className="flex-1 rounded-md border border-slate-200 px-3 py-1.5 text-sm text-slate-900"
+                    className="brand-input flex-1 px-3 py-1.5 text-sm"
                   />
                   <button
                     type="button"
                     onClick={handleAddOption}
-                    className="whitespace-nowrap rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                    className="brand-btn-secondary whitespace-nowrap px-3.5 py-1.5 text-xs"
                   >
                     Add Option
                   </button>
@@ -716,16 +807,16 @@ export function ActivitiesView({
           )}
 
           {isArrangementEditor && (
-            <div className="space-y-4 border-t border-slate-200 pt-4">
+            <div className="space-y-4 border-t border-cream-border/70 pt-4">
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-800">
+                  <span className="text-xs font-bold text-cream-text">
                     Correct Word Sequence (correctArrangement)
                   </span>
                   <button
                     type="button"
                     onClick={handleSplitTargetToTokens}
-                    className="whitespace-nowrap text-xs font-medium text-emerald-700 hover:text-emerald-800"
+                    className="whitespace-nowrap text-xs font-bold text-forest-500 hover:text-forest-400"
                   >
                     Split targetMansaka
                   </button>
@@ -734,7 +825,7 @@ export function ActivitiesView({
                 <div className="mt-2.5 space-y-2">
                   {formState.correctArrangement.map((token, idx) => (
                     <div key={`token_${idx}`} className="flex items-center gap-2">
-                      <span className="w-6 text-right font-mono text-xs text-slate-400 tabular-nums">
+                      <span className="w-6 text-right font-mono text-xs text-cream-text2 tabular-nums">
                         {idx + 1}.
                       </span>
                       <input
@@ -749,13 +840,13 @@ export function ActivitiesView({
                             ),
                           }));
                         }}
-                        className="flex-1 rounded-md border border-slate-200 px-3 py-1.5 font-mono text-sm text-slate-900"
+                        className="brand-input flex-1 px-3 py-1.5 font-mono text-sm"
                       />
                       <button
                         type="button"
                         onClick={() => handleMoveToken(idx, -1)}
                         disabled={idx === 0}
-                        className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                        className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
                         aria-label="Move word up"
                       >
                         <ArrowUp className="h-3.5 w-3.5" />
@@ -764,7 +855,7 @@ export function ActivitiesView({
                         type="button"
                         onClick={() => handleMoveToken(idx, 1)}
                         disabled={idx === formState.correctArrangement.length - 1}
-                        className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                        className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
                         aria-label="Move word down"
                       >
                         <ArrowDown className="h-3.5 w-3.5" />
@@ -772,7 +863,7 @@ export function ActivitiesView({
                       <button
                         type="button"
                         onClick={() => handleRemoveToken(idx)}
-                        className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600"
+                        className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
                         aria-label="Remove word"
                       >
                         <X className="h-4 w-4" />
@@ -792,12 +883,12 @@ export function ActivitiesView({
                         }
                       }}
                       placeholder="Add word token in correct order..."
-                      className="flex-1 rounded-md border border-slate-200 px-3 py-1.5 font-mono text-sm text-slate-900"
+                      className="brand-input flex-1 px-3 py-1.5 font-mono text-sm"
                     />
                     <button
                       type="button"
                       onClick={handleAddToken}
-                      className="whitespace-nowrap rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                      className="brand-btn-secondary whitespace-nowrap px-3.5 py-1.5 text-xs"
                     >
                       Add Token
                     </button>
@@ -807,7 +898,7 @@ export function ActivitiesView({
 
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-800">
+                  <span className="text-xs font-bold text-cream-text">
                     Shuffled Word Bank (options)
                   </span>
                   <button
@@ -818,7 +909,7 @@ export function ActivitiesView({
                         options: [...prev.correctArrangement].sort(() => Math.random() - 0.5),
                       }))
                     }
-                    className="whitespace-nowrap text-xs font-medium text-emerald-700 hover:text-emerald-800"
+                    className="whitespace-nowrap text-xs font-bold text-forest-500 hover:text-forest-400"
                   >
                     Shuffle from sequence
                   </button>
@@ -836,12 +927,12 @@ export function ActivitiesView({
                             options: prev.options.map((item, i) => (i === idx ? val : item)),
                           }));
                         }}
-                        className="flex-1 rounded-md border border-slate-200 px-3 py-1.5 font-mono text-sm text-slate-900"
+                        className="brand-input flex-1 px-3 py-1.5 font-mono text-sm"
                       />
                       <button
                         type="button"
                         onClick={() => handleRemoveOption(idx)}
-                        className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600"
+                        className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
                         aria-label={`Remove word bank token ${idx + 1}`}
                       >
                         <X className="h-4 w-4" />
@@ -860,12 +951,12 @@ export function ActivitiesView({
                         }
                       }}
                       placeholder="Add word bank or distractor token..."
-                      className="flex-1 rounded-md border border-slate-200 px-3 py-1.5 font-mono text-sm text-slate-900"
+                      className="brand-input flex-1 px-3 py-1.5 font-mono text-sm"
                     />
                     <button
                       type="button"
                       onClick={handleAddOption}
-                      className="whitespace-nowrap rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                      className="brand-btn-secondary whitespace-nowrap px-3.5 py-1.5 text-xs"
                     >
                       Add Word
                     </button>
@@ -876,23 +967,26 @@ export function ActivitiesView({
           )}
 
           {formError && (
-            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+            <p
+              className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-sm font-medium text-semantic-red-dark"
+              role="alert"
+            >
               {formError}
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+          <div className="flex items-center justify-end gap-3 border-t border-cream-border/70 pt-4">
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
-              className="rounded-md border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="brand-btn-secondary px-4 py-2 text-sm"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+              className="brand-btn-primary px-4 py-2 text-sm disabled:opacity-50"
             >
               {saving ? 'Saving...' : editingActivity ? 'Update Activity' : 'Create Activity'}
             </button>

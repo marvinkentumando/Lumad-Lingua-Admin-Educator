@@ -83,41 +83,40 @@ export function ProgressView({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="relative flex-1 max-w-sm min-w-[220px]">
           <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
             aria-hidden="true"
           />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter telemetry by learner name or UID..."
-            className="w-full rounded-md border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            placeholder="Filter telemetry by learner name or email..."
+            className="brand-input w-full py-2 pl-10 pr-3 text-sm"
             aria-label="Search learner progress telemetry"
           />
         </div>
-        <div className="text-xs font-mono text-slate-500 tabular-nums">
+        <div className="text-xs font-mono font-medium text-cream-text2 tabular-nums">
           Showing {filteredProgress.length} of {progressList.length} learner telemetry records
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+      <div className="brand-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+              <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
                 <th className="px-4 py-3">Learner</th>
-                <th className="px-4 py-3">Document ID (userId)</th>
                 <th className="px-4 py-3 text-right">Lessons Completed</th>
                 <th className="px-4 py-3 text-right">Avg Stars</th>
                 <th className="px-4 py-3">Overall Mastery</th>
                 <th className="px-4 py-3 text-right">Inspect</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-cream-border/60">
               {filteredProgress.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-slate-500">
-                    No user_progress telemetry records found.
+                  <td colSpan={5} className="px-4 py-12 text-center text-sm text-cream-text2">
+                    No learner mastery telemetry records found.
                   </td>
                 </tr>
               ) : (
@@ -130,31 +129,30 @@ export function ProgressView({
                       : '0.0';
 
                   return (
-                    <tr key={prog.userId} className="transition-colors hover:bg-slate-50">
+                    <tr key={prog.userId} className="transition-colors hover:bg-gold-50">
                       <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">
+                        <div className="font-semibold text-cream-text">
                           {user ? user.name : 'Unknown Learner'}
                         </div>
-                        <div className="text-xs text-slate-500">{user?.email ?? '—'}</div>
+                        <div className="text-xs text-cream-text2">{user?.email ?? '—'}</div>
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-500">{prog.userId}</td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-800 tabular-nums">
+                      <td className="px-4 py-3 text-right font-mono font-medium text-cream-text tabular-nums">
                         {prog.totalLessonsCompleted} / {lessons.length}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-800 tabular-nums">
+                      <td className="px-4 py-3 text-right font-mono font-bold text-gold-800 tabular-nums">
                         {avgStars} / 3.0
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3 min-w-[160px]">
-                          <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
+                          <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-cream-tint">
                             <div
-                              className="h-full bg-emerald-700 transition-all"
+                              className="h-full rounded-full bg-forest-500 transition-all"
                               style={{
                                 width: `${Math.min(100, Math.max(0, prog.overallMasteryPercentage))}%`,
                               }}
                             />
                           </div>
-                          <span className="w-10 text-right font-mono text-xs font-semibold text-slate-800 tabular-nums">
+                          <span className="w-10 text-right font-mono text-xs font-bold text-cream-text tabular-nums">
                             {prog.overallMasteryPercentage}%
                           </span>
                         </div>
@@ -163,7 +161,7 @@ export function ProgressView({
                         <button
                           type="button"
                           onClick={() => setSelectedProgress(prog)}
-                          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs text-forest-500"
                         >
                           <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Lesson Stars</span>
@@ -178,37 +176,40 @@ export function ProgressView({
         </div>
       </div>
 
-      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="border-b border-slate-200 px-5 py-4">
-          <h2 className="text-base font-semibold text-slate-900">Per-Lesson Completion Telemetry</h2>
-          <p className="mt-0.5 text-xs text-slate-500">
+      <section className="brand-card overflow-hidden">
+        <div className="border-b border-cream-border bg-cream-tint/40 px-5 py-4">
+          <h2 className="font-display text-lg font-semibold text-cream-text">
+            Per-Lesson Completion Telemetry
+          </h2>
+          <p className="mt-0.5 text-xs text-cream-text2">
             Aggregated completions and mean star ratings across all learners.
           </p>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+              <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
                 <th className="px-4 py-3">Lesson</th>
                 <th className="px-4 py-3 text-right">Completed Learners</th>
                 <th className="px-4 py-3 text-right">Completion Rate</th>
                 <th className="px-4 py-3 text-right">Mean Star Rating</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-cream-border/60">
               {lessonMetrics.map(({ lesson, completions, avgStars, completionRate }) => (
-                <tr key={lesson.lessonId} className="hover:bg-slate-50">
+                <tr key={lesson.lessonId} className="transition-colors hover:bg-gold-50">
                   <td className="px-4 py-3">
-                    <div className="font-medium text-slate-900">{lesson.title}</div>
-                    <div className="font-mono text-[11px] text-slate-400">{lesson.lessonId}</div>
+                    <div className="font-display text-base font-semibold text-cream-text">
+                      {lesson.title}
+                    </div>
                   </td>
-                  <td className="px-4 py-3 text-right font-mono text-slate-800 tabular-nums">
+                  <td className="px-4 py-3 text-right font-mono font-medium text-cream-text tabular-nums">
                     {completions} / {progressList.length}
                   </td>
-                  <td className="px-4 py-3 text-right font-mono text-slate-800 tabular-nums">
+                  <td className="px-4 py-3 text-right font-mono font-semibold text-forest-500 tabular-nums">
                     {completionRate}%
                   </td>
-                  <td className="px-4 py-3 text-right font-mono text-amber-700 tabular-nums">
+                  <td className="px-4 py-3 text-right font-mono font-bold text-gold-800 tabular-nums">
                     {avgStars}
                   </td>
                 </tr>
@@ -221,31 +222,34 @@ export function ProgressView({
       <SlideOverDrawer
         open={Boolean(selectedProgress)}
         title={selectedUser ? `${selectedUser.name} — Mastery` : 'Learner Mastery Breakdown'}
-        subtitle={selectedProgress ? `Document ID: user_progress/${selectedProgress.userId}` : undefined}
+        subtitle={selectedProgress ? `ID: ${selectedProgress.userId}` : undefined}
+        copyId={selectedProgress?.userId}
         onClose={() => setSelectedProgress(null)}
       >
         {selectedProgress && (
           <div className="space-y-6">
-            <div className="grid grid-cols-2 gap-4 rounded-md border border-slate-200 bg-slate-50 p-4">
+            <div className="grid grid-cols-2 gap-4 rounded-[20px] border border-cream-border bg-cream-tint/50 p-4">
               <div>
-                <div className="text-xs text-slate-500">Total Lessons Completed</div>
-                <div className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
+                <div className="text-xs font-semibold text-cream-text2">
+                  Total Lessons Completed
+                </div>
+                <div className="mt-1 font-display text-2xl font-bold text-cream-text tabular-nums">
                   {selectedProgress.totalLessonsCompleted}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">Overall Mastery</div>
-                <div className="mt-1 font-mono text-xl font-semibold text-emerald-700 tabular-nums">
+                <div className="text-xs font-semibold text-cream-text2">Overall Mastery</div>
+                <div className="mt-1 font-display text-2xl font-bold text-semantic-green-dark tabular-nums">
                   {selectedProgress.overallMasteryPercentage}%
                 </div>
               </div>
             </div>
 
             <div>
-              <h3 className="text-sm font-semibold text-slate-900">
+              <h3 className="font-display text-base font-semibold text-cream-text">
                 Lesson Stars &amp; Completed Lessons
               </h3>
-              <div className="mt-3 divide-y divide-slate-100 rounded-md border border-slate-200">
+              <div className="mt-3 divide-y divide-cream-border/60 rounded-[20px] border border-cream-border bg-cream-surface">
                 {lessons.map((lesson) => {
                   const completed = selectedProgress.completedLessonIds.includes(lesson.lessonId);
                   const stars = selectedProgress.lessonStars[lesson.lessonId] ?? 0;
@@ -259,16 +263,16 @@ export function ProgressView({
                         <div className="flex items-center gap-2">
                           <CheckCircle2
                             className={`h-4 w-4 shrink-0 ${
-                              completed ? 'text-emerald-700' : 'text-slate-300'
+                              completed ? 'text-semantic-green' : 'text-cream-border'
                             }`}
                             aria-hidden="true"
                           />
-                          <span className="text-sm font-medium text-slate-900 truncate">
+                          <span className="text-sm font-semibold text-cream-text truncate">
                             {lesson.title}
                           </span>
                         </div>
-                        <div className="ml-6 font-mono text-[11px] text-slate-400">
-                          {lesson.lessonId} · {completed ? 'Completed' : 'Pending'}
+                        <div className="ml-6 text-xs text-cream-text2">
+                          {completed ? 'Completed' : 'Pending'}
                         </div>
                       </div>
 
@@ -278,8 +282,8 @@ export function ProgressView({
                             key={n}
                             className={`h-4 w-4 ${
                               n <= stars
-                                ? 'fill-amber-400 text-amber-500'
-                                : 'text-slate-200'
+                                ? 'fill-gold-500 text-gold-700'
+                                : 'text-cream-border'
                             }`}
                             aria-hidden="true"
                           />

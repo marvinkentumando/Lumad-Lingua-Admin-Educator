@@ -152,15 +152,15 @@ export function LessonsView({
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
           <div className="relative flex-1 max-w-sm min-w-[220px]">
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
               aria-hidden="true"
             />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search lessons by title or ID..."
-              className="w-full rounded-md border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+              placeholder="Search lessons by title or description..."
+              className="brand-input w-full py-2 pl-10 pr-3 text-sm"
               aria-label="Search lessons"
             />
           </div>
@@ -169,7 +169,7 @@ export function LessonsView({
             value={unitFilter}
             onChange={(e) => setUnitFilter(e.target.value)}
             aria-label="Filter lessons by learning unit"
-            className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            className="brand-input px-3.5 py-2 text-sm font-medium"
           >
             <option value="all">All Units ({lessons.length})</option>
             {sortedUnits.map((u) => (
@@ -183,18 +183,18 @@ export function LessonsView({
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
         >
-          <Plus className="h-4 w-4" aria-hidden="true" />
+          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
           <span>New Lesson</span>
         </button>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+      <div className="brand-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+              <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
                 <th className="px-4 py-3">Order</th>
                 <th className="px-4 py-3">Lesson Title &amp; Description</th>
                 <th className="px-4 py-3">Parent Unit</th>
@@ -203,17 +203,17 @@ export function LessonsView({
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-cream-border/60">
               {filteredLessons.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-slate-500">
+                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
                     {lessons.length === 0 ? (
                       <div className="space-y-3">
                         <p>No lessons have been created yet.</p>
                         <button
                           type="button"
                           onClick={openCreate}
-                          className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800"
+                          className="brand-btn-primary px-4 py-2 text-sm"
                         >
                           Create First Lesson
                         </button>
@@ -229,33 +229,34 @@ export function LessonsView({
                   const actCount = activities.filter((a) => a.lessonId === lesson.lessonId).length;
 
                   return (
-                    <tr key={lesson.lessonId} className="transition-colors hover:bg-slate-50">
-                      <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-700 tabular-nums">
+                    <tr key={lesson.lessonId} className="transition-colors hover:bg-gold-50">
+                      <td className="px-4 py-3 font-mono text-xs font-semibold text-cream-text2 tabular-nums">
                         #{lesson.lessonOrder}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{lesson.title}</div>
-                        <div className="mt-0.5 text-xs text-slate-500 line-clamp-1">
-                          {lesson.description}
+                        <div className="font-display text-base font-semibold text-cream-text">
+                          {lesson.title}
                         </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-slate-400">
-                          {lesson.lessonId}
+                        <div className="mt-0.5 text-xs text-cream-text2 line-clamp-1">
+                          {lesson.description}
                         </div>
                       </td>
                       <td className="px-4 py-3">
                         {unit ? (
-                          <div className="text-xs text-slate-700">
-                            <span className="font-mono font-medium">Unit {unit.unitNumber}</span> ·{' '}
-                            {unit.title}
+                          <div className="text-xs font-medium text-cream-text">
+                            <span className="font-mono font-semibold text-forest-500">
+                              Unit {unit.unitNumber}
+                            </span>{' '}
+                            · {unit.title}
                           </div>
                         ) : (
-                          <span className="font-mono text-xs text-amber-700">{lesson.unitId}</span>
+                          <span className="text-xs font-bold text-terracotta">Unassigned Unit</span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
+                      <td className="px-4 py-3 text-right font-mono text-cream-text tabular-nums">
                         {actCount}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-medium text-emerald-700 tabular-nums">
+                      <td className="px-4 py-3 text-right font-mono font-bold text-semantic-green-dark tabular-nums">
                         +{lesson.xpReward} XP
                       </td>
                       <td className="px-4 py-3 text-right">
@@ -263,7 +264,7 @@ export function LessonsView({
                           <button
                             type="button"
                             onClick={() => onOpenLessonActivities(lesson.lessonId)}
-                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                            className="brand-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-3 py-1.5 text-xs text-forest-500"
                           >
                             <span>Exercises</span>
                             <ArrowRight className="h-3 w-3" aria-hidden="true" />
@@ -271,7 +272,7 @@ export function LessonsView({
                           <button
                             type="button"
                             onClick={() => openEdit(lesson)}
-                            className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
                             aria-label={`Edit ${lesson.title}`}
                           >
                             <Pencil className="h-4 w-4" />
@@ -279,7 +280,7 @@ export function LessonsView({
                           <button
                             type="button"
                             onClick={() => setDeletingLesson(lesson)}
-                            className="rounded-md p-2 text-slate-500 hover:bg-red-50 hover:text-red-600"
+                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
                             aria-label={`Delete ${lesson.title}`}
                           >
                             <Trash2 className="h-4 w-4" />
@@ -298,15 +299,14 @@ export function LessonsView({
       <SlideOverDrawer
         open={drawerOpen}
         title={editingLesson ? `Edit Lesson: ${editingLesson.title}` : 'Create Unit Lesson'}
-        subtitle={
-          editingLesson ? `Document ID: lessons/${editingLesson.lessonId}` : 'Collection: lessons'
-        }
+        subtitle={editingLesson ? `ID: ${editingLesson.lessonId}` : 'New Unit Lesson'}
+        copyId={editingLesson?.lessonId}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="lesson-id" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="lesson-id" className="block text-xs font-bold text-cream-text">
                 Document ID (lessonId)
               </label>
               <input
@@ -315,20 +315,20 @@ export function LessonsView({
                 value={formState.lessonId}
                 disabled={Boolean(editingLesson)}
                 onChange={(e) => setFormState((prev) => ({ ...prev, lessonId: e.target.value }))}
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-500"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
                 required
               />
             </div>
 
             <div>
-              <label htmlFor="lesson-unit" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="lesson-unit" className="block text-xs font-bold text-cream-text">
                 Parent Unit (unitId)
               </label>
               <select
                 id="lesson-unit"
                 value={formState.unitId}
                 onChange={(e) => setFormState((prev) => ({ ...prev, unitId: e.target.value }))}
-                className="mt-1.5 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
                 required
               >
                 <option value="">Select unit</option>
@@ -342,7 +342,7 @@ export function LessonsView({
           </div>
 
           <div>
-            <label htmlFor="lesson-title" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="lesson-title" className="block text-xs font-bold text-cream-text">
               Lesson Title
             </label>
             <input
@@ -351,13 +351,13 @@ export function LessonsView({
               value={formState.title}
               onChange={(e) => setFormState((prev) => ({ ...prev, title: e.target.value }))}
               placeholder="e.g., Maayad na Allaw (Basic Greetings)"
-              className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               required
             />
           </div>
 
           <div>
-            <label htmlFor="lesson-desc" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="lesson-desc" className="block text-xs font-bold text-cream-text">
               Description
             </label>
             <textarea
@@ -365,13 +365,13 @@ export function LessonsView({
               rows={3}
               value={formState.description}
               onChange={(e) => setFormState((prev) => ({ ...prev, description: e.target.value }))}
-              className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label htmlFor="lesson-order" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="lesson-order" className="block text-xs font-bold text-cream-text">
                 Lesson Order (lessonOrder)
               </label>
               <input
@@ -382,13 +382,13 @@ export function LessonsView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, lessonOrder: Number(e.target.value) }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
                 required
               />
             </div>
 
             <div>
-              <label htmlFor="lesson-xp" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="lesson-xp" className="block text-xs font-bold text-cream-text">
                 XP Reward (xpReward)
               </label>
               <input
@@ -399,30 +399,33 @@ export function LessonsView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, xpReward: Number(e.target.value) }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
                 required
               />
             </div>
           </div>
 
           {formError && (
-            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+            <p
+              className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-sm font-medium text-semantic-red-dark"
+              role="alert"
+            >
               {formError}
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+          <div className="flex items-center justify-end gap-3 border-t border-cream-border/70 pt-4">
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
-              className="rounded-md border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="brand-btn-secondary px-4 py-2 text-sm"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+              className="brand-btn-primary px-4 py-2 text-sm disabled:opacity-50"
             >
               {saving ? 'Saving...' : editingLesson ? 'Update Lesson' : 'Create Lesson'}
             </button>
@@ -446,3 +449,4 @@ export function LessonsView({
     </div>
   );
 }
+

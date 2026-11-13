@@ -1,5 +1,5 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { Pencil, Plus, Search, Trash2, Volume2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { AlertCircle, Pencil, Plus, Search, Trash2, Volume2 } from 'lucide-react';
 import type { VocabularyEntry } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
@@ -23,6 +23,16 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   const [formState, setFormState] = useState<VocabularyEntry>({
     wordId: '',
@@ -79,15 +89,41 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
     setDrawerOpen(true);
   };
 
-  const handlePreviewSpeech = (entry: VocabularyEntry) => {
+  const handlePlayAudio = (entry: VocabularyEntry) => {
+    const path = entry.audioUrl.trim();
+    if (!path) return;
+
+    audioRef.current?.pause();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(entry.mansakaWord);
-      utterance.rate = 0.85;
-      utterance.onend = () => setSpeakingId(null);
-      utterance.onerror = () => setSpeakingId(null);
+    }
+
+    const speakFallback = () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const utterance = new SpeechSynthesisUtterance(entry.mansakaWord);
+        utterance.rate = 0.85;
+        utterance.onend = () => setSpeakingId(null);
+        utterance.onerror = () => setSpeakingId(null);
+        setSpeakingId(entry.wordId);
+        window.speechSynthesis.speak(utterance);
+      }
+    };
+
+    if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('/')) {
+      const audio = new Audio(path);
+      audioRef.current = audio;
       setSpeakingId(entry.wordId);
-      window.speechSynthesis.speak(utterance);
+      audio.onended = () => setSpeakingId(null);
+      audio.onerror = () => {
+        setSpeakingId(null);
+        speakFallback();
+      };
+      void audio.play().catch(() => {
+        setSpeakingId(null);
+        speakFallback();
+      });
+    } else {
+      speakFallback();
     }
   };
 
@@ -141,7 +177,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
           <div className="relative flex-1 max-w-sm min-w-[220px]">
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
               aria-hidden="true"
             />
             <input
@@ -149,7 +185,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search Mansaka or English..."
-              className="w-full rounded-md border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+              className="brand-input w-full py-2 pl-10 pr-3 text-sm"
               aria-label="Search vocabulary dictionary"
             />
           </div>
@@ -158,7 +194,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             aria-label="Filter vocabulary by category"
-            className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700"
+            className="brand-input px-3.5 py-2 text-sm font-medium"
           >
             <option value="all">All Categories ({vocabulary.length})</option>
             {categories.map((cat) => (
@@ -172,7 +208,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
             value={posFilter}
             onChange={(e) => setPosFilter(e.target.value)}
             aria-label="Filter vocabulary by part of speech"
-            className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700"
+            className="brand-input px-3.5 py-2 text-sm font-medium"
           >
             <option value="all">All Parts of Speech</option>
             {PARTS_OF_SPEECH.map((pos) => (
@@ -186,36 +222,37 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
         >
-          <Plus className="h-4 w-4" aria-hidden="true" />
+          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
           <span>Add Word</span>
         </button>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+      <div className="brand-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+              <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
                 <th className="px-4 py-3">Mansaka Term</th>
                 <th className="px-4 py-3">English Translation</th>
                 <th className="px-4 py-3">Grammar &amp; Category</th>
                 <th className="px-4 py-3">Example Usage</th>
+                <th className="px-4 py-3">Audio</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-cream-border/60">
               {filteredVocabulary.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-12 text-center text-sm text-slate-500">
+                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
                     {vocabulary.length === 0 ? (
                       <div className="space-y-3">
                         <p>No dictionary entries added yet.</p>
                         <button
                           type="button"
                           onClick={openCreate}
-                          className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800"
+                          className="brand-btn-primary px-4 py-2 text-sm"
                         >
                           Add First Dictionary Entry
                         </button>
@@ -226,68 +263,75 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                   </td>
                 </tr>
               ) : (
-                filteredVocabulary.map((entry) => (
-                  <tr key={entry.wordId} className="transition-colors hover:bg-slate-50">
-                    <td className="px-4 py-3 align-top">
-                      <div className="font-semibold text-slate-900">{entry.mansakaWord}</div>
-                      <div className="mt-0.5 font-mono text-[11px] text-slate-400">
-                        {entry.wordId}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 align-top font-medium text-slate-800">
-                      {entry.englishTranslation}
-                    </td>
-                    <td className="px-4 py-3 align-top text-xs text-slate-600">
-                      <div>
-                        <span>{entry.partOfSpeech}</span>
-                        <span aria-hidden="true"> · </span>
-                        <span className="text-slate-500">{entry.category}</span>
-                      </div>
-                      {entry.audioUrl && (
-                        <div className="mt-1 font-mono text-[11px] text-slate-400 truncate max-w-[200px]">
-                          {entry.audioUrl}
+                filteredVocabulary.map((entry) => {
+                  const hasAudio = entry.audioUrl.trim().length > 0;
+                  return (
+                    <tr key={entry.wordId} className="transition-colors hover:bg-gold-50">
+                      <td className="px-4 py-3 align-top">
+                        <div className="font-display text-base font-semibold text-cream-text">
+                          {entry.mansakaWord}
                         </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 align-top text-xs">
-                      <div className="text-slate-800">{entry.exampleSentenceMansaka || '—'}</div>
-                      <div className="mt-0.5 text-slate-500">{entry.exampleSentenceEnglish}</div>
-                    </td>
-                    <td className="px-4 py-3 align-top text-right">
-                      <div className="inline-flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handlePreviewSpeech(entry)}
-                          className={`rounded-md p-2 transition-colors ${
-                            speakingId === entry.wordId
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'text-slate-500 hover:bg-slate-100 hover:text-emerald-700'
-                          }`}
-                          title="Preview pronunciation"
-                          aria-label={`Pronounce ${entry.mansakaWord}`}
-                        >
-                          <Volume2 className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(entry)}
-                          className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                          aria-label={`Edit ${entry.mansakaWord}`}
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeletingWord(entry)}
-                          className="rounded-md p-2 text-slate-500 hover:bg-red-50 hover:text-red-600"
-                          aria-label={`Delete ${entry.mansakaWord}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td className="px-4 py-3 align-top font-semibold text-cream-text">
+                        {entry.englishTranslation}
+                      </td>
+                      <td className="px-4 py-3 align-top text-xs text-cream-text2">
+                        <span className="font-semibold text-cream-text">{entry.partOfSpeech}</span>
+                        <span aria-hidden="true"> · </span>
+                        <span>{entry.category}</span>
+                      </td>
+                      <td className="px-4 py-3 align-top text-xs">
+                        <div className="font-medium text-cream-text">
+                          {entry.exampleSentenceMansaka || '—'}
+                        </div>
+                        <div className="mt-0.5 text-cream-text2">{entry.exampleSentenceEnglish}</div>
+                      </td>
+                      <td className="px-4 py-3 align-top">
+                        {hasAudio ? (
+                          <button
+                            type="button"
+                            onClick={() => handlePlayAudio(entry)}
+                            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-[12px] border px-3 py-1.5 text-xs font-bold transition-colors ${
+                              speakingId === entry.wordId
+                                ? 'border-forest-300 bg-forest-50 text-forest-500'
+                                : 'border-cream-border bg-cream-surface text-cream-text hover:bg-gold-50 hover:text-forest-500'
+                            }`}
+                            title="Play pronunciation audio"
+                            aria-label={`Play audio for ${entry.mansakaWord}`}
+                          >
+                            <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{speakingId === entry.wordId ? 'Playing...' : 'Play'}</span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-bold text-terracotta">
+                            <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Audio Missing</span>
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 align-top text-right">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(entry)}
+                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
+                            aria-label={`Edit ${entry.mansakaWord}`}
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingWord(entry)}
+                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
+                            aria-label={`Delete ${entry.mansakaWord}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -301,15 +345,14 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
             ? `Edit Dictionary Entry: ${editingWord.mansakaWord}`
             : 'Add Vocabulary Entry'
         }
-        subtitle={
-          editingWord ? `Document ID: vocabulary/${editingWord.wordId}` : 'Collection: vocabulary'
-        }
+        subtitle={editingWord ? `ID: ${editingWord.wordId}` : 'New Dictionary Entry'}
+        copyId={editingWord?.wordId}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="vocab-id" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="vocab-id" className="block text-xs font-bold text-cream-text">
                 Document ID (wordId)
               </label>
               <input
@@ -318,13 +361,13 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                 value={formState.wordId}
                 disabled={Boolean(editingWord)}
                 onChange={(e) => setFormState((prev) => ({ ...prev, wordId: e.target.value }))}
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-500"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
                 required
               />
             </div>
 
             <div>
-              <label htmlFor="vocab-pos" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="vocab-pos" className="block text-xs font-bold text-cream-text">
                 Part of Speech (partOfSpeech)
               </label>
               <select
@@ -333,7 +376,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, partOfSpeech: e.target.value }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               >
                 {PARTS_OF_SPEECH.map((pos) => (
                   <option key={pos} value={pos}>
@@ -346,7 +389,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="vocab-mansaka" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="vocab-mansaka" className="block text-xs font-bold text-cream-text">
                 Mansaka Word (mansakaWord)
               </label>
               <input
@@ -356,13 +399,13 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, mansakaWord: e.target.value }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
                 required
               />
             </div>
 
             <div>
-              <label htmlFor="vocab-english" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="vocab-english" className="block text-xs font-bold text-cream-text">
                 English Translation (englishTranslation)
               </label>
               <input
@@ -372,7 +415,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, englishTranslation: e.target.value }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
                 required
               />
             </div>
@@ -380,7 +423,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="vocab-cat" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="vocab-cat" className="block text-xs font-bold text-cream-text">
                 Category (category)
               </label>
               <input
@@ -389,12 +432,12 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                 value={formState.category}
                 onChange={(e) => setFormState((prev) => ({ ...prev, category: e.target.value }))}
                 placeholder="e.g., Greetings, Family, Nature"
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               />
             </div>
 
             <div>
-              <label htmlFor="vocab-audio" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="vocab-audio" className="block text-xs font-bold text-cream-text">
                 Audio URL (audioUrl)
               </label>
               <input
@@ -403,13 +446,13 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                 value={formState.audioUrl}
                 onChange={(e) => setFormState((prev) => ({ ...prev, audioUrl: e.target.value }))}
                 placeholder="assets/audio/vocab/..."
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
               />
             </div>
           </div>
 
           <div>
-            <label htmlFor="vocab-ex-mansaka" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="vocab-ex-mansaka" className="block text-xs font-bold text-cream-text">
               Example Sentence — Mansaka (exampleSentenceMansaka)
             </label>
             <textarea
@@ -419,12 +462,12 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
               onChange={(e) =>
                 setFormState((prev) => ({ ...prev, exampleSentenceMansaka: e.target.value }))
               }
-              className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
             />
           </div>
 
           <div>
-            <label htmlFor="vocab-ex-english" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="vocab-ex-english" className="block text-xs font-bold text-cream-text">
               Example Sentence — English (exampleSentenceEnglish)
             </label>
             <textarea
@@ -434,28 +477,31 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
               onChange={(e) =>
                 setFormState((prev) => ({ ...prev, exampleSentenceEnglish: e.target.value }))
               }
-              className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
             />
           </div>
 
           {formError && (
-            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+            <p
+              className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-sm font-medium text-semantic-red-dark"
+              role="alert"
+            >
               {formError}
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+          <div className="flex items-center justify-end gap-3 border-t border-cream-border/70 pt-4">
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
-              className="rounded-md border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="brand-btn-secondary px-4 py-2 text-sm"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+              className="brand-btn-primary px-4 py-2 text-sm disabled:opacity-50"
             >
               {saving ? 'Saving...' : editingWord ? 'Update Word' : 'Add Word'}
             </button>

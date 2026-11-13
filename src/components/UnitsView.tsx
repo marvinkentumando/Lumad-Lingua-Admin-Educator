@@ -141,29 +141,29 @@ export function UnitsView({
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
           <div className="relative flex-1 max-w-sm min-w-[220px]">
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
               aria-hidden="true"
             />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search units by title, category, ID..."
-              className="w-full rounded-md border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+              placeholder="Search units by title or category..."
+              className="brand-input w-full py-2 pl-10 pr-3 text-sm"
               aria-label="Search learning units"
             />
           </div>
 
-          <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-1">
+          <div className="inline-flex items-center gap-1 rounded-[16px] border border-cream-border bg-cream-tint p-1">
             {(['all', 'unlocked', 'locked'] as const).map((status) => (
               <button
                 key={status}
                 type="button"
                 onClick={() => setStatusFilter(status)}
-                className={`whitespace-nowrap rounded px-3 py-1 text-xs font-medium capitalize transition-colors ${
+                className={`whitespace-nowrap rounded-[12px] px-3 py-1 text-xs font-bold capitalize transition-colors ${
                   statusFilter === status
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-cream-surface text-cream-text shadow-xs'
+                    : 'text-cream-text2 hover:text-cream-text'
                 }`}
               >
                 {status}
@@ -175,16 +175,16 @@ export function UnitsView({
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
         >
-          <Plus className="h-4 w-4" aria-hidden="true" />
+          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
           <span>New Unit</span>
         </button>
       </div>
 
       {sortedUnits.length === 0 ? (
-        <div className="rounded-lg border border-slate-200 bg-white px-6 py-12 text-center">
-          <p className="text-sm text-slate-500">
+        <div className="brand-card px-6 py-12 text-center">
+          <p className="text-sm text-cream-text2">
             {units.length === 0
               ? 'No curriculum units have been created yet.'
               : 'No units match the selected filter.'}
@@ -193,15 +193,15 @@ export function UnitsView({
             <button
               type="button"
               onClick={openCreate}
-              className="mt-4 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800"
+              className="brand-btn-primary mt-4 px-4 py-2 text-sm"
             >
               Create First Unit
             </button>
           )}
         </div>
       ) : (
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <div className="divide-y divide-slate-200">
+        <div className="brand-card overflow-hidden">
+          <div className="divide-y divide-cream-border/70">
             {sortedUnits.map((unit) => {
               const unitLessons = lessons.filter((l) => l.unitId === unit.unitId);
               const lessonIds = new Set(unitLessons.map((l) => l.lessonId));
@@ -210,21 +210,19 @@ export function UnitsView({
               return (
                 <div
                   key={unit.unitId}
-                  className="flex flex-col justify-between gap-4 p-5 transition-colors hover:bg-slate-50/70 md:flex-row md:items-center"
+                  className="flex flex-col justify-between gap-4 p-5 transition-colors hover:bg-gold-50 md:flex-row md:items-center"
                 >
                   <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-cream-text2">
+                      <span className="font-mono font-semibold text-cream-text tabular-nums">
                         Unit {unit.unitNumber}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span>{unit.category}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono text-slate-400">{unit.unitId}</span>
+                      <span className="font-semibold">{unit.category}</span>
                       <span aria-hidden="true">·</span>
                       <span
-                        className={`inline-flex items-center gap-1 font-medium ${
-                          unit.isUnlocked ? 'text-emerald-700' : 'text-amber-700'
+                        className={`inline-flex items-center gap-1 font-bold ${
+                          unit.isUnlocked ? 'text-semantic-green-dark' : 'text-terracotta'
                         }`}
                       >
                         {unit.isUnlocked ? (
@@ -241,10 +239,10 @@ export function UnitsView({
                       </span>
                     </div>
 
-                    <h3 className="text-base font-semibold text-slate-900">{unit.title}</h3>
-                    <p className="max-w-2xl text-sm text-slate-600">{unit.description}</p>
+                    <h3 className="font-display text-lg font-semibold text-cream-text">{unit.title}</h3>
+                    <p className="max-w-2xl text-sm text-cream-text2">{unit.description}</p>
 
-                    <div className="pt-1 text-xs font-mono text-slate-500 tabular-nums">
+                    <div className="pt-1 text-xs font-mono text-cream-text2 tabular-nums">
                       {unitLessons.length} lessons · {unitActivities.length} activities
                     </div>
                   </div>
@@ -253,14 +251,14 @@ export function UnitsView({
                     <button
                       type="button"
                       onClick={() => handleToggleLock(unit)}
-                      className="whitespace-nowrap rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      className="brand-btn-secondary whitespace-nowrap px-3 py-1.5 text-xs"
                     >
                       {unit.isUnlocked ? 'Lock Unit' : 'Unlock Unit'}
                     </button>
                     <button
                       type="button"
                       onClick={() => onOpenUnitLessons(unit.unitId)}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                      className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs text-forest-500"
                     >
                       <span>View Lessons</span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -268,7 +266,7 @@ export function UnitsView({
                     <button
                       type="button"
                       onClick={() => openEdit(unit)}
-                      className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                      className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
                       aria-label={`Edit ${unit.title}`}
                     >
                       <Pencil className="h-4 w-4" />
@@ -276,7 +274,7 @@ export function UnitsView({
                     <button
                       type="button"
                       onClick={() => setDeletingUnit(unit)}
-                      className="rounded-md p-2 text-slate-500 hover:bg-red-50 hover:text-red-600"
+                      className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
                       aria-label={`Delete ${unit.title}`}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -293,16 +291,15 @@ export function UnitsView({
         open={drawerOpen}
         title={editingUnit ? `Edit Unit ${editingUnit.unitNumber}` : 'Create Learning Unit'}
         subtitle={
-          editingUnit
-            ? `Document ID: learning_units/${editingUnit.unitId}`
-            : 'Collection: learning_units'
+          editingUnit ? `ID: ${editingUnit.unitId}` : 'New Curriculum Unit'
         }
+        copyId={editingUnit?.unitId}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="unit-id" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="unit-id" className="block text-xs font-bold text-cream-text">
                 Document ID (unitId)
               </label>
               <input
@@ -311,13 +308,13 @@ export function UnitsView({
                 value={formState.unitId}
                 disabled={Boolean(editingUnit)}
                 onChange={(e) => setFormState((prev) => ({ ...prev, unitId: e.target.value }))}
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-500"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
                 required
               />
             </div>
 
             <div>
-              <label htmlFor="unit-number" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="unit-number" className="block text-xs font-bold text-cream-text">
                 Unit Number (unitNumber)
               </label>
               <input
@@ -328,14 +325,14 @@ export function UnitsView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, unitNumber: Number(e.target.value) }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
                 required
               />
             </div>
           </div>
 
           <div>
-            <label htmlFor="unit-title" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="unit-title" className="block text-xs font-bold text-cream-text">
               Title
             </label>
             <input
@@ -344,13 +341,13 @@ export function UnitsView({
               value={formState.title}
               onChange={(e) => setFormState((prev) => ({ ...prev, title: e.target.value }))}
               placeholder="e.g., Pagbati aw Pagkilala"
-              className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               required
             />
           </div>
 
           <div>
-            <label htmlFor="unit-category" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="unit-category" className="block text-xs font-bold text-cream-text">
               Category
             </label>
             <input
@@ -359,13 +356,13 @@ export function UnitsView({
               value={formState.category}
               onChange={(e) => setFormState((prev) => ({ ...prev, category: e.target.value }))}
               placeholder="e.g., Foundations, Family & Community, Nature"
-              className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               required
             />
           </div>
 
           <div>
-            <label htmlFor="unit-desc" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="unit-desc" className="block text-xs font-bold text-cream-text">
               Description
             </label>
             <textarea
@@ -373,40 +370,43 @@ export function UnitsView({
               rows={3}
               value={formState.description}
               onChange={(e) => setFormState((prev) => ({ ...prev, description: e.target.value }))}
-              className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
             />
           </div>
 
-          <label className="flex items-center gap-2.5 pt-1 text-sm text-slate-700 cursor-pointer">
+          <label className="flex items-center gap-2.5 pt-1 text-sm font-medium text-cream-text cursor-pointer">
             <input
               type="checkbox"
               checked={formState.isUnlocked}
               onChange={(e) =>
                 setFormState((prev) => ({ ...prev, isUnlocked: e.target.checked }))
               }
-              className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-700"
+              className="h-4 w-4 rounded border-cream-border text-forest-500 focus:ring-forest-500"
             />
             <span>Unit is unlocked for learners (isUnlocked)</span>
           </label>
 
           {formError && (
-            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+            <p
+              className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-sm font-medium text-semantic-red-dark"
+              role="alert"
+            >
               {formError}
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+          <div className="flex items-center justify-end gap-3 border-t border-cream-border/70 pt-4">
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
-              className="rounded-md border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="brand-btn-secondary px-4 py-2 text-sm"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+              className="brand-btn-primary px-4 py-2 text-sm disabled:opacity-50"
             >
               {saving ? 'Saving...' : editingUnit ? 'Update Unit' : 'Create Unit'}
             </button>
@@ -430,3 +430,4 @@ export function UnitsView({
     </div>
   );
 }
+

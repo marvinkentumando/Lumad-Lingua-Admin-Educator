@@ -102,4 +102,21 @@ export type NavSection =
   | 'learning_activities'
   | 'vocabulary'
   | 'achievements'
-  | 'user_progress';
+  | 'user_progress'
+  | 'system_settings';
+
+export type AdminRole = 'superAdmin' | 'contentAdmin';
+
+export type PronunciationAlgorithm = 'dtw_hmm' | 'dtw_only' | 'hmm_only';
+
+export type SentimentAnalysisModel = 'ensemble' | 'naive_bayes' | 'svm' | 'bilstm';
+
+export interface AppSettings {
+  pronunciationAlgorithm: PronunciationAlgorithm;
+  sentimentAnalysisModel: SentimentAnalysisModel;
+  updatedAt?: string;
+  updatedBy?: string;
+  existsInFirestore?: boolean;
+}
+
+

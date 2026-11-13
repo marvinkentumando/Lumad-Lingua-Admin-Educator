@@ -1,16 +1,56 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Fredoka", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Nunito", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-forest-900: #030A04;
+  --color-forest-800: #061209;
+  --color-forest-700: #0D1E0D;
+  --color-forest-600: #14241A;
+  --color-forest-500: #1E3A22;
+  --color-forest-400: #2A5230;
+  --color-forest-300: #3D7045;
+  --color-forest-200: #65A870;
+  --color-forest-100: #A8D4AE;
+  --color-forest-50: #E8F4EA;
+
+  --color-gold-900: #4A2E00;
+  --color-gold-800: #7A4F00;
+  --color-gold-700: #B88500;
+  --color-gold-600: #D4A000;
+  --color-gold-500: #FFC200;
+  --color-gold-400: #FFD03A;
+  --color-gold-300: #FFE080;
+  --color-gold-200: #FFF0B3;
+  --color-gold-100: #FFF8DE;
+  --color-gold-50: #FFFDF5;
+
+  --color-cream-bg: #FEF8ED;
+  --color-cream-surface: #FFFDF8;
+  --color-cream-tint: #FAF1DF;
+  --color-cream-border: #E0CFA8;
+  --color-cream-shadow: #B8A070;
+  --color-cream-text: #1A0E05;
+  --color-cream-text2: #7A5C3A;
+  --color-cream-text3: #A8906E;
+
+  --color-semantic-green: #3DAF5C;
+  --color-semantic-green-dark: #227B3B;
+  --color-semantic-red: #F04848;
+  --color-semantic-red-dark: #C42B2B;
+  --color-semantic-blue: #3B91E0;
+  --color-semantic-warning: #FF9800;
+  --color-terracotta: #C84E1A;
+  --color-forest-dark-card: #0F1E11;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    color: #0f172a;
-    background-color: #f8fafc;
+    color: #1A0E05;
+    background-color: #FEF8ED;
   }
 
   h1, h2, h3, h4 {
@@ -19,6 +59,116 @@
 
   code, pre, .font-mono {
     font-family: var(--font-mono);
+  }
+}
+
+@layer components {
+  .brand-card {
+    border-radius: 20px;
+    border: 1px solid #E0CFA8;
+    background-color: #FFFDF8;
+    box-shadow: 0 3px 0 0 #E0CFA8;
+  }
+
+  .brand-modal {
+    border-radius: 28px;
+    border: 1px solid #E0CFA8;
+    background-color: #FFFDF8;
+    box-shadow: 0 12px 32px -8px rgba(26, 14, 5, 0.22);
+  }
+
+  .brand-input {
+    border-radius: 16px;
+    border: 1.5px solid #E0CFA8;
+    background-color: #FFFDF8;
+    color: #1A0E05;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .brand-input::placeholder {
+    color: #A8906E;
+  }
+
+  .brand-input:focus-visible {
+    outline: none;
+    border-color: #1E3A22;
+    box-shadow: 0 0 0 3px rgba(30, 58, 34, 0.16);
+  }
+
+  .brand-btn-primary {
+    border-radius: 16px;
+    border: 1px solid #0D1E0D;
+    background-color: #1E3A22;
+    color: #FFFDF5;
+    font-weight: 700;
+    box-shadow: 0 3px 0 0 #0D1E0D;
+    transition: transform 120ms ease, background-color 150ms ease, box-shadow 120ms ease;
+  }
+
+  .brand-btn-primary:hover:not(:disabled) {
+    background-color: #2A5230;
+  }
+
+  .brand-btn-primary:active:not(:disabled) {
+    transform: translateY(2px) scale(0.97);
+    box-shadow: 0 1px 0 0 #0D1E0D;
+  }
+
+  .brand-btn-gold {
+    border-radius: 16px;
+    border: 1px solid #B88500;
+    background-color: #FFC200;
+    color: #030A04;
+    font-weight: 700;
+    box-shadow: 0 3px 0 0 #B88500;
+    transition: transform 120ms ease, background-color 150ms ease, box-shadow 120ms ease;
+  }
+
+  .brand-btn-gold:hover:not(:disabled) {
+    background-color: #FFD03A;
+  }
+
+  .brand-btn-gold:active:not(:disabled) {
+    transform: translateY(2px) scale(0.97);
+    box-shadow: 0 1px 0 0 #B88500;
+  }
+
+  .brand-btn-secondary {
+    border-radius: 16px;
+    border: 1.5px solid #E0CFA8;
+    background-color: #FFFDF8;
+    color: #1A0E05;
+    font-weight: 700;
+    box-shadow: 0 2px 0 0 #E0CFA8;
+    transition: transform 120ms ease, background-color 150ms ease, box-shadow 120ms ease;
+  }
+
+  .brand-btn-secondary:hover:not(:disabled) {
+    background-color: #FFF8DE;
+  }
+
+  .brand-btn-secondary:active:not(:disabled) {
+    transform: translateY(1px) scale(0.98);
+    box-shadow: 0 1px 0 0 #E0CFA8;
+  }
+
+  .brand-btn-danger {
+    border-radius: 16px;
+    border: 1px solid #C42B2B;
+    background-color: #F04848;
+    color: #FFFFFF;
+    font-weight: 700;
+    box-shadow: 0 3px 0 0 #A82424;
+    transition: transform 120ms ease, filter 150ms ease, box-shadow 120ms ease;
+  }
+
+  .brand-btn-danger:hover:not(:disabled) {
+    filter: brightness(1.04);
+  }
+
+  .brand-btn-danger:active:not(:disabled) {
+    transform: translateY(2px) scale(0.97);
+    box-shadow: 0 1px 0 0 #A82424;
   }
 }
 

@@ -1,10 +1,12 @@
 import { useState, type ChangeEvent } from 'react';
 import { Download, RotateCcw, Upload, X } from 'lucide-react';
-import type { LumadDatabase } from '../types/lumad';
+import type { AdminRole, LumadDatabase } from '../types/lumad';
 
 interface DataPortabilityModalProps {
   open: boolean;
   db: LumadDatabase;
+  adminRole: AdminRole;
+  isEmptyDatabase: boolean;
   onClose: () => void;
   onImport: (data: LumadDatabase) => Promise<void>;
   onResetSeed: () => Promise<void>;
@@ -13,6 +15,8 @@ interface DataPortabilityModalProps {
 export function DataPortabilityModal({
   open,
   db,
+  adminRole,
+  isEmptyDatabase,
   onClose,
   onImport,
   onResetSeed,
@@ -23,8 +27,20 @@ export function DataPortabilityModal({
 
   if (!open) return null;
 
+  const isSuperAdmin = adminRole === 'superAdmin';
+  const showSampleReset = isSuperAdmin && isEmptyDatabase;
+
   const handleExport = () => {
-    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+    const exportPayload = isSuperAdmin
+      ? db
+      : {
+          learning_units: db.learning_units,
+          lessons: db.lessons,
+          learning_activities: db.learning_activities,
+          vocabulary: db.vocabulary,
+          achievements: db.achievements,
+        };
+    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -62,9 +78,9 @@ export function DataPortabilityModal({
     setSuccessMsg(null);
     try {
       await onResetSeed();
-      setSuccessMsg('Restored default Mansaka sample dataset.');
+      setSuccessMsg('Mansaka sample dataset initialized.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to reset dataset.');
+      setError(err instanceof Error ? err.message : 'Failed to initialize sample dataset.');
     } finally {
       setBusy(false);
     }
@@ -72,25 +88,27 @@ export function DataPortabilityModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/50 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="data-portability-title"
     >
-      <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white p-6">
-        <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
+      <div className="brand-modal w-full max-w-lg p-6">
+        <div className="flex items-start justify-between gap-4 border-b border-cream-border/70 pb-4">
           <div>
-            <h2 id="data-portability-title" className="text-lg font-semibold text-slate-900">
+            <h2 id="data-portability-title" className="font-display text-xl font-semibold text-cream-text">
               Data Backup &amp; Portability
             </h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Export all 7 collections as JSON, restore from a backup file, or reset to the default Mansaka sample set.
+            <p className="mt-1 text-sm text-cream-text2">
+              {isSuperAdmin
+                ? 'Export your Lumad Lingua dataset as JSON or restore from a backup file.'
+                : 'Export curriculum, dictionary, and achievement records as JSON or import a content backup.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
             aria-label="Close modal"
           >
             <X className="h-4 w-4" />
@@ -98,33 +116,35 @@ export function DataPortabilityModal({
         </div>
 
         <div className="mt-5 space-y-4">
-          <div className="flex items-center justify-between gap-4 rounded-md border border-slate-200 p-4">
+          <div className="flex items-center justify-between gap-4 rounded-[20px] border border-cream-border bg-cream-bg/50 p-4">
             <div>
-              <h3 className="text-sm font-semibold text-slate-900">Export JSON Snapshot</h3>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Includes {db.users.length} users, {db.learning_units.length} units, {db.lessons.length} lessons,{' '}
-                {db.learning_activities.length} activities, {db.vocabulary.length} words, and{' '}
-                {db.achievements.length} badges.
+              <h3 className="font-display text-base font-semibold text-cream-text">Export JSON Snapshot</h3>
+              <p className="mt-0.5 text-xs text-cream-text2">
+                {isSuperAdmin
+                  ? `Includes ${db.users.length} users, ${db.learning_units.length} units, ${db.lessons.length} lessons, ${db.learning_activities.length} activities, ${db.vocabulary.length} words, and ${db.achievements.length} badges.`
+                  : `Includes ${db.learning_units.length} units, ${db.lessons.length} lessons, ${db.learning_activities.length} activities, ${db.vocabulary.length} words, and ${db.achievements.length} badges.`}
               </p>
             </div>
             <button
               type="button"
               onClick={handleExport}
-              className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+              className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               <span>Download JSON</span>
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-4 rounded-md border border-slate-200 p-4">
+          <div className="flex items-center justify-between gap-4 rounded-[20px] border border-cream-border bg-cream-bg/50 p-4">
             <div>
-              <h3 className="text-sm font-semibold text-slate-900">Import JSON Snapshot</h3>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Replaces all 7 collections from a previously exported Lumad Lingua JSON file.
+              <h3 className="font-display text-base font-semibold text-cream-text">Import JSON Snapshot</h3>
+              <p className="mt-0.5 text-xs text-cream-text2">
+                {isSuperAdmin
+                  ? 'Replaces all Lumad Lingua data from a previously exported JSON backup file.'
+                  : 'Replaces curriculum, dictionary, and badge records from an exported JSON backup file.'}
               </p>
             </div>
-            <label className="inline-flex cursor-pointer items-center gap-2 whitespace-nowrap shrink-0 rounded-md border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50">
+            <label className="brand-btn-secondary inline-flex cursor-pointer items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm">
               <Upload className="h-4 w-4" aria-hidden="true" />
               <span>{busy ? 'Importing...' : 'Choose File'}</span>
               <input
@@ -137,41 +157,46 @@ export function DataPortabilityModal({
             </label>
           </div>
 
-          <div className="flex items-center justify-between gap-4 rounded-md border border-slate-200 p-4">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">Restore Sample Dataset</h3>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Resets all collections to the initial Mansaka curriculum and learner telemetry records.
-              </p>
+          {showSampleReset && (
+            <div className="flex items-center justify-between gap-4 rounded-[20px] border border-cream-border bg-cream-bg/50 p-4">
+              <div>
+                <h3 className="font-display text-base font-semibold text-cream-text">Initialize Sample Dataset</h3>
+                <p className="mt-0.5 text-xs text-cream-text2">
+                  Populates your empty workspace with the starter Mansaka curriculum and sample records.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleReset}
+                disabled={busy}
+                className="brand-btn-gold inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm disabled:opacity-50"
+              >
+                <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                <span>Seed Sample Data</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={handleReset}
-              disabled={busy}
-              className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
-            >
-              <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              <span>Reset Data</span>
-            </button>
-          </div>
+          )}
 
           {error && (
-            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+            <p
+              className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-sm font-medium text-semantic-red-dark"
+              role="alert"
+            >
               {error}
             </p>
           )}
           {successMsg && (
-            <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+            <p className="rounded-[16px] border border-semantic-green/35 bg-forest-50 px-3.5 py-2.5 text-sm font-semibold text-semantic-green-dark">
               {successMsg}
             </p>
           )}
         </div>
 
-        <div className="mt-6 flex justify-end border-t border-slate-100 pt-4">
+        <div className="mt-6 flex justify-end border-t border-cream-border/70 pt-4">
           <button
             type="button"
             onClick={onClose}
-            className="whitespace-nowrap rounded-md border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            className="brand-btn-secondary whitespace-nowrap px-5 py-2 text-sm"
           >
             Done
           </button>
@@ -180,3 +205,5 @@ export function DataPortabilityModal({
     </div>
   );
 }
+
+

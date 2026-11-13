@@ -1,15 +1,29 @@
-import { useEffect, type ReactNode } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Check, Copy, X } from 'lucide-react';
 
 interface SlideOverDrawerProps {
   open: boolean;
   title: string;
   subtitle?: string;
+  copyId?: string;
   onClose: () => void;
   children: ReactNode;
 }
 
-export function SlideOverDrawer({ open, title, subtitle, onClose, children }: SlideOverDrawerProps) {
+export function SlideOverDrawer({
+  open,
+  title,
+  subtitle,
+  copyId,
+  onClose,
+  children,
+}: SlideOverDrawerProps) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [copyId, open]);
+
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -23,18 +37,55 @@ export function SlideOverDrawer({ open, title, subtitle, onClose, children }: Sl
 
   if (!open) return null;
 
+  const handleCopyId = async () => {
+    if (!copyId) return;
+    try {
+      await navigator.clipboard.writeText(copyId);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/35" role="dialog" aria-modal="true">
-      <div className="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white">
-        <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-5">
-          <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-slate-900 truncate">{title}</h2>
-            {subtitle && <p className="mt-1 text-xs font-mono text-slate-500 truncate">{subtitle}</p>}
+    <div className="fixed inset-0 z-40 flex justify-end bg-forest-900/45" role="dialog" aria-modal="true">
+      <div className="flex h-full w-full max-w-xl flex-col border-l border-cream-border bg-cream-surface shadow-xl">
+        <div className="flex items-start justify-between gap-4 border-b border-cream-border bg-cream-tint/50 px-6 py-5">
+          <div className="min-w-0 flex-1">
+            <h2 className="font-display text-xl font-semibold text-cream-text truncate">{title}</h2>
+            {(subtitle || copyId) && (
+              <div className="mt-1 flex items-center gap-2">
+                {subtitle && (
+                  <p className="font-mono text-xs text-cream-text2 truncate">{subtitle}</p>
+                )}
+                {copyId && (
+                  <button
+                    type="button"
+                    onClick={handleCopyId}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-[12px] border border-cream-border bg-cream-surface px-2.5 py-0.5 font-mono text-[11px] font-medium text-cream-text2 transition-colors hover:bg-gold-100 hover:text-cream-text"
+                    title={`Copy ID: ${copyId}`}
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="h-3 w-3 text-semantic-green-dark" aria-hidden="true" />
+                        <span className="text-semantic-green-dark">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                        <span>Copy ID</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            className="rounded-[12px] p-2 text-cream-text2 transition-colors hover:bg-gold-100 hover:text-cream-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-500"
             aria-label="Close panel"
           >
             <X className="h-4 w-4" />
@@ -45,3 +96,4 @@ export function SlideOverDrawer({ open, title, subtitle, onClose, children }: Sl
     </div>
   );
 }
+

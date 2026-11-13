@@ -7,23 +7,31 @@ import { DataPortabilityModal } from './components/DataPortabilityModal';
 import { LessonsView } from './components/LessonsView';
 import { OverviewView } from './components/OverviewView';
 import { ProgressView } from './components/ProgressView';
+import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { UnitsView } from './components/UnitsView';
 import { UsersView } from './components/UsersView';
 import { VocabularyView } from './components/VocabularyView';
-import { auth, firebaseConfig, googleProvider, testFirestoreConnection } from './lib/firebase';
+import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
   createFirestoreDocument,
+  DEFAULT_APP_SETTINGS,
   deleteFirestoreDocument,
+  fetchAppSettings,
   fetchLumadSnapshot,
   importDatasetToFirestore,
+  resolveAdminRole,
+  saveAppSettings,
   seedMissingFirestoreData,
+  subscribeToAppSettings,
   subscribeToLumadDatabase,
   updateFirestoreDocument,
 } from './lib/firestoreService';
 import { createSeedDatabase } from './shared/seedData';
 import type {
   Achievement,
+  AdminRole,
+  AppSettings,
   CollectionName,
   LearnerUser,
   LearningActivity,
@@ -67,6 +75,10 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'Progress & Mastery',
     subtitle: 'Read completed lesson histories, star ratings, and mastery telemetry.',
   },
+  system_settings: {
+    title: 'Algorithm Settings',
+    subtitle: 'Configure the Mansaka pronunciation scoring algorithm and sentiment analysis model.',
+  },
 };
 
 function parseErrorMessage(err: unknown): { message: string; isPermissionError: boolean } {
@@ -90,7 +102,9 @@ function parseErrorMessage(err: unknown): { message: string; isPermissionError: 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [adminRole, setAdminRole] = useState<AdminRole>('contentAdmin');
   const [db, setDb] = useState<LumadDatabase | null>(null);
+  const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [permissionBlocked, setPermissionBlocked] = useState(false);
@@ -126,12 +140,25 @@ export default function App() {
 
   useEffect(() => {
     testFirestoreConnection();
-    const unsubAuth = onAuthStateChanged(auth, (user) => {
+    let cancelled = false;
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      const role = await resolveAdminRole(user);
+      if (cancelled) return;
       setCurrentUser(user);
+      setAdminRole(role);
       setAuthReady(true);
     });
-    return () => unsubAuth();
+    return () => {
+      cancelled = true;
+      unsubAuth();
+    };
   }, []);
+
+  useEffect(() => {
+    if (adminRole !== 'superAdmin' && (activeSection === 'users' || activeSection === 'user_progress')) {
+      setActiveSection('overview');
+    }
+  }, [adminRole, activeSection]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -140,6 +167,7 @@ export default function App() {
     setPermissionBlocked(false);
 
     const unsubscribe = subscribeToLumadDatabase(
+      adminRole,
       (snapshot) => {
         setDb(snapshot);
         setLoading(false);
@@ -158,15 +186,34 @@ export default function App() {
       }
     );
 
-    return () => unsubscribe();
-  }, [authReady, currentUser]);
+    const unsubSettings = subscribeToAppSettings(
+      (nextSettings) => {
+        setAppSettings(nextSettings);
+      },
+      (err) => {
+        const parsed = parseErrorMessage(err);
+        if (!parsed.isPermissionError) {
+          setError(parsed.message);
+        }
+      }
+    );
+
+    return () => {
+      unsubscribe();
+      unsubSettings();
+    };
+  }, [authReady, currentUser, adminRole]);
 
   const handleRefresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const snapshot = await fetchLumadSnapshot();
+      const [snapshot, nextSettings] = await Promise.all([
+        fetchLumadSnapshot(adminRole),
+        fetchAppSettings().catch(() => DEFAULT_APP_SETTINGS),
+      ]);
       setDb(snapshot);
+      setAppSettings(nextSettings);
       setPermissionBlocked(false);
     } catch (err) {
       const parsed = parseErrorMessage(err);
@@ -174,7 +221,20 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [adminRole]);
+
+  const handleSaveSettings = async (
+    next: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel'>
+  ) => {
+    try {
+      await saveAppSettings(next);
+      showToast('Algorithm settings saved.');
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      setError(parsed.message);
+      throw new Error(parsed.message);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setError(null);
@@ -188,11 +248,16 @@ export default function App() {
 
   const handleSignOut = async () => {
     setDb(null);
+    setAppSettings(DEFAULT_APP_SETTINGS);
     await signOut(auth);
     showToast('Signed out.');
   };
 
   const handleNavigate = (section: NavSection, filterId?: string) => {
+    if (adminRole !== 'superAdmin' && (section === 'users' || section === 'user_progress')) {
+      setActiveSection('overview');
+      return;
+    }
     if (section === 'lessons') {
       setUnitFilterForLessons(filterId ?? 'all');
     } else if (section === 'learning_activities') {
@@ -210,7 +275,7 @@ export default function App() {
   ) => {
     try {
       await createFirestoreDocument(collection, payload);
-      showToast(`${label} saved to Firestore.`);
+      showToast(`${label} saved.`);
     } catch (err) {
       const parsed = parseErrorMessage(err);
       throw new Error(parsed.message);
@@ -247,8 +312,8 @@ export default function App() {
 
   const handleImport = async (incoming: LumadDatabase) => {
     try {
-      await importDatasetToFirestore(incoming, true);
-      showToast('Dataset imported to Firestore.');
+      await importDatasetToFirestore(incoming, adminRole, true);
+      showToast('Dataset imported.');
     } catch (err) {
       const parsed = parseErrorMessage(err);
       throw new Error(parsed.message);
@@ -281,16 +346,16 @@ export default function App() {
 
   if (permissionBlocked && !currentUser) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
-        <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-7">
-          <div className="flex items-center gap-3">
+      <div className="flex min-h-screen items-center justify-center bg-cream-bg p-4">
+        <div className="brand-modal w-full max-w-md p-8">
+          <div className="flex items-center gap-3.5">
             <svg
               viewBox="0 0 32 32"
-              className="h-9 w-9 shrink-0 text-emerald-700"
+              className="h-11 w-11 shrink-0 text-gold-500"
               fill="none"
               aria-hidden="true"
             >
-              <rect width="32" height="32" rx="6" fill="currentColor" fillOpacity="0.1" />
+              <rect width="32" height="32" rx="10" fill="#1E3A22" />
               <path
                 d="M16 6L24 16L16 26L8 16L16 6Z"
                 stroke="currentColor"
@@ -300,21 +365,21 @@ export default function App() {
               <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
             </svg>
             <div>
-              <h1 className="font-display text-lg font-bold text-slate-900">Lumad Lingua Admin</h1>
-              <p className="font-mono text-xs text-slate-500">
-                Project: {firebaseConfig.projectId}
-              </p>
+              <h1 className="font-display text-2xl font-bold text-cream-text">Lumad Lingua Admin</h1>
+              <p className="text-xs font-semibold text-cream-text2">Curriculum &amp; Language Console</p>
             </div>
           </div>
 
-          <p className="mt-4 text-sm leading-relaxed text-slate-600">
-            Firestore access on <span className="font-mono text-slate-800">{firebaseConfig.projectId}</span>{' '}
-            requires an authenticated session. Sign in with Google to manage learners, curriculum units,
-            dictionary entries, and telemetry.
+          <p className="mt-5 text-sm leading-relaxed text-cream-text2">
+            Access to Lumad Lingua requires an authenticated administrator session. Sign in with
+            Google to manage curriculum units, dictionary entries, and learning activities.
           </p>
 
           {error && (
-            <p className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700" role="alert">
+            <p
+              className="mt-4 rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-xs font-medium text-semantic-red-dark"
+              role="alert"
+            >
               {error}
             </p>
           )}
@@ -322,9 +387,9 @@ export default function App() {
           <button
             type="button"
             onClick={handleGoogleSignIn}
-            className="mt-6 flex w-full items-center justify-center gap-2 rounded-md bg-emerald-700 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            className="brand-btn-primary mt-6 flex w-full items-center justify-center gap-2 px-4 py-3 text-sm"
           >
-            <LogIn className="h-4 w-4" aria-hidden="true" />
+            <LogIn className="h-4 w-4 text-gold-400" aria-hidden="true" />
             <span>Sign in with Google</span>
           </button>
         </div>
@@ -333,12 +398,13 @@ export default function App() {
   }
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+    <div className="flex min-h-screen bg-cream-bg text-cream-text">
       {db && (
         <Sidebar
           activeSection={activeSection}
           onSelectSection={(sec) => handleNavigate(sec)}
           db={db}
+          adminRole={adminRole}
           onOpenPortability={() => setPortabilityOpen(true)}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
@@ -349,45 +415,38 @@ export default function App() {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-3.5 sm:px-8">
+        <header className="sticky top-0 z-20 flex items-center justify-between gap-4 border-b border-cream-border bg-cream-surface/95 px-4 py-3.5 backdrop-blur-xs sm:px-8">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="rounded-md p-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900 lg:hidden"
+              className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text lg:hidden"
               aria-label="Open navigation menu"
             >
               <Menu className="h-5 w-5" />
             </button>
 
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs text-slate-500">
+              <div className="flex items-center gap-2 text-xs font-semibold text-cream-text2">
                 <span>Lumad Lingua</span>
                 <span aria-hidden="true">/</span>
-                <span className="font-medium text-slate-800">{meta.title}</span>
-                {activeSection !== 'overview' && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono text-slate-400">{activeSection}</span>
-                  </>
-                )}
+                <span className="font-bold text-forest-500">{meta.title}</span>
               </div>
-              <h1 className="mt-0.5 text-lg font-semibold text-slate-900 truncate">{meta.title}</h1>
+              <h1 className="mt-0.5 font-display text-xl font-bold text-cream-text truncate">
+                {meta.title}
+              </h1>
             </div>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden font-mono text-xs text-slate-400 sm:inline">
-              {firebaseConfig.projectId}
-            </span>
             <button
               type="button"
               onClick={handleRefresh}
               disabled={loading}
-              className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 disabled:opacity-50"
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-xs disabled:opacity-50"
             >
               <RefreshCw
-                className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+                className={`h-3.5 w-3.5 text-forest-500 ${loading ? 'animate-spin' : ''}`}
                 aria-hidden="true"
               />
               <span>Sync</span>
@@ -396,11 +455,15 @@ export default function App() {
         </header>
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-8">
-          <p className="mb-6 text-sm text-slate-600">{meta.subtitle}</p>
+          <p className="mb-6 text-sm font-medium text-cream-text2">
+            {activeSection === 'overview' && adminRole !== 'superAdmin'
+              ? 'Mansaka curriculum hierarchy, learning activities, and dictionary coverage.'
+              : meta.subtitle}
+          </p>
 
           {error && (
             <div
-              className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+              className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-[20px] border border-semantic-red/35 bg-semantic-red/10 px-5 py-3.5 text-sm font-medium text-semantic-red-dark"
               role="alert"
             >
               <span>{error}</span>
@@ -409,7 +472,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleGoogleSignIn}
-                    className="whitespace-nowrap rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
+                    className="brand-btn-primary whitespace-nowrap px-3.5 py-1.5 text-xs"
                   >
                     Sign in with Google
                   </button>
@@ -417,7 +480,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleRefresh}
-                  className="whitespace-nowrap rounded-md border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                  className="brand-btn-secondary whitespace-nowrap px-3.5 py-1.5 text-xs"
                 >
                   Retry
                 </button>
@@ -425,21 +488,21 @@ export default function App() {
             </div>
           )}
 
-          {isEmptyDatabase && !error && (
-            <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-5 py-4">
+          {isEmptyDatabase && adminRole === 'superAdmin' && !error && (
+            <div className="brand-card mb-6 flex flex-wrap items-center justify-between gap-4 px-5 py-4">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Firestore project &ldquo;{firebaseConfig.projectId}&rdquo; has no Lumad Lingua documents yet
+                <h2 className="font-display text-base font-semibold text-cream-text">
+                  No Lumad Lingua curriculum documents found yet
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Start adding units, dictionary words, and learners manually, or seed the sample Mansaka curriculum.
+                <p className="mt-0.5 text-xs text-cream-text2">
+                  Start adding units, dictionary words, and learners manually, or seed the starter Mansaka curriculum.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => void handleResetSeed().catch(() => {})}
                 disabled={seeding}
-                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md bg-emerald-700 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                className="brand-btn-gold inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-xs disabled:opacity-50"
               >
                 <Database className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{seeding ? 'Seeding...' : 'Seed Sample Mansaka Data'}</span>
@@ -453,20 +516,20 @@ export default function App() {
                 {[1, 2, 3, 4].map((i) => (
                   <div
                     key={i}
-                    className="h-28 animate-pulse rounded-lg border border-slate-200 bg-white"
+                    className="brand-card h-28 animate-pulse"
                   />
                 ))}
               </div>
-              <div className="h-80 animate-pulse rounded-lg border border-slate-200 bg-white" />
+              <div className="brand-card h-80 animate-pulse" />
             </div>
           ) : (
             db && (
               <>
                 {activeSection === 'overview' && (
-                  <OverviewView db={db} onNavigate={handleNavigate} />
+                  <OverviewView db={db} adminRole={adminRole} onNavigate={handleNavigate} />
                 )}
 
-                {activeSection === 'users' && (
+                {activeSection === 'users' && adminRole === 'superAdmin' && (
                   <UsersView
                     users={db.users}
                     units={db.learning_units}
@@ -548,6 +611,7 @@ export default function App() {
                   <AchievementsView
                     achievements={db.achievements}
                     users={db.users}
+                    adminRole={adminRole}
                     onCreate={(ach: Achievement) =>
                       handleCreate('achievements', ach, 'Achievement badge')
                     }
@@ -558,13 +622,17 @@ export default function App() {
                   />
                 )}
 
-                {activeSection === 'user_progress' && (
+                {activeSection === 'user_progress' && adminRole === 'superAdmin' && (
                   <ProgressView
                     progressList={db.user_progress}
                     users={db.users}
                     lessons={db.lessons}
                     initialUserId={progressFocusUserId}
                   />
+                )}
+
+                {activeSection === 'system_settings' && (
+                  <SettingsView settings={appSettings} onSave={handleSaveSettings} />
                 )}
               </>
             )
@@ -576,6 +644,8 @@ export default function App() {
         <DataPortabilityModal
           open={portabilityOpen}
           db={db}
+          adminRole={adminRole}
+          isEmptyDatabase={isEmptyDatabase}
           onClose={() => setPortabilityOpen(false)}
           onImport={handleImport}
           onResetSeed={handleResetSeed}
@@ -584,7 +654,7 @@ export default function App() {
 
       {toast && (
         <div
-          className="fixed bottom-5 right-5 z-50 rounded-md border border-emerald-200 bg-emerald-900 px-4 py-2.5 text-sm font-medium text-white shadow-sm"
+          className="fixed bottom-5 right-5 z-50 rounded-[16px] border border-gold-500/50 bg-forest-700 px-4 py-2.5 text-sm font-bold text-gold-50 shadow-[0_4px_0_0_#030A04]"
           role="status"
           aria-live="polite"
         >
@@ -594,3 +664,4 @@ export default function App() {
     </div>
   );
 }
+

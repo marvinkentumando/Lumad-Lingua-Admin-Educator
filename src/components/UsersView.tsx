@@ -144,15 +144,15 @@ export function UsersView({
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
           <div className="relative flex-1 max-w-sm min-w-[220px]">
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
               aria-hidden="true"
             />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, email, or UID..."
-              className="w-full rounded-md border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+              placeholder="Search name or email..."
+              className="brand-input w-full py-2 pl-10 pr-3 text-sm"
               aria-label="Search learner accounts"
             />
           </div>
@@ -161,7 +161,7 @@ export function UsersView({
             value={unitFilter}
             onChange={(e) => setUnitFilter(e.target.value)}
             aria-label="Filter learners by current unit"
-            className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            className="brand-input px-3.5 py-2 text-sm font-medium"
           >
             <option value="all">All Units ({users.length})</option>
             {units.map((u) => (
@@ -175,20 +175,19 @@ export function UsersView({
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
         >
-          <Plus className="h-4 w-4" aria-hidden="true" />
+          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
           <span>Add Learner</span>
         </button>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+      <div className="brand-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+              <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
                 <th className="px-4 py-3">Learner</th>
-                <th className="px-4 py-3">UID</th>
                 <th className="px-4 py-3 text-right">Total XP</th>
                 <th className="px-4 py-3 text-right">Level</th>
                 <th className="px-4 py-3 text-right">Streak</th>
@@ -196,17 +195,17 @@ export function UsersView({
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-cream-border/60">
               {filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center text-sm text-slate-500">
+                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
                     {users.length === 0 ? (
                       <div className="space-y-3">
-                        <p>No learner accounts found in the users collection.</p>
+                        <p>No learner accounts found yet.</p>
                         <button
                           type="button"
                           onClick={openCreate}
-                          className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800"
+                          className="brand-btn-primary px-4 py-2 text-sm"
                         >
                           Add First Learner
                         </button>
@@ -222,27 +221,26 @@ export function UsersView({
                   const lesson = lessonMap.get(user.currentLessonId);
 
                   return (
-                    <tr key={user.userId} className="transition-colors hover:bg-slate-50">
+                    <tr key={user.userId} className="transition-colors hover:bg-gold-50">
                       <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{user.name}</div>
-                        <div className="text-xs text-slate-500">{user.email}</div>
+                        <div className="font-semibold text-cream-text">{user.name}</div>
+                        <div className="text-xs text-cream-text2">{user.email}</div>
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-500">{user.userId}</td>
-                      <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums">
+                      <td className="px-4 py-3 text-right font-mono font-bold text-gold-800 tabular-nums">
                         {user.totalXp.toLocaleString()}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
+                      <td className="px-4 py-3 text-right font-mono font-semibold text-cream-text tabular-nums">
                         {user.level}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
+                      <td className="px-4 py-3 text-right font-mono font-semibold text-terracotta tabular-nums">
                         {user.streakDays}d
                       </td>
                       <td className="px-4 py-3">
-                        <div className="text-xs font-medium text-slate-800">
-                          {unit ? `Unit ${unit.unitNumber}: ${unit.title}` : user.currentUnitId || 'Unassigned'}
+                        <div className="text-xs font-bold text-cream-text">
+                          {unit ? `Unit ${unit.unitNumber}: ${unit.title}` : 'Unassigned'}
                         </div>
-                        <div className="text-xs text-slate-500">
-                          {lesson ? lesson.title : user.currentLessonId || '—'}
+                        <div className="text-xs text-cream-text2">
+                          {lesson ? lesson.title : 'Not started'}
                         </div>
                       </td>
                       <td className="px-4 py-3 text-right">
@@ -250,8 +248,8 @@ export function UsersView({
                           <button
                             type="button"
                             onClick={() => onInspectProgress(user.userId)}
-                            className="rounded-md p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-                            title="Inspect user_progress telemetry"
+                            className="rounded-[12px] p-2 text-cream-text2 transition-colors hover:bg-forest-50 hover:text-forest-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-500"
+                            title="Inspect learner mastery telemetry"
                             aria-label={`Inspect progress for ${user.name}`}
                           >
                             <BarChart3 className="h-4 w-4" />
@@ -259,7 +257,7 @@ export function UsersView({
                           <button
                             type="button"
                             onClick={() => openEdit(user)}
-                            className="rounded-md p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+                            className="rounded-[12px] p-2 text-cream-text2 transition-colors hover:bg-gold-100 hover:text-cream-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-500"
                             title="Update learner progress"
                             aria-label={`Edit ${user.name}`}
                           >
@@ -268,7 +266,7 @@ export function UsersView({
                           <button
                             type="button"
                             onClick={() => setDeletingUser(user)}
-                            className="rounded-md p-2 text-slate-500 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                            className="rounded-[12px] p-2 text-cream-text2 transition-colors hover:bg-semantic-red/10 hover:text-semantic-red-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-semantic-red"
                             title="Delete learner account"
                             aria-label={`Delete ${user.name}`}
                           >
@@ -288,12 +286,13 @@ export function UsersView({
       <SlideOverDrawer
         open={drawerOpen}
         title={editingUser ? `Edit Learner: ${editingUser.name}` : 'Create Learner Account'}
-        subtitle={editingUser ? `Document ID: users/${editingUser.userId}` : 'Collection: users'}
+        subtitle={editingUser ? `ID: ${editingUser.userId}` : 'New Learner Account'}
+        copyId={editingUser?.userId}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="user-id" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="user-id" className="block text-xs font-bold text-cream-text">
               Document ID (userId / Firebase Auth UID)
             </label>
             <input
@@ -302,14 +301,14 @@ export function UsersView({
               value={formState.userId}
               disabled={Boolean(editingUser)}
               onChange={(e) => setFormState((prev) => ({ ...prev, userId: e.target.value }))}
-              className="mt-1.5 w-full rounded-md border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-500"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
               required
             />
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="user-name" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="user-name" className="block text-xs font-bold text-cream-text">
                 Full Name
               </label>
               <input
@@ -317,13 +316,13 @@ export function UsersView({
                 type="text"
                 value={formState.name}
                 onChange={(e) => setFormState((prev) => ({ ...prev, name: e.target.value }))}
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
                 required
               />
             </div>
 
             <div>
-              <label htmlFor="user-email" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="user-email" className="block text-xs font-bold text-cream-text">
                 Email Address
               </label>
               <input
@@ -331,7 +330,7 @@ export function UsersView({
                 type="email"
                 value={formState.email}
                 onChange={(e) => setFormState((prev) => ({ ...prev, email: e.target.value }))}
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
                 required
               />
             </div>
@@ -339,7 +338,7 @@ export function UsersView({
 
           <div className="grid grid-cols-3 gap-4">
             <div>
-              <label htmlFor="user-xp" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="user-xp" className="block text-xs font-bold text-cream-text">
                 Total XP
               </label>
               <input
@@ -350,12 +349,12 @@ export function UsersView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, totalXp: Number(e.target.value) }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
               />
             </div>
 
             <div>
-              <label htmlFor="user-level" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="user-level" className="block text-xs font-bold text-cream-text">
                 Level
               </label>
               <input
@@ -366,12 +365,12 @@ export function UsersView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, level: Number(e.target.value) }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
               />
             </div>
 
             <div>
-              <label htmlFor="user-streak" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="user-streak" className="block text-xs font-bold text-cream-text">
                 Streak Days
               </label>
               <input
@@ -382,21 +381,21 @@ export function UsersView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, streakDays: Number(e.target.value) }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="user-unit" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="user-unit" className="block text-xs font-bold text-cream-text">
                 Current Unit (currentUnitId)
               </label>
               <select
                 id="user-unit"
                 value={formState.currentUnitId}
                 onChange={(e) => handleUnitChange(e.target.value)}
-                className="mt-1.5 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               >
                 <option value="">Select unit</option>
                 {units.map((u) => (
@@ -408,7 +407,7 @@ export function UsersView({
             </div>
 
             <div>
-              <label htmlFor="user-lesson" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="user-lesson" className="block text-xs font-bold text-cream-text">
                 Current Lesson (currentLessonId)
               </label>
               <select
@@ -417,7 +416,7 @@ export function UsersView({
                 onChange={(e) =>
                   setFormState((prev) => ({ ...prev, currentLessonId: e.target.value }))
                 }
-                className="mt-1.5 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               >
                 <option value="">Select lesson</option>
                 {(lessonsForSelectedUnit.length > 0 ? lessonsForSelectedUnit : lessons).map((l) => (
@@ -430,23 +429,26 @@ export function UsersView({
           </div>
 
           {formError && (
-            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+            <p
+              className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-sm font-medium text-semantic-red-dark"
+              role="alert"
+            >
               {formError}
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+          <div className="flex items-center justify-end gap-3 border-t border-cream-border/70 pt-4">
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
-              className="rounded-md border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="brand-btn-secondary px-4 py-2 text-sm"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+              className="brand-btn-primary px-4 py-2 text-sm disabled:opacity-50"
             >
               {saving ? 'Saving...' : editingUser ? 'Save Progress' : 'Create Learner'}
             </button>
@@ -459,7 +461,7 @@ export function UsersView({
         title="Delete Learner Account"
         description={
           deletingUser
-            ? `Permanently delete ${deletingUser.name} (${deletingUser.userId}) and their linked user_progress telemetry record?`
+            ? `Permanently delete ${deletingUser.name} (${deletingUser.email}) and their linked progress telemetry record?`
             : ''
         }
         confirmLabel="Delete Account"
@@ -470,3 +472,4 @@ export function UsersView({
     </div>
   );
 }
+

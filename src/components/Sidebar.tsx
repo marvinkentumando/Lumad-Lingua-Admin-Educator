@@ -9,15 +9,17 @@ import {
   ListChecks,
   LogIn,
   LogOut,
+  SlidersHorizontal,
   Users,
   X,
 } from 'lucide-react';
-import type { LumadDatabase, NavSection } from '../types/lumad';
+import type { AdminRole, LumadDatabase, NavSection } from '../types/lumad';
 
 interface SidebarProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
   db: LumadDatabase;
+  adminRole: AdminRole;
   onOpenPortability: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
@@ -40,6 +42,7 @@ export function Sidebar({
   activeSection,
   onSelectSection,
   db,
+  adminRole,
   onOpenPortability,
   mobileOpen,
   onCloseMobile,
@@ -92,7 +95,10 @@ export function Sidebar({
         },
       ],
     },
-    {
+  ];
+
+  if (adminRole === 'superAdmin') {
+    groups.push({
       label: 'Learners',
       items: [
         {
@@ -108,50 +114,60 @@ export function Sidebar({
           count: db.user_progress.length,
         },
       ],
-    },
-  ];
+    });
+  }
+
+  groups.push({
+    label: 'System',
+    items: [
+      {
+        id: 'system_settings',
+        label: 'Algorithm Settings',
+        icon: SlidersHorizontal,
+      },
+    ],
+  });
 
   const navContent = (
-    <div className="flex h-full flex-col border-r border-slate-200 bg-white">
-      <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+    <div className="flex h-full flex-col border-r border-forest-600 bg-forest-700 text-forest-50">
+      <div className="flex items-center justify-between border-b border-forest-500/70 px-5 py-4">
         <div className="flex items-center gap-3 min-w-0">
           <svg
             viewBox="0 0 32 32"
-            className="h-8 w-8 shrink-0 text-emerald-700"
+            className="h-9 w-9 shrink-0 text-gold-500"
             fill="none"
             aria-hidden="true"
           >
-            <rect width="32" height="32" rx="6" fill="currentColor" fillOpacity="0.1" />
+            <rect width="32" height="32" rx="10" fill="#1E3A22" stroke="#FFC200" strokeOpacity="0.35" />
             <path
               d="M16 6L24 16L16 26L8 16L16 6Z"
               stroke="currentColor"
               strokeWidth="1.75"
               strokeLinejoin="round"
             />
-            <path
-              d="M16 11L20.5 16L16 21L11.5 16L16 11Z"
-              fill="currentColor"
-            />
+            <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
           </svg>
-          <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap truncate">
+          <span className="font-display text-lg font-bold tracking-tight text-gold-50 whitespace-nowrap truncate">
             Lumad Lingua
           </span>
         </div>
         <button
           type="button"
           onClick={onCloseMobile}
-          className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:hidden"
+          className="rounded-[12px] p-1.5 text-forest-100 hover:bg-forest-500 hover:text-gold-50 lg:hidden"
           aria-label="Close navigation menu"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5" aria-label="Primary navigation">
+      <nav className="flex-1 space-y-6 overflow-y-auto px-3.5 py-5" aria-label="Primary navigation">
         {groups.map((group) => (
           <div key={group.label}>
-            <div className="px-3 text-xs font-medium text-slate-400">{group.label}</div>
-            <ul className="mt-2 space-y-1">
+            <div className="px-3 text-[11px] font-extrabold uppercase tracking-[1.2px] text-forest-200">
+              {group.label}
+            </div>
+            <ul className="mt-2 space-y-1.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
                 const active = activeSection === item.id;
@@ -163,15 +179,17 @@ export function Sidebar({
                         onSelectSection(item.id);
                         onCloseMobile();
                       }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 ${
+                      className={`flex w-full items-center justify-between gap-2 rounded-[16px] px-3.5 py-2.5 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 ${
                         active
-                          ? 'bg-emerald-50 text-emerald-800'
-                          : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                          ? 'bg-gold-500 text-forest-900 font-bold shadow-[0_3px_0_0_#B88500]'
+                          : 'text-forest-50/90 font-semibold hover:bg-forest-500/80 hover:text-gold-100'
                       }`}
                     >
                       <span className="flex items-center gap-2.5 whitespace-nowrap truncate">
                         <Icon
-                          className={`h-4 w-4 shrink-0 ${active ? 'text-emerald-700' : 'text-slate-400'}`}
+                          className={`h-4 w-4 shrink-0 ${
+                            active ? 'text-forest-900' : 'text-forest-200'
+                          }`}
                           aria-hidden="true"
                         />
                         <span className="truncate">{item.label}</span>
@@ -179,7 +197,7 @@ export function Sidebar({
                       {typeof item.count === 'number' && (
                         <span
                           className={`font-mono text-xs tabular-nums ${
-                            active ? 'text-emerald-700' : 'text-slate-400'
+                            active ? 'text-forest-900 font-bold' : 'text-forest-200'
                           }`}
                         >
                           {item.count}
@@ -194,28 +212,33 @@ export function Sidebar({
         ))}
       </nav>
 
-      <div className="space-y-2 border-t border-slate-200 p-3">
+      <div className="space-y-3 border-t border-forest-500/70 bg-forest-600/60 p-3.5">
         <button
           type="button"
           onClick={() => {
             onOpenPortability();
             onCloseMobile();
           }}
-          className="flex w-full items-center gap-2.5 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 whitespace-nowrap"
+          className="flex w-full items-center gap-2.5 rounded-[16px] border border-forest-400/70 bg-forest-500 px-3.5 py-2.5 text-sm font-bold text-gold-50 shadow-[0_2px_0_0_#061209] transition-all hover:bg-forest-400 active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 whitespace-nowrap"
         >
-          <Database className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+          <Database className="h-4 w-4 shrink-0 text-gold-400" aria-hidden="true" />
           <span>Export &amp; Import Data</span>
         </button>
 
         {userEmail ? (
-          <div className="flex items-center justify-between gap-2 px-1 pt-1">
-            <span className="truncate text-xs text-slate-500" title={userEmail}>
-              {userEmail}
-            </span>
+          <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-forest-50" title={userEmail}>
+                {userEmail}
+              </div>
+              <div className="text-[11px] font-medium text-gold-300">
+                {adminRole === 'superAdmin' ? 'Super Admin' : 'Content Admin'}
+              </div>
+            </div>
             <button
               type="button"
               onClick={onSignOut}
-              className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap"
+              className="inline-flex shrink-0 items-center gap-1 rounded-[12px] border border-forest-400/60 bg-forest-500/70 px-2.5 py-1.5 text-xs font-bold text-forest-50 hover:bg-forest-400 whitespace-nowrap"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Sign out</span>
@@ -225,9 +248,9 @@ export function Sidebar({
           <button
             type="button"
             onClick={onSignIn}
-            className="flex w-full items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+            className="brand-btn-gold flex w-full items-center justify-center gap-2 px-3 py-2.5 text-xs whitespace-nowrap"
           >
-            <LogIn className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+            <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Sign in with Google</span>
           </button>
         )}
@@ -240,10 +263,11 @@ export function Sidebar({
       <aside className="hidden w-64 shrink-0 lg:block">{navContent}</aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-40 flex lg:hidden">
-          <div className="fixed inset-0 bg-slate-900/40" onClick={onCloseMobile} aria-hidden="true" />
+          <div className="fixed inset-0 bg-forest-900/60" onClick={onCloseMobile} aria-hidden="true" />
           <aside className="relative z-10 w-64 max-w-[80vw]">{navContent}</aside>
         </div>
       )}
     </>
   );
 }
+

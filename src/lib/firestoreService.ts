@@ -1,9 +1,11 @@
+import type { User } from 'firebase/auth';
 import {
   collection,
   doc,
   getDoc,
   getDocs,
   onSnapshot,
+  serverTimestamp,
   setDoc,
   updateDoc,
   writeBatch,
@@ -12,12 +14,16 @@ import {
 import type {
   Achievement,
   ActivityType,
+  AdminRole,
+  AppSettings,
   CollectionName,
   LearnerUser,
   LearningActivity,
   LearningUnit,
   Lesson,
   LumadDatabase,
+  PronunciationAlgorithm,
+  SentimentAnalysisModel,
   UserProgress,
   VocabularyEntry,
 } from '../types/lumad';
@@ -73,6 +79,29 @@ export function handleFirestoreError(
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+const SUPER_ADMIN_EMAILS = new Set(['marvinkentumando@gmail.com']);
+
+export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
+  if (!user) return 'contentAdmin';
+
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+    if (adminSnap.exists()) {
+      const roleVal = adminSnap.data()?.role;
+      if (roleVal === 'superAdmin') return 'superAdmin';
+      if (roleVal === 'contentAdmin') return 'contentAdmin';
+    }
+  } catch {
+    // Ignore if admins collection does not exist or rules restrict reading it
+  }
+
+  if (user.email && SUPER_ADMIN_EMAILS.has(user.email.toLowerCase())) {
+    return 'superAdmin';
+  }
+
+  return 'contentAdmin';
 }
 
 const VALID_ACTIVITY_TYPES = new Set<ActivityType>([
@@ -222,6 +251,7 @@ function stripIdField<T extends object>(record: T, idField: string): Record<stri
 }
 
 export function subscribeToLumadDatabase(
+  adminRole: AdminRole,
   onUpdate: (db: LumadDatabase) => void,
   onError: (err: Error) => void
 ): () => void {
@@ -235,9 +265,10 @@ export function subscribeToLumadDatabase(
     user_progress: [],
   };
 
+  const requiredCount = adminRole === 'superAdmin' ? 7 : 5;
   const loaded = new Set<CollectionName>();
   const emitIfReady = () => {
-    if (loaded.size === 7) {
+    if (loaded.size === requiredCount) {
       onUpdate({
         users: [...state.users],
         learning_units: [...state.learning_units],
@@ -259,15 +290,6 @@ export function subscribeToLumadDatabase(
   };
 
   const unsubscribers = [
-    onSnapshot(
-      collection(db, 'users'),
-      (snap) => {
-        state.users = snap.docs.map((d) => mapUserDoc(d.id, d.data()));
-        loaded.add('users');
-        emitIfReady();
-      },
-      (err) => handleErr('users', err)
-    ),
     onSnapshot(
       collection(db, 'learning_units'),
       (snap) => {
@@ -313,16 +335,30 @@ export function subscribeToLumadDatabase(
       },
       (err) => handleErr('achievements', err)
     ),
-    onSnapshot(
-      collection(db, 'user_progress'),
-      (snap) => {
-        state.user_progress = snap.docs.map((d) => mapUserProgressDoc(d.id, d.data()));
-        loaded.add('user_progress');
-        emitIfReady();
-      },
-      (err) => handleErr('user_progress', err)
-    ),
   ];
+
+  if (adminRole === 'superAdmin') {
+    unsubscribers.push(
+      onSnapshot(
+        collection(db, 'users'),
+        (snap) => {
+          state.users = snap.docs.map((d) => mapUserDoc(d.id, d.data()));
+          loaded.add('users');
+          emitIfReady();
+        },
+        (err) => handleErr('users', err)
+      ),
+      onSnapshot(
+        collection(db, 'user_progress'),
+        (snap) => {
+          state.user_progress = snap.docs.map((d) => mapUserProgressDoc(d.id, d.data()));
+          loaded.add('user_progress');
+          emitIfReady();
+        },
+        (err) => handleErr('user_progress', err)
+      )
+    );
+  }
 
   return () => {
     for (const unsub of unsubscribers) {
@@ -331,27 +367,39 @@ export function subscribeToLumadDatabase(
   };
 }
 
-export async function fetchLumadSnapshot(): Promise<LumadDatabase> {
+export async function fetchLumadSnapshot(adminRole: AdminRole): Promise<LumadDatabase> {
   try {
-    const [usersSnap, unitsSnap, lessonsSnap, activitiesSnap, vocabSnap, achSnap, progressSnap] =
-      await Promise.all([
+    const contentRequests = [
+      getDocs(collection(db, 'learning_units')),
+      getDocs(collection(db, 'lessons')),
+      getDocs(collection(db, 'learning_activities')),
+      getDocs(collection(db, 'vocabulary')),
+      getDocs(collection(db, 'achievements')),
+    ] as const;
+
+    const [unitsSnap, lessonsSnap, activitiesSnap, vocabSnap, achSnap] =
+      await Promise.all(contentRequests);
+
+    let users: LearnerUser[] = [];
+    let userProgress: UserProgress[] = [];
+
+    if (adminRole === 'superAdmin') {
+      const [usersSnap, progressSnap] = await Promise.all([
         getDocs(collection(db, 'users')),
-        getDocs(collection(db, 'learning_units')),
-        getDocs(collection(db, 'lessons')),
-        getDocs(collection(db, 'learning_activities')),
-        getDocs(collection(db, 'vocabulary')),
-        getDocs(collection(db, 'achievements')),
         getDocs(collection(db, 'user_progress')),
       ]);
+      users = usersSnap.docs.map((d) => mapUserDoc(d.id, d.data()));
+      userProgress = progressSnap.docs.map((d) => mapUserProgressDoc(d.id, d.data()));
+    }
 
     return {
-      users: usersSnap.docs.map((d) => mapUserDoc(d.id, d.data())),
+      users,
       learning_units: unitsSnap.docs.map((d) => mapUnitDoc(d.id, d.data())),
       lessons: lessonsSnap.docs.map((d) => mapLessonDoc(d.id, d.data())),
       learning_activities: activitiesSnap.docs.map((d) => mapActivityDoc(d.id, d.data())),
       vocabulary: vocabSnap.docs.map((d) => mapVocabularyDoc(d.id, d.data())),
       achievements: achSnap.docs.map((d) => mapAchievementDoc(d.id, d.data())),
-      user_progress: progressSnap.docs.map((d) => mapUserProgressDoc(d.id, d.data())),
+      user_progress: userProgress,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'snapshot');
@@ -531,19 +579,23 @@ export async function deleteFirestoreDocument(
 }
 
 export async function importDatasetToFirestore(
-  data: LumadDatabase,
+  data: Partial<LumadDatabase>,
+  adminRole: AdminRole,
   replaceExisting = false
 ): Promise<void> {
   try {
-    const collections: CollectionName[] = [
-      'learning_units',
-      'lessons',
-      'learning_activities',
-      'vocabulary',
-      'achievements',
-      'users',
-      'user_progress',
-    ];
+    const collections: CollectionName[] =
+      adminRole === 'superAdmin'
+        ? [
+            'learning_units',
+            'lessons',
+            'learning_activities',
+            'vocabulary',
+            'achievements',
+            'users',
+            'user_progress',
+          ]
+        : ['learning_units', 'lessons', 'learning_activities', 'vocabulary', 'achievements'];
 
     const ops: { type: 'set' | 'delete'; col: CollectionName; id: string; data?: Record<string, unknown> }[] = [];
 
@@ -558,7 +610,9 @@ export async function importDatasetToFirestore(
 
     for (const colName of collections) {
       const idField = ID_FIELD_MAP[colName];
-      const list = data[colName] as unknown as Record<string, unknown>[];
+      const rawList = data[colName];
+      if (!Array.isArray(rawList)) continue;
+      const list = rawList as unknown as Record<string, unknown>[];
       for (const item of list) {
         const id = String(item[idField] ?? '').trim();
         if (!id) continue;
@@ -591,9 +645,114 @@ export async function importDatasetToFirestore(
 }
 
 export async function seedMissingFirestoreData(seed: LumadDatabase): Promise<void> {
-  await importDatasetToFirestore(seed, true);
+  await importDatasetToFirestore(seed, 'superAdmin', true);
 }
 
-export async function ensureFirestoreDocForBackup(colName: CollectionName, id: string, data: Record<string, unknown>): Promise<void> {
-  await setDoc(doc(db, colName, id), data);
+const VALID_PRONUNCIATION_ALGORITHMS = new Set<PronunciationAlgorithm>([
+  'dtw_hmm',
+  'dtw_only',
+  'hmm_only',
+]);
+
+const VALID_SENTIMENT_MODELS = new Set<SentimentAnalysisModel>([
+  'ensemble',
+  'naive_bayes',
+  'svm',
+  'bilstm',
+]);
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  pronunciationAlgorithm: 'dtw_hmm',
+  sentimentAnalysisModel: 'ensemble',
+  existsInFirestore: false,
+};
+
+function mapAppSettingsDoc(data: DocumentData | undefined, exists: boolean): AppSettings {
+  if (!exists || !data) {
+    return { ...DEFAULT_APP_SETTINGS };
+  }
+
+  const rawAlgo =
+    typeof data.pronunciationAlgorithm === 'string'
+      ? data.pronunciationAlgorithm
+      : typeof data.pronunciation_algorithm === 'string'
+        ? data.pronunciation_algorithm
+        : 'dtw_hmm';
+
+  const rawModel =
+    typeof data.sentimentAnalysisModel === 'string'
+      ? data.sentimentAnalysisModel
+      : typeof data.sentiment_analysis_model === 'string'
+        ? data.sentiment_analysis_model
+        : 'ensemble';
+
+  let updatedAt: string | undefined;
+  const rawTs = data.updatedAt;
+  if (rawTs && typeof rawTs === 'object' && 'toDate' in rawTs && typeof rawTs.toDate === 'function') {
+    updatedAt = (rawTs.toDate() as Date).toISOString();
+  } else if (typeof rawTs === 'string') {
+    updatedAt = rawTs;
+  }
+
+  return {
+    pronunciationAlgorithm: VALID_PRONUNCIATION_ALGORITHMS.has(rawAlgo as PronunciationAlgorithm)
+      ? (rawAlgo as PronunciationAlgorithm)
+      : 'dtw_hmm',
+    sentimentAnalysisModel: VALID_SENTIMENT_MODELS.has(rawModel as SentimentAnalysisModel)
+      ? (rawModel as SentimentAnalysisModel)
+      : 'ensemble',
+    updatedAt,
+    updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+    existsInFirestore: true,
+  };
 }
+
+export function subscribeToAppSettings(
+  onUpdate: (settings: AppSettings) => void,
+  onError: (err: Error) => void
+): () => void {
+  const ref = doc(db, 'system_config', 'app_settings');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      onUpdate(mapAppSettingsDoc(snap.data(), snap.exists()));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, 'system_config/app_settings');
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function fetchAppSettings(): Promise<AppSettings> {
+  try {
+    const snap = await getDoc(doc(db, 'system_config', 'app_settings'));
+    return mapAppSettingsDoc(snap.data(), snap.exists());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, 'system_config/app_settings');
+  }
+}
+
+export async function saveAppSettings(
+  settings: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel'>
+): Promise<void> {
+  try {
+    const ref = doc(db, 'system_config', 'app_settings');
+    await setDoc(
+      ref,
+      {
+        pronunciationAlgorithm: settings.pronunciationAlgorithm,
+        sentimentAnalysisModel: settings.sentimentAnalysisModel,
+        updatedAt: serverTimestamp(),
+        updatedBy: auth.currentUser?.email ?? 'admin',
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'system_config/app_settings');
+  }
+}
+
