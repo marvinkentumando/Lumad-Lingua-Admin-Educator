@@ -7,6 +7,8 @@ import {
   Layers,
   LayoutDashboard,
   ListChecks,
+  LogIn,
+  LogOut,
   Users,
   X,
 } from 'lucide-react';
@@ -19,6 +21,9 @@ interface SidebarProps {
   onOpenPortability: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  userEmail?: string | null;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }
 
 interface NavGroup {
@@ -38,6 +43,9 @@ export function Sidebar({
   onOpenPortability,
   mobileOpen,
   onCloseMobile,
+  userEmail,
+  onSignIn,
+  onSignOut,
 }: SidebarProps) {
   const groups: NavGroup[] = [
     {
@@ -186,7 +194,7 @@ export function Sidebar({
         ))}
       </nav>
 
-      <div className="border-t border-slate-200 p-3">
+      <div className="space-y-2 border-t border-slate-200 p-3">
         <button
           type="button"
           onClick={() => {
@@ -198,6 +206,31 @@ export function Sidebar({
           <Database className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
           <span>Export &amp; Import Data</span>
         </button>
+
+        {userEmail ? (
+          <div className="flex items-center justify-between gap-2 px-1 pt-1">
+            <span className="truncate text-xs text-slate-500" title={userEmail}>
+              {userEmail}
+            </span>
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Sign out</span>
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onSignIn}
+            className="flex w-full items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+          >
+            <LogIn className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+            <span>Sign in with Google</span>
+          </button>
+        )}
       </div>
     </div>
   );

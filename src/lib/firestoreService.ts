@@ -1,0 +1,599 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  setDoc,
+  updateDoc,
+  writeBatch,
+  type DocumentData,
+} from 'firebase/firestore';
+import type {
+  Achievement,
+  ActivityType,
+  CollectionName,
+  LearnerUser,
+  LearningActivity,
+  LearningUnit,
+  Lesson,
+  LumadDatabase,
+  UserProgress,
+  VocabularyEntry,
+} from '../types/lumad';
+import { auth, db } from './firebase';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+const VALID_ACTIVITY_TYPES = new Set<ActivityType>([
+  'multipleChoice',
+  'listeningExercise',
+  'wordArrangement',
+  'wordMatching',
+  'pronunciationPractice',
+]);
+
+function normalizeString(val: unknown, fallback = ''): string {
+  return typeof val === 'string' ? val : fallback;
+}
+
+function normalizeNumber(val: unknown, fallback = 0): number {
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function normalizeStringArray(val: unknown): string[] {
+  return Array.isArray(val) ? val.map((item) => String(item)) : [];
+}
+
+function mapUserDoc(id: string, data: DocumentData): LearnerUser {
+  return {
+    userId: id,
+    name: normalizeString(data.name, 'Unnamed Learner'),
+    email: normalizeString(data.email),
+    totalXp: normalizeNumber(data.totalXp, 0),
+    level: normalizeNumber(data.level, 1),
+    streakDays: normalizeNumber(data.streakDays, 0),
+    currentUnitId: normalizeString(data.currentUnitId),
+    currentLessonId: normalizeString(data.currentLessonId),
+  };
+}
+
+function mapUnitDoc(id: string, data: DocumentData): LearningUnit {
+  return {
+    unitId: id,
+    unitNumber: normalizeNumber(data.unitNumber, 1),
+    title: normalizeString(data.title),
+    description: normalizeString(data.description),
+    category: normalizeString(data.category, 'General'),
+    isUnlocked: Boolean(data.isUnlocked),
+  };
+}
+
+function mapLessonDoc(id: string, data: DocumentData): Lesson {
+  return {
+    lessonId: id,
+    unitId: normalizeString(data.unitId),
+    title: normalizeString(data.title),
+    description: normalizeString(data.description),
+    lessonOrder: normalizeNumber(data.lessonOrder, 1),
+    xpReward: normalizeNumber(data.xpReward, 0),
+  };
+}
+
+function normalizeActivityType(val: unknown): ActivityType {
+  const raw = normalizeString(val, 'multipleChoice').trim();
+  if (VALID_ACTIVITY_TYPES.has(raw as ActivityType)) {
+    return raw as ActivityType;
+  }
+  const normalized = raw.toLowerCase().replace(/[\s_-]+/g, '');
+  if (normalized === 'multiplechoice') return 'multipleChoice';
+  if (normalized === 'listeningexercise') return 'listeningExercise';
+  if (normalized === 'wordarrangement') return 'wordArrangement';
+  if (normalized === 'wordmatching') return 'wordMatching';
+  if (normalized === 'pronunciationpractice') return 'pronunciationPractice';
+  return 'multipleChoice';
+}
+
+function mapActivityDoc(id: string, data: DocumentData): LearningActivity {
+  return {
+    activityId: id,
+    lessonId: normalizeString(data.lessonId),
+    type: normalizeActivityType(data.type),
+    questionText: normalizeString(data.questionText),
+    options: normalizeStringArray(data.options),
+    correctOptionIndex: normalizeNumber(data.correctOptionIndex, 0),
+    correctArrangement: normalizeStringArray(data.correctArrangement),
+    targetMansaka: normalizeString(data.targetMansaka),
+    audioAssetPath: normalizeString(data.audioAssetPath),
+    xpReward: normalizeNumber(data.xpReward, 0),
+  };
+}
+
+function mapVocabularyDoc(id: string, data: DocumentData): VocabularyEntry {
+  return {
+    wordId: id,
+    mansakaWord: normalizeString(data.mansakaWord),
+    englishTranslation: normalizeString(data.englishTranslation),
+    partOfSpeech: normalizeString(data.partOfSpeech, 'Noun'),
+    category: normalizeString(data.category, 'General'),
+    exampleSentenceMansaka: normalizeString(data.exampleSentenceMansaka),
+    exampleSentenceEnglish: normalizeString(data.exampleSentenceEnglish),
+    audioUrl: normalizeString(data.audioUrl),
+  };
+}
+
+function mapAchievementDoc(id: string, data: DocumentData): Achievement {
+  return {
+    achievementId: id,
+    title: normalizeString(data.title),
+    description: normalizeString(data.description),
+    iconName: normalizeString(data.iconName, 'Award'),
+    xpRequirement: normalizeNumber(data.xpRequirement, 0),
+  };
+}
+
+function mapUserProgressDoc(id: string, data: DocumentData): UserProgress {
+  const rawStars = data.lessonStars;
+  const lessonStars: Record<string, number> = {};
+  if (rawStars && typeof rawStars === 'object' && !Array.isArray(rawStars)) {
+    for (const [k, v] of Object.entries(rawStars as Record<string, unknown>)) {
+      lessonStars[k] = normalizeNumber(v, 0);
+    }
+  }
+  const completedLessonIds = normalizeStringArray(data.completedLessonIds);
+  return {
+    userId: id,
+    lessonStars,
+    completedLessonIds,
+    totalLessonsCompleted: normalizeNumber(data.totalLessonsCompleted, completedLessonIds.length),
+    overallMasteryPercentage: normalizeNumber(data.overallMasteryPercentage, 0),
+  };
+}
+
+const ID_FIELD_MAP: Record<CollectionName, string> = {
+  users: 'userId',
+  learning_units: 'unitId',
+  lessons: 'lessonId',
+  learning_activities: 'activityId',
+  vocabulary: 'wordId',
+  achievements: 'achievementId',
+  user_progress: 'userId',
+};
+
+function stripIdField<T extends object>(record: T, idField: string): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(record)) {
+    if (key !== idField && val !== undefined) {
+      copy[key] = val;
+    }
+  }
+  return copy;
+}
+
+export function subscribeToLumadDatabase(
+  onUpdate: (db: LumadDatabase) => void,
+  onError: (err: Error) => void
+): () => void {
+  const state: LumadDatabase = {
+    users: [],
+    learning_units: [],
+    lessons: [],
+    learning_activities: [],
+    vocabulary: [],
+    achievements: [],
+    user_progress: [],
+  };
+
+  const loaded = new Set<CollectionName>();
+  const emitIfReady = () => {
+    if (loaded.size === 7) {
+      onUpdate({
+        users: [...state.users],
+        learning_units: [...state.learning_units],
+        lessons: [...state.lessons],
+        learning_activities: [...state.learning_activities],
+        vocabulary: [...state.vocabulary],
+        achievements: [...state.achievements],
+        user_progress: [...state.user_progress],
+      });
+    }
+  };
+
+  const handleErr = (col: CollectionName, error: unknown) => {
+    try {
+      handleFirestoreError(error, OperationType.LIST, col);
+    } catch (wrapped) {
+      onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+    }
+  };
+
+  const unsubscribers = [
+    onSnapshot(
+      collection(db, 'users'),
+      (snap) => {
+        state.users = snap.docs.map((d) => mapUserDoc(d.id, d.data()));
+        loaded.add('users');
+        emitIfReady();
+      },
+      (err) => handleErr('users', err)
+    ),
+    onSnapshot(
+      collection(db, 'learning_units'),
+      (snap) => {
+        state.learning_units = snap.docs.map((d) => mapUnitDoc(d.id, d.data()));
+        loaded.add('learning_units');
+        emitIfReady();
+      },
+      (err) => handleErr('learning_units', err)
+    ),
+    onSnapshot(
+      collection(db, 'lessons'),
+      (snap) => {
+        state.lessons = snap.docs.map((d) => mapLessonDoc(d.id, d.data()));
+        loaded.add('lessons');
+        emitIfReady();
+      },
+      (err) => handleErr('lessons', err)
+    ),
+    onSnapshot(
+      collection(db, 'learning_activities'),
+      (snap) => {
+        state.learning_activities = snap.docs.map((d) => mapActivityDoc(d.id, d.data()));
+        loaded.add('learning_activities');
+        emitIfReady();
+      },
+      (err) => handleErr('learning_activities', err)
+    ),
+    onSnapshot(
+      collection(db, 'vocabulary'),
+      (snap) => {
+        state.vocabulary = snap.docs.map((d) => mapVocabularyDoc(d.id, d.data()));
+        loaded.add('vocabulary');
+        emitIfReady();
+      },
+      (err) => handleErr('vocabulary', err)
+    ),
+    onSnapshot(
+      collection(db, 'achievements'),
+      (snap) => {
+        state.achievements = snap.docs.map((d) => mapAchievementDoc(d.id, d.data()));
+        loaded.add('achievements');
+        emitIfReady();
+      },
+      (err) => handleErr('achievements', err)
+    ),
+    onSnapshot(
+      collection(db, 'user_progress'),
+      (snap) => {
+        state.user_progress = snap.docs.map((d) => mapUserProgressDoc(d.id, d.data()));
+        loaded.add('user_progress');
+        emitIfReady();
+      },
+      (err) => handleErr('user_progress', err)
+    ),
+  ];
+
+  return () => {
+    for (const unsub of unsubscribers) {
+      unsub();
+    }
+  };
+}
+
+export async function fetchLumadSnapshot(): Promise<LumadDatabase> {
+  try {
+    const [usersSnap, unitsSnap, lessonsSnap, activitiesSnap, vocabSnap, achSnap, progressSnap] =
+      await Promise.all([
+        getDocs(collection(db, 'users')),
+        getDocs(collection(db, 'learning_units')),
+        getDocs(collection(db, 'lessons')),
+        getDocs(collection(db, 'learning_activities')),
+        getDocs(collection(db, 'vocabulary')),
+        getDocs(collection(db, 'achievements')),
+        getDocs(collection(db, 'user_progress')),
+      ]);
+
+    return {
+      users: usersSnap.docs.map((d) => mapUserDoc(d.id, d.data())),
+      learning_units: unitsSnap.docs.map((d) => mapUnitDoc(d.id, d.data())),
+      lessons: lessonsSnap.docs.map((d) => mapLessonDoc(d.id, d.data())),
+      learning_activities: activitiesSnap.docs.map((d) => mapActivityDoc(d.id, d.data())),
+      vocabulary: vocabSnap.docs.map((d) => mapVocabularyDoc(d.id, d.data())),
+      achievements: achSnap.docs.map((d) => mapAchievementDoc(d.id, d.data())),
+      user_progress: progressSnap.docs.map((d) => mapUserProgressDoc(d.id, d.data())),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'snapshot');
+  }
+}
+
+export async function createFirestoreDocument<K extends CollectionName>(
+  collectionName: K,
+  payload: LumadDatabase[K][number]
+): Promise<void> {
+  const idField = ID_FIELD_MAP[collectionName];
+  const record = payload as unknown as Record<string, unknown>;
+  const rawId = typeof record[idField] === 'string' ? record[idField].trim() : '';
+  const docId = rawId || `${collectionName.slice(0, 4)}_${Date.now().toString(36)}`;
+  const docPath = `${collectionName}/${docId}`;
+
+  try {
+    const ref = doc(db, collectionName, docId);
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      throw new Error(`A document with ${idField} "${docId}" already exists in ${collectionName}.`);
+    }
+
+    const batch = writeBatch(db);
+    batch.set(ref, stripIdField(record, idField));
+
+    if (collectionName === 'users') {
+      const progressRef = doc(db, 'user_progress', docId);
+      const progressSnap = await getDoc(progressRef);
+      if (!progressSnap.exists()) {
+        batch.set(progressRef, {
+          lessonStars: {},
+          completedLessonIds: [],
+          totalLessonsCompleted: 0,
+          overallMasteryPercentage: 0,
+        });
+      }
+    }
+
+    await batch.commit();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('already exists')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, docPath);
+  }
+}
+
+export async function updateFirestoreDocument<K extends CollectionName>(
+  collectionName: K,
+  id: string,
+  patch: Partial<LumadDatabase[K][number]>
+): Promise<void> {
+  const idField = ID_FIELD_MAP[collectionName];
+  const docPath = `${collectionName}/${id}`;
+  try {
+    const cleanPatch = stripIdField(patch as Record<string, unknown>, idField);
+    await updateDoc(doc(db, collectionName, id), cleanPatch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteFirestoreDocument(
+  collectionName: CollectionName,
+  id: string,
+  currentDb: LumadDatabase
+): Promise<number> {
+  const docPath = `${collectionName}/${id}`;
+  let cascaded = 0;
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, collectionName, id));
+
+    if (collectionName === 'users') {
+      if (currentDb.user_progress.some((p) => p.userId === id)) {
+        batch.delete(doc(db, 'user_progress', id));
+        cascaded += 1;
+      }
+    } else if (collectionName === 'learning_units') {
+      const removedLessons = currentDb.lessons.filter((l) => l.unitId === id);
+      const removedLessonIds = new Set(removedLessons.map((l) => l.lessonId));
+
+      for (const lesson of removedLessons) {
+        batch.delete(doc(db, 'lessons', lesson.lessonId));
+        cascaded += 1;
+      }
+
+      for (const act of currentDb.learning_activities) {
+        if (removedLessonIds.has(act.lessonId)) {
+          batch.delete(doc(db, 'learning_activities', act.activityId));
+          cascaded += 1;
+        }
+      }
+
+      for (const user of currentDb.users) {
+        if (user.currentUnitId === id || removedLessonIds.has(user.currentLessonId)) {
+          batch.update(doc(db, 'users', user.userId), {
+            currentUnitId: user.currentUnitId === id ? '' : user.currentUnitId,
+            currentLessonId: removedLessonIds.has(user.currentLessonId) ? '' : user.currentLessonId,
+          });
+        }
+      }
+
+      const remainingLessonsCount = Math.max(0, currentDb.lessons.length - removedLessons.length);
+      for (const prog of currentDb.user_progress) {
+        const hadRef =
+          prog.completedLessonIds.some((lid) => removedLessonIds.has(lid)) ||
+          Object.keys(prog.lessonStars).some((lid) => removedLessonIds.has(lid));
+        if (hadRef) {
+          const nextCompleted = prog.completedLessonIds.filter((lid) => !removedLessonIds.has(lid));
+          const nextStars: Record<string, number> = {};
+          for (const [lid, stars] of Object.entries(prog.lessonStars)) {
+            if (!removedLessonIds.has(lid)) {
+              nextStars[lid] = stars;
+            }
+          }
+          const nextTotal = nextCompleted.length;
+          const nextMastery =
+            remainingLessonsCount > 0
+              ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
+              : 0;
+          batch.update(doc(db, 'user_progress', prog.userId), {
+            completedLessonIds: nextCompleted,
+            lessonStars: nextStars,
+            totalLessonsCompleted: nextTotal,
+            overallMasteryPercentage: nextMastery,
+          });
+        }
+      }
+    } else if (collectionName === 'lessons') {
+      for (const act of currentDb.learning_activities) {
+        if (act.lessonId === id) {
+          batch.delete(doc(db, 'learning_activities', act.activityId));
+          cascaded += 1;
+        }
+      }
+
+      for (const user of currentDb.users) {
+        if (user.currentLessonId === id) {
+          batch.update(doc(db, 'users', user.userId), { currentLessonId: '' });
+        }
+      }
+
+      const remainingLessonsCount = Math.max(0, currentDb.lessons.length - 1);
+      for (const prog of currentDb.user_progress) {
+        const hadRef = prog.completedLessonIds.includes(id) || id in prog.lessonStars;
+        if (hadRef) {
+          const nextCompleted = prog.completedLessonIds.filter((lid) => lid !== id);
+          const nextStars: Record<string, number> = {};
+          for (const [lid, stars] of Object.entries(prog.lessonStars)) {
+            if (lid !== id) {
+              nextStars[lid] = stars;
+            }
+          }
+          const nextTotal = nextCompleted.length;
+          const nextMastery =
+            remainingLessonsCount > 0
+              ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
+              : 0;
+          batch.update(doc(db, 'user_progress', prog.userId), {
+            completedLessonIds: nextCompleted,
+            lessonStars: nextStars,
+            totalLessonsCompleted: nextTotal,
+            overallMasteryPercentage: nextMastery,
+          });
+        }
+      }
+    }
+
+    await batch.commit();
+    return cascaded;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export async function importDatasetToFirestore(
+  data: LumadDatabase,
+  replaceExisting = false
+): Promise<void> {
+  try {
+    const collections: CollectionName[] = [
+      'learning_units',
+      'lessons',
+      'learning_activities',
+      'vocabulary',
+      'achievements',
+      'users',
+      'user_progress',
+    ];
+
+    const ops: { type: 'set' | 'delete'; col: CollectionName; id: string; data?: Record<string, unknown> }[] = [];
+
+    if (replaceExisting) {
+      for (const colName of collections) {
+        const snap = await getDocs(collection(db, colName));
+        for (const d of snap.docs) {
+          ops.push({ type: 'delete', col: colName, id: d.id });
+        }
+      }
+    }
+
+    for (const colName of collections) {
+      const idField = ID_FIELD_MAP[colName];
+      const list = data[colName] as unknown as Record<string, unknown>[];
+      for (const item of list) {
+        const id = String(item[idField] ?? '').trim();
+        if (!id) continue;
+        ops.push({
+          type: 'set',
+          col: colName,
+          id,
+          data: stripIdField(item, idField),
+        });
+      }
+    }
+
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const ref = doc(db, op.col, op.id);
+        if (op.type === 'delete') {
+          batch.delete(ref);
+        } else if (op.data) {
+          batch.set(ref, op.data);
+        }
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'batch_import');
+  }
+}
+
+export async function seedMissingFirestoreData(seed: LumadDatabase): Promise<void> {
+  await importDatasetToFirestore(seed, true);
+}
+
+export async function ensureFirestoreDocForBackup(colName: CollectionName, id: string, data: Record<string, unknown>): Promise<void> {
+  await setDoc(doc(db, colName, id), data);
+}

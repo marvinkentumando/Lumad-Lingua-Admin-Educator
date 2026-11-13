@@ -81,7 +81,11 @@ export function UnitsView({
   };
 
   const handleToggleLock = async (unit: LearningUnit) => {
-    await onUpdate(unit.unitId, { isUnlocked: !unit.isUnlocked });
+    try {
+      await onUpdate(unit.unitId, { isUnlocked: !unit.isUnlocked });
+    } catch {
+      // Error surfaced via parent alert banner
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -120,6 +124,8 @@ export function UnitsView({
     try {
       await onDelete(deletingUnit.unitId);
       setDeletingUnit(null);
+    } catch {
+      // Error surfaced via parent alert banner
     } finally {
       setSaving(false);
     }
