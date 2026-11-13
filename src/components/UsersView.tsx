@@ -294,7 +294,7 @@ export function UsersView({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label htmlFor="user-id" className="block text-xs font-medium text-slate-700">
-              Document ID (`userId` / Firebase Auth UID)
+              Document ID (userId / Firebase Auth UID)
             </label>
             <input
               id="user-id"
@@ -390,7 +390,7 @@ export function UsersView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="user-unit" className="block text-xs font-medium text-slate-700">
-                Current Unit (`currentUnitId`)
+                Current Unit (currentUnitId)
               </label>
               <select
                 id="user-unit"
@@ -409,7 +409,7 @@ export function UsersView({
 
             <div>
               <label htmlFor="user-lesson" className="block text-xs font-medium text-slate-700">
-                Current Lesson (`currentLessonId`)
+                Current Lesson (currentLessonId)
               </label>
               <select
                 id="user-lesson"

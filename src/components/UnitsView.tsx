@@ -297,7 +297,7 @@ export function UnitsView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="unit-id" className="block text-xs font-medium text-slate-700">
-                Document ID (`unitId`)
+                Document ID (unitId)
               </label>
               <input
                 id="unit-id"
@@ -312,7 +312,7 @@ export function UnitsView({
 
             <div>
               <label htmlFor="unit-number" className="block text-xs font-medium text-slate-700">
-                Unit Number (`unitNumber`)
+                Unit Number (unitNumber)
               </label>
               <input
                 id="unit-number"
@@ -380,7 +380,7 @@ export function UnitsView({
               }
               className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-700"
             />
-            <span>Unit is unlocked for learners (`isUnlocked`)</span>
+            <span>Unit is unlocked for learners (isUnlocked)</span>
           </label>
 
           {formError && (

@@ -310,7 +310,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="vocab-id" className="block text-xs font-medium text-slate-700">
-                Document ID (`wordId`)
+                Document ID (wordId)
               </label>
               <input
                 id="vocab-id"
@@ -325,7 +325,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
 
             <div>
               <label htmlFor="vocab-pos" className="block text-xs font-medium text-slate-700">
-                Part of Speech (`partOfSpeech`)
+                Part of Speech (partOfSpeech)
               </label>
               <select
                 id="vocab-pos"
@@ -347,7 +347,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="vocab-mansaka" className="block text-xs font-medium text-slate-700">
-                Mansaka Word (`mansakaWord`)
+                Mansaka Word (mansakaWord)
               </label>
               <input
                 id="vocab-mansaka"
@@ -363,7 +363,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
 
             <div>
               <label htmlFor="vocab-english" className="block text-xs font-medium text-slate-700">
-                English Translation (`englishTranslation`)
+                English Translation (englishTranslation)
               </label>
               <input
                 id="vocab-english"
@@ -381,7 +381,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="vocab-cat" className="block text-xs font-medium text-slate-700">
-                Category (`category`)
+                Category (category)
               </label>
               <input
                 id="vocab-cat"
@@ -395,7 +395,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
 
             <div>
               <label htmlFor="vocab-audio" className="block text-xs font-medium text-slate-700">
-                Audio URL (`audioUrl`)
+                Audio URL (audioUrl)
               </label>
               <input
                 id="vocab-audio"
@@ -410,7 +410,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
 
           <div>
             <label htmlFor="vocab-ex-mansaka" className="block text-xs font-medium text-slate-700">
-              Example Sentence — Mansaka (`exampleSentenceMansaka`)
+              Example Sentence — Mansaka (exampleSentenceMansaka)
             </label>
             <textarea
               id="vocab-ex-mansaka"
@@ -425,7 +425,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
 
           <div>
             <label htmlFor="vocab-ex-english" className="block text-xs font-medium text-slate-700">
-              Example Sentence — English (`exampleSentenceEnglish`)
+              Example Sentence — English (exampleSentenceEnglish)
             </label>
             <textarea
               id="vocab-ex-english"

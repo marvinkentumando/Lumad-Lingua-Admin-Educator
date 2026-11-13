@@ -106,7 +106,7 @@ export function ProgressView({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                 <th className="px-4 py-3">Learner</th>
-                <th className="px-4 py-3">Document ID (`userId`)</th>
+                <th className="px-4 py-3">Document ID (userId)</th>
                 <th className="px-4 py-3 text-right">Lessons Completed</th>
                 <th className="px-4 py-3 text-right">Avg Stars</th>
                 <th className="px-4 py-3">Overall Mastery</th>
@@ -243,7 +243,7 @@ export function ProgressView({
 
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Lesson Stars (`lessonStars` &amp; `completedLessonIds`)
+                Lesson Stars &amp; Completed Lessons
               </h3>
               <div className="mt-3 divide-y divide-slate-100 rounded-md border border-slate-200">
                 {lessons.map((lesson) => {

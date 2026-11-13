@@ -448,7 +448,7 @@ export function ActivitiesView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="act-id" className="block text-xs font-medium text-slate-700">
-                Document ID (`activityId`)
+                Document ID (activityId)
               </label>
               <input
                 id="act-id"
@@ -465,7 +465,7 @@ export function ActivitiesView({
 
             <div>
               <label htmlFor="act-lesson" className="block text-xs font-medium text-slate-700">
-                Parent Lesson (`lessonId`)
+                Parent Lesson (lessonId)
               </label>
               <select
                 id="act-lesson"
@@ -489,7 +489,7 @@ export function ActivitiesView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="act-type" className="block text-xs font-medium text-slate-700">
-                Activity Type (`type`)
+                Activity Type (type)
               </label>
               <select
                 id="act-type"
@@ -509,7 +509,7 @@ export function ActivitiesView({
 
             <div>
               <label htmlFor="act-xp" className="block text-xs font-medium text-slate-700">
-                XP Reward (`xpReward`)
+                XP Reward (xpReward)
               </label>
               <input
                 id="act-xp"
@@ -526,7 +526,7 @@ export function ActivitiesView({
 
           <div>
             <label htmlFor="act-question" className="block text-xs font-medium text-slate-700">
-              Question Prompt (`questionText`)
+              Question Prompt (questionText)
             </label>
             <textarea
               id="act-question"
@@ -543,7 +543,7 @@ export function ActivitiesView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="act-mansaka" className="block text-xs font-medium text-slate-700">
-                Target Mansaka (`targetMansaka`)
+                Target Mansaka (targetMansaka)
               </label>
               <input
                 id="act-mansaka"
@@ -559,7 +559,7 @@ export function ActivitiesView({
 
             <div>
               <label htmlFor="act-audio" className="block text-xs font-medium text-slate-700">
-                Audio Asset Path (`audioAssetPath`)
+                Audio Asset Path (audioAssetPath)
               </label>
               <input
                 id="act-audio"
@@ -577,7 +577,7 @@ export function ActivitiesView({
           <div className="border-t border-slate-200 pt-4">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-800">
-                Options &amp; Correct Index (`options`, `correctOptionIndex`)
+                Options &amp; Correct Index (options, correctOptionIndex)
               </span>
               <span className="text-xs text-slate-500">Select radio for correct answer</span>
             </div>
@@ -646,7 +646,7 @@ export function ActivitiesView({
           <div className="border-t border-slate-200 pt-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-800">
-                Word Arrangement Sequence (`correctArrangement`)
+                Word Arrangement Sequence (correctArrangement)
               </span>
               <button
                 type="button"

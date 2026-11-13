@@ -78,6 +78,18 @@ export function createDocument(collection: CollectionName, payload: Record<strin
     throw new Error(`A document with ${idField} "${id}" already exists in ${collection}.`);
   }
 
+  if (collection === 'lessons') {
+    const unitId = String(payload.unitId ?? '').trim();
+    if (!db.learning_units.some((u) => u.unitId === unitId)) {
+      throw new Error(`Parent learning unit "${unitId}" does not exist.`);
+    }
+  } else if (collection === 'learning_activities') {
+    const lessonId = String(payload.lessonId ?? '').trim();
+    if (!db.lessons.some((l) => l.lessonId === lessonId)) {
+      throw new Error(`Parent lesson "${lessonId}" does not exist.`);
+    }
+  }
+
   const record = { ...payload, [idField]: id };
   list.push(record);
 
@@ -113,9 +125,50 @@ export function updateDocument(
   }
 
   const updated = { ...list[index], ...payload, [idField]: id };
+
+  if (collection === 'lessons') {
+    const unitId = String(updated.unitId ?? '').trim();
+    if (!db.learning_units.some((u) => u.unitId === unitId)) {
+      throw new Error(`Parent learning unit "${unitId}" does not exist.`);
+    }
+  } else if (collection === 'learning_activities') {
+    const lessonId = String(updated.lessonId ?? '').trim();
+    if (!db.lessons.some((l) => l.lessonId === lessonId)) {
+      throw new Error(`Parent lesson "${lessonId}" does not exist.`);
+    }
+  }
+
   list[index] = updated;
   writeDatabase(db);
   return updated;
+}
+
+function cleanupDeletedLessonReferences(db: LumadDatabase, removedLessonIds: Set<string>): void {
+  const totalLessons = db.lessons.length;
+  db.user_progress = db.user_progress.map((prog) => {
+    const nextCompleted = prog.completedLessonIds.filter((lid) => !removedLessonIds.has(lid));
+    const nextStars: Record<string, number> = {};
+    for (const [lid, stars] of Object.entries(prog.lessonStars)) {
+      if (!removedLessonIds.has(lid)) {
+        nextStars[lid] = stars;
+      }
+    }
+    const nextTotalCompleted = nextCompleted.length;
+    const nextMastery =
+      totalLessons > 0 ? Math.min(100, Math.round((nextTotalCompleted / totalLessons) * 100)) : 0;
+    return {
+      ...prog,
+      completedLessonIds: nextCompleted,
+      lessonStars: nextStars,
+      totalLessonsCompleted: nextTotalCompleted,
+      overallMasteryPercentage: nextMastery,
+    };
+  });
+
+  db.users = db.users.map((user) => ({
+    ...user,
+    currentLessonId: removedLessonIds.has(user.currentLessonId) ? '' : user.currentLessonId,
+  }));
 }
 
 export function deleteDocument(collection: CollectionName, id: string): { deletedId: string; cascaded: number } {
@@ -144,10 +197,18 @@ export function deleteDocument(collection: CollectionName, id: string): { delete
     const beforeActs = db.learning_activities.length;
     db.learning_activities = db.learning_activities.filter((a) => !removedLessonIds.has(a.lessonId));
     cascaded += beforeActs - db.learning_activities.length;
+
+    db.users = db.users.map((user) => ({
+      ...user,
+      currentUnitId: user.currentUnitId === id ? '' : user.currentUnitId,
+    }));
+    cleanupDeletedLessonReferences(db, removedLessonIds);
   } else if (collection === 'lessons') {
     const beforeActs = db.learning_activities.length;
     db.learning_activities = db.learning_activities.filter((a) => a.lessonId !== id);
     cascaded += beforeActs - db.learning_activities.length;
+
+    cleanupDeletedLessonReferences(db, new Set([id]));
   }
 
   writeDatabase(db);

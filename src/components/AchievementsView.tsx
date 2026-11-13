@@ -232,7 +232,7 @@ export function AchievementsView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="ach-id" className="block text-xs font-medium text-slate-700">
-                Document ID (`achievementId`)
+                Document ID (achievementId)
               </label>
               <input
                 id="ach-id"
@@ -249,7 +249,7 @@ export function AchievementsView({
 
             <div>
               <label htmlFor="ach-xp" className="block text-xs font-medium text-slate-700">
-                XP Requirement (`xpRequirement`)
+                XP Requirement (xpRequirement)
               </label>
               <input
                 id="ach-xp"
@@ -267,7 +267,7 @@ export function AchievementsView({
 
           <div>
             <label htmlFor="ach-title" className="block text-xs font-medium text-slate-700">
-              Badge Title (`title`)
+              Badge Title (title)
             </label>
             <input
               id="ach-title"
@@ -281,7 +281,7 @@ export function AchievementsView({
 
           <div>
             <label htmlFor="ach-desc" className="block text-xs font-medium text-slate-700">
-              Description (`description`)
+              Description (description)
             </label>
             <textarea
               id="ach-desc"
@@ -296,7 +296,7 @@ export function AchievementsView({
 
           <div>
             <span className="block text-xs font-medium text-slate-700">
-              Icon (`iconName`: <span className="font-mono">{formState.iconName}</span>)
+              Icon (iconName: <span className="font-mono">{formState.iconName}</span>)
             </span>
             <div className="mt-2 grid grid-cols-6 gap-2">
               {ACHIEVEMENT_ICON_NAMES.map((name) => {

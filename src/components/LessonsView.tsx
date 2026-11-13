@@ -307,7 +307,7 @@ export function LessonsView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="lesson-id" className="block text-xs font-medium text-slate-700">
-                Document ID (`lessonId`)
+                Document ID (lessonId)
               </label>
               <input
                 id="lesson-id"
@@ -322,7 +322,7 @@ export function LessonsView({
 
             <div>
               <label htmlFor="lesson-unit" className="block text-xs font-medium text-slate-700">
-                Parent Unit (`unitId`)
+                Parent Unit (unitId)
               </label>
               <select
                 id="lesson-unit"
@@ -372,7 +372,7 @@ export function LessonsView({
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label htmlFor="lesson-order" className="block text-xs font-medium text-slate-700">
-                Lesson Order (`lessonOrder`)
+                Lesson Order (lessonOrder)
               </label>
               <input
                 id="lesson-order"
@@ -389,7 +389,7 @@ export function LessonsView({
 
             <div>
               <label htmlFor="lesson-xp" className="block text-xs font-medium text-slate-700">
-                XP Reward (`xpReward`)
+                XP Reward (xpReward)
               </label>
               <input
                 id="lesson-xp"
