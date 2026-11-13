@@ -189,16 +189,191 @@ function mapActivityDoc(id: string, data: DocumentData): LearningActivity {
   };
 }
 
+const VOCAB_HEADWORD_KEYS = [
+  'headword',
+  'mansakaWord',
+  'mansaka_word',
+  'word',
+  'term',
+  'mansaka',
+  'title',
+];
+
+const VOCAB_TRANSLATION_KEYS = [
+  'translation',
+  'englishTranslation',
+  'english_translation',
+  'english',
+  'meaning',
+  'definition',
+  'gloss',
+];
+
+const VOCAB_PRONUNCIATION_KEYS = [
+  'pronunciation',
+  'phonetic',
+  'phoneticGuide',
+  'phonetic_guide',
+  'ipa',
+  'syllabification',
+  'syllables',
+];
+
+const VOCAB_POS_KEYS = [
+  'partOfSpeech',
+  'part_of_speech',
+  'pos',
+  'lexicalCategory',
+  'lexical_category',
+  'grammar',
+];
+
+const VOCAB_CATEGORY_KEYS = [
+  'category',
+  'topic',
+  'domain',
+  'semanticDomain',
+  'semantic_domain',
+  'theme',
+];
+
+const VOCAB_EXAMPLE_MANSAKA_KEYS = [
+  'exampleSentenceMansaka',
+  'example_sentence_mansaka',
+  'exampleMansaka',
+  'example_mansaka',
+  'exampleSentence',
+  'example_sentence',
+  'example',
+  'sampleSentence',
+  'sample_sentence',
+];
+
+const VOCAB_EXAMPLE_ENGLISH_KEYS = [
+  'exampleSentenceEnglish',
+  'example_sentence_english',
+  'exampleEnglish',
+  'example_english',
+  'exampleTranslation',
+  'example_translation',
+  'sampleTranslation',
+  'sample_translation',
+];
+
+const VOCAB_AUDIO_KEYS = [
+  'audioUrl',
+  'audio_url',
+  'audioAssetPath',
+  'audio_asset_path',
+  'audioPath',
+  'audio_path',
+  'audio',
+];
+
+const VOCAB_NOTES_KEYS = [
+  'notes',
+  'note',
+  'culturalNote',
+  'cultural_note',
+  'usageNote',
+  'usage_note',
+  'etymology',
+  'description',
+];
+
+const KNOWN_VOCAB_KEYS = new Set([
+  ...VOCAB_HEADWORD_KEYS,
+  ...VOCAB_TRANSLATION_KEYS,
+  ...VOCAB_PRONUNCIATION_KEYS,
+  ...VOCAB_POS_KEYS,
+  ...VOCAB_CATEGORY_KEYS,
+  ...VOCAB_EXAMPLE_MANSAKA_KEYS,
+  ...VOCAB_EXAMPLE_ENGLISH_KEYS,
+  ...VOCAB_AUDIO_KEYS,
+  ...VOCAB_NOTES_KEYS,
+  'translations',
+  'meanings',
+  'examples',
+]);
+
+function pickFirstString(data: DocumentData, keys: string[], fallback = ''): string {
+  for (const key of keys) {
+    const val = data[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+    if (Array.isArray(val) && val.length > 0) {
+      const joined = val
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .join(', ');
+      if (joined) return joined;
+    }
+  }
+  return fallback;
+}
+
 function mapVocabularyDoc(id: string, data: DocumentData): VocabularyEntry {
+  const mansakaWord = pickFirstString(data, VOCAB_HEADWORD_KEYS);
+
+  let englishTranslation = pickFirstString(data, VOCAB_TRANSLATION_KEYS);
+  if (!englishTranslation && data.translations && typeof data.translations === 'object') {
+    const tr = data.translations as Record<string, unknown>;
+    englishTranslation =
+      normalizeString(tr.en) || normalizeString(tr.english) || normalizeString(tr.eng);
+  }
+  if (!englishTranslation && Array.isArray(data.meanings) && data.meanings.length > 0) {
+    englishTranslation = data.meanings
+      .filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+      .join(', ');
+  }
+
+  let exampleSentenceMansaka = pickFirstString(data, VOCAB_EXAMPLE_MANSAKA_KEYS);
+  let exampleSentenceEnglish = pickFirstString(data, VOCAB_EXAMPLE_ENGLISH_KEYS);
+
+  if (Array.isArray(data.examples) && data.examples.length > 0) {
+    const first = data.examples[0];
+    if (typeof first === 'string' && !exampleSentenceMansaka) {
+      exampleSentenceMansaka = first;
+    } else if (first && typeof first === 'object') {
+      const exObj = first as Record<string, unknown>;
+      if (!exampleSentenceMansaka) {
+        exampleSentenceMansaka =
+          normalizeString(exObj.mansaka) ||
+          normalizeString(exObj.headword) ||
+          normalizeString(exObj.sentence) ||
+          normalizeString(exObj.text);
+      }
+      if (!exampleSentenceEnglish) {
+        exampleSentenceEnglish =
+          normalizeString(exObj.english) ||
+          normalizeString(exObj.translation) ||
+          normalizeString(exObj.meaning);
+      }
+    }
+  }
+
+  const pronunciation = pickFirstString(data, VOCAB_PRONUNCIATION_KEYS);
+  const notes = pickFirstString(data, VOCAB_NOTES_KEYS);
+
+  const extraFields: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(data)) {
+    if (!KNOWN_VOCAB_KEYS.has(key) && val !== undefined && val !== null && val !== '') {
+      extraFields[key] = val;
+    }
+  }
+
   return {
     wordId: id,
-    mansakaWord: normalizeString(data.mansakaWord),
-    englishTranslation: normalizeString(data.englishTranslation),
-    partOfSpeech: normalizeString(data.partOfSpeech, 'Noun'),
-    category: normalizeString(data.category, 'General'),
-    exampleSentenceMansaka: normalizeString(data.exampleSentenceMansaka),
-    exampleSentenceEnglish: normalizeString(data.exampleSentenceEnglish),
-    audioUrl: normalizeString(data.audioUrl),
+    mansakaWord,
+    englishTranslation,
+    ...(pronunciation ? { pronunciation } : {}),
+    partOfSpeech: pickFirstString(data, VOCAB_POS_KEYS, 'Noun'),
+    category: pickFirstString(data, VOCAB_CATEGORY_KEYS, 'General'),
+    exampleSentenceMansaka,
+    exampleSentenceEnglish,
+    audioUrl: pickFirstString(data, VOCAB_AUDIO_KEYS),
+    ...(notes ? { notes } : {}),
+    ...(Object.keys(extraFields).length > 0 ? { extraFields } : {}),
   };
 }
 
@@ -240,11 +415,23 @@ const ID_FIELD_MAP: Record<CollectionName, string> = {
   user_progress: 'userId',
 };
 
-function stripIdField<T extends object>(record: T, idField: string): Record<string, unknown> {
+function stripIdField<T extends object>(
+  record: T,
+  idField: string,
+  collectionName?: CollectionName
+): Record<string, unknown> {
   const copy: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(record)) {
-    if (key !== idField && val !== undefined) {
+    if (key !== idField && key !== 'extraFields' && val !== undefined) {
       copy[key] = val;
+    }
+  }
+  if (collectionName === 'vocabulary') {
+    if (typeof copy.mansakaWord === 'string') {
+      copy.headword = copy.mansakaWord;
+    }
+    if (typeof copy.englishTranslation === 'string') {
+      copy.translation = copy.englishTranslation;
     }
   }
   return copy;
@@ -424,7 +611,7 @@ export async function createFirestoreDocument<K extends CollectionName>(
     }
 
     const batch = writeBatch(db);
-    batch.set(ref, stripIdField(record, idField));
+    batch.set(ref, stripIdField(record, idField, collectionName));
 
     if (collectionName === 'users') {
       const progressRef = doc(db, 'user_progress', docId);
@@ -456,7 +643,7 @@ export async function updateFirestoreDocument<K extends CollectionName>(
   const idField = ID_FIELD_MAP[collectionName];
   const docPath = `${collectionName}/${id}`;
   try {
-    const cleanPatch = stripIdField(patch as Record<string, unknown>, idField);
+    const cleanPatch = stripIdField(patch as Record<string, unknown>, idField, collectionName);
     await updateDoc(doc(db, collectionName, id), cleanPatch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
@@ -620,7 +807,7 @@ export async function importDatasetToFirestore(
           type: 'set',
           col: colName,
           id,
-          data: stripIdField(item, idField),
+          data: stripIdField(item, idField, colName),
         });
       }
     }

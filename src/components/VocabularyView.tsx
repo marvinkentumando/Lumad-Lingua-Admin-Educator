@@ -38,16 +38,30 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
     wordId: '',
     mansakaWord: '',
     englishTranslation: '',
+    pronunciation: '',
     partOfSpeech: 'Noun',
     category: 'Foundations',
     exampleSentenceMansaka: '',
     exampleSentenceEnglish: '',
     audioUrl: '',
+    notes: '',
   });
 
   const categories = useMemo(
     () => Array.from(new Set(vocabulary.map((v) => v.category).filter(Boolean))).sort(),
     [vocabulary]
+  );
+
+  const partOfSpeechOptions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...PARTS_OF_SPEECH,
+          ...vocabulary.map((v) => v.partOfSpeech).filter(Boolean),
+          ...(formState.partOfSpeech ? [formState.partOfSpeech] : []),
+        ])
+      ),
+    [vocabulary, formState.partOfSpeech]
   );
 
   const filteredVocabulary = useMemo(() => {
@@ -59,6 +73,8 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
       return (
         v.mansakaWord.toLowerCase().includes(q) ||
         v.englishTranslation.toLowerCase().includes(q) ||
+        (v.pronunciation ?? '').toLowerCase().includes(q) ||
+        (v.notes ?? '').toLowerCase().includes(q) ||
         v.exampleSentenceMansaka.toLowerCase().includes(q) ||
         v.exampleSentenceEnglish.toLowerCase().includes(q) ||
         v.wordId.toLowerCase().includes(q)
@@ -73,11 +89,13 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
       wordId: `word_${String(vocabulary.length + 1).padStart(3, '0')}`,
       mansakaWord: '',
       englishTranslation: '',
+      pronunciation: '',
       partOfSpeech: 'Noun',
       category: categories[0] ?? 'Foundations',
       exampleSentenceMansaka: '',
       exampleSentenceEnglish: '',
       audioUrl: '',
+      notes: '',
     });
     setDrawerOpen(true);
   };
@@ -85,7 +103,11 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
   const openEdit = (entry: VocabularyEntry) => {
     setEditingWord(entry);
     setFormError(null);
-    setFormState({ ...entry });
+    setFormState({
+      ...entry,
+      pronunciation: entry.pronunciation ?? '',
+      notes: entry.notes ?? '',
+    });
     setDrawerOpen(true);
   };
 
@@ -130,22 +152,23 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!formState.wordId.trim() || !formState.mansakaWord.trim() || !formState.englishTranslation.trim()) {
-      setFormError('Word ID, Mansaka word, and English translation are required.');
+      setFormError('Word ID, headword, and translation are required.');
       return;
     }
     setSaving(true);
     setFormError(null);
     try {
       const payload: VocabularyEntry = {
-        ...formState,
         wordId: formState.wordId.trim(),
         mansakaWord: formState.mansakaWord.trim(),
         englishTranslation: formState.englishTranslation.trim(),
+        pronunciation: (formState.pronunciation ?? '').trim(),
         partOfSpeech: formState.partOfSpeech.trim() || 'Noun',
         category: formState.category.trim() || 'General',
         exampleSentenceMansaka: formState.exampleSentenceMansaka.trim(),
         exampleSentenceEnglish: formState.exampleSentenceEnglish.trim(),
         audioUrl: formState.audioUrl.trim(),
+        notes: (formState.notes ?? '').trim(),
       };
       if (editingWord) {
         await onUpdate(editingWord.wordId, payload);
@@ -211,7 +234,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
             className="brand-input px-3.5 py-2 text-sm font-medium"
           >
             <option value="all">All Parts of Speech</option>
-            {PARTS_OF_SPEECH.map((pos) => (
+            {partOfSpeechOptions.map((pos) => (
               <option key={pos} value={pos}>
                 {pos}
               </option>
@@ -234,8 +257,8 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
-                <th className="px-4 py-3">Mansaka Term</th>
-                <th className="px-4 py-3">English Translation</th>
+                <th className="px-4 py-3">Headword (Mansaka)</th>
+                <th className="px-4 py-3">Translation (English)</th>
                 <th className="px-4 py-3">Grammar &amp; Category</th>
                 <th className="px-4 py-3">Example Usage</th>
                 <th className="px-4 py-3">Audio</th>
@@ -269,11 +292,23 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                     <tr key={entry.wordId} className="transition-colors hover:bg-gold-50">
                       <td className="px-4 py-3 align-top">
                         <div className="font-display text-base font-semibold text-cream-text">
-                          {entry.mansakaWord}
+                          {entry.mansakaWord || '—'}
                         </div>
+                        {entry.pronunciation && (
+                          <div className="mt-0.5 font-mono text-xs text-cream-text2">
+                            {entry.pronunciation}
+                          </div>
+                        )}
                       </td>
-                      <td className="px-4 py-3 align-top font-semibold text-cream-text">
-                        {entry.englishTranslation}
+                      <td className="px-4 py-3 align-top">
+                        <div className="font-semibold text-cream-text">
+                          {entry.englishTranslation || '—'}
+                        </div>
+                        {entry.notes && (
+                          <div className="mt-0.5 text-xs text-cream-text2 line-clamp-1">
+                            {entry.notes}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 align-top text-xs text-cream-text2">
                         <span className="font-semibold text-cream-text">{entry.partOfSpeech}</span>
@@ -378,7 +413,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                 }
                 className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               >
-                {PARTS_OF_SPEECH.map((pos) => (
+                {partOfSpeechOptions.map((pos) => (
                   <option key={pos} value={pos}>
                     {pos}
                   </option>
@@ -390,7 +425,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="vocab-mansaka" className="block text-xs font-bold text-cream-text">
-                Mansaka Word (mansakaWord)
+                Headword / Mansaka Word
               </label>
               <input
                 id="vocab-mansaka"
@@ -406,7 +441,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
 
             <div>
               <label htmlFor="vocab-english" className="block text-xs font-bold text-cream-text">
-                English Translation (englishTranslation)
+                Translation / English Meaning
               </label>
               <input
                 id="vocab-english"
@@ -423,8 +458,24 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
+              <label htmlFor="vocab-pron" className="block text-xs font-bold text-cream-text">
+                Pronunciation / Phonetic Guide
+              </label>
+              <input
+                id="vocab-pron"
+                type="text"
+                value={formState.pronunciation ?? ''}
+                onChange={(e) =>
+                  setFormState((prev) => ({ ...prev, pronunciation: e.target.value }))
+                }
+                placeholder="e.g., ma-a-yad na al-law"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
+              />
+            </div>
+
+            <div>
               <label htmlFor="vocab-cat" className="block text-xs font-bold text-cream-text">
-                Category (category)
+                Category / Semantic Domain
               </label>
               <input
                 id="vocab-cat"
@@ -435,25 +486,25 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                 className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
               />
             </div>
+          </div>
 
-            <div>
-              <label htmlFor="vocab-audio" className="block text-xs font-bold text-cream-text">
-                Audio URL (audioUrl)
-              </label>
-              <input
-                id="vocab-audio"
-                type="text"
-                value={formState.audioUrl}
-                onChange={(e) => setFormState((prev) => ({ ...prev, audioUrl: e.target.value }))}
-                placeholder="assets/audio/vocab/..."
-                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
-              />
-            </div>
+          <div>
+            <label htmlFor="vocab-audio" className="block text-xs font-bold text-cream-text">
+              Audio URL / Asset Path
+            </label>
+            <input
+              id="vocab-audio"
+              type="text"
+              value={formState.audioUrl}
+              onChange={(e) => setFormState((prev) => ({ ...prev, audioUrl: e.target.value }))}
+              placeholder="assets/audio/vocab/..."
+              className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
+            />
           </div>
 
           <div>
             <label htmlFor="vocab-ex-mansaka" className="block text-xs font-bold text-cream-text">
-              Example Sentence — Mansaka (exampleSentenceMansaka)
+              Example Sentence — Mansaka
             </label>
             <textarea
               id="vocab-ex-mansaka"
@@ -468,7 +519,7 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
 
           <div>
             <label htmlFor="vocab-ex-english" className="block text-xs font-bold text-cream-text">
-              Example Sentence — English (exampleSentenceEnglish)
+              Example Sentence — English
             </label>
             <textarea
               id="vocab-ex-english"
@@ -480,6 +531,40 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
               className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
             />
           </div>
+
+          <div>
+            <label htmlFor="vocab-notes" className="block text-xs font-bold text-cream-text">
+              Cultural &amp; Usage Notes
+            </label>
+            <textarea
+              id="vocab-notes"
+              rows={2}
+              value={formState.notes ?? ''}
+              onChange={(e) => setFormState((prev) => ({ ...prev, notes: e.target.value }))}
+              placeholder="Optional usage context, dialect note, or etymology..."
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
+            />
+          </div>
+
+          {editingWord?.extraFields && Object.keys(editingWord.extraFields).length > 0 && (
+            <div className="rounded-[16px] border border-cream-border bg-cream-tint/45 p-3.5">
+              <div className="text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
+                Additional Firestore Fields
+              </div>
+              <dl className="mt-2 space-y-1.5 text-xs">
+                {Object.entries(editingWord.extraFields).map(([key, val]) => (
+                  <div key={key} className="flex items-start justify-between gap-3">
+                    <dt className="font-mono font-semibold text-forest-500">{key}</dt>
+                    <dd className="text-right font-mono text-cream-text break-all">
+                      {typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean'
+                        ? String(val)
+                        : JSON.stringify(val)}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
 
           {formError && (
             <p

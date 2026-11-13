@@ -59,11 +59,14 @@ export interface VocabularyEntry {
   wordId: string;
   mansakaWord: string;
   englishTranslation: string;
+  pronunciation?: string;
   partOfSpeech: string;
   category: string;
   exampleSentenceMansaka: string;
   exampleSentenceEnglish: string;
   audioUrl: string;
+  notes?: string;
+  extraFields?: Record<string, unknown>;
 }
 
 export interface Achievement {
