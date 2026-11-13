@@ -1,0 +1,105 @@
+export type ActivityType =
+  | 'multipleChoice'
+  | 'listeningExercise'
+  | 'wordArrangement'
+  | 'wordMatching'
+  | 'pronunciationPractice';
+
+export const ACTIVITY_TYPES: { value: ActivityType; label: string }[] = [
+  { value: 'multipleChoice', label: 'Multiple Choice' },
+  { value: 'listeningExercise', label: 'Listening Exercise' },
+  { value: 'wordArrangement', label: 'Word Arrangement' },
+  { value: 'wordMatching', label: 'Word Matching' },
+  { value: 'pronunciationPractice', label: 'Pronunciation Practice' },
+];
+
+export interface LearnerUser {
+  userId: string;
+  name: string;
+  email: string;
+  totalXp: number;
+  level: number;
+  streakDays: number;
+  currentUnitId: string;
+  currentLessonId: string;
+}
+
+export interface LearningUnit {
+  unitId: string;
+  unitNumber: number;
+  title: string;
+  description: string;
+  category: string;
+  isUnlocked: boolean;
+}
+
+export interface Lesson {
+  lessonId: string;
+  unitId: string;
+  title: string;
+  description: string;
+  lessonOrder: number;
+  xpReward: number;
+}
+
+export interface LearningActivity {
+  activityId: string;
+  lessonId: string;
+  type: ActivityType;
+  questionText: string;
+  options: string[];
+  correctOptionIndex: number;
+  correctArrangement: string[];
+  targetMansaka: string;
+  audioAssetPath: string;
+  xpReward: number;
+}
+
+export interface VocabularyEntry {
+  wordId: string;
+  mansakaWord: string;
+  englishTranslation: string;
+  partOfSpeech: string;
+  category: string;
+  exampleSentenceMansaka: string;
+  exampleSentenceEnglish: string;
+  audioUrl: string;
+}
+
+export interface Achievement {
+  achievementId: string;
+  title: string;
+  description: string;
+  iconName: string;
+  xpRequirement: number;
+}
+
+export interface UserProgress {
+  userId: string;
+  lessonStars: Record<string, number>;
+  completedLessonIds: string[];
+  totalLessonsCompleted: number;
+  overallMasteryPercentage: number;
+}
+
+export interface LumadDatabase {
+  users: LearnerUser[];
+  learning_units: LearningUnit[];
+  lessons: Lesson[];
+  learning_activities: LearningActivity[];
+  vocabulary: VocabularyEntry[];
+  achievements: Achievement[];
+  user_progress: UserProgress[];
+}
+
+export type CollectionName = keyof LumadDatabase;
+
+export type NavSection =
+  | 'overview'
+  | 'users'
+  | 'learning_units'
+  | 'lessons'
+  | 'learning_activities'
+  | 'vocabulary'
+  | 'achievements'
+  | 'user_progress';

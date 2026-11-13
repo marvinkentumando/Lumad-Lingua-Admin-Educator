@@ -1,0 +1,155 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { CollectionName, LumadDatabase } from '../src/types/lumad.ts';
+import { createSeedDatabase } from './seedData.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_PATH = path.join(DATA_DIR, 'lumad-lingua-db.json');
+
+const ID_FIELD_MAP: Record<CollectionName, string> = {
+  users: 'userId',
+  learning_units: 'unitId',
+  lessons: 'lessonId',
+  learning_activities: 'activityId',
+  vocabulary: 'wordId',
+  achievements: 'achievementId',
+  user_progress: 'userId',
+};
+
+function ensureDataFile(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(DB_PATH)) {
+    const initial = createSeedDatabase();
+    fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), 'utf8');
+  }
+}
+
+export function readDatabase(): LumadDatabase {
+  ensureDataFile();
+  const raw = fs.readFileSync(DB_PATH, 'utf8');
+  const parsed = JSON.parse(raw) as Partial<LumadDatabase>;
+  const fallback = createSeedDatabase();
+  return {
+    users: Array.isArray(parsed.users) ? parsed.users : fallback.users,
+    learning_units: Array.isArray(parsed.learning_units) ? parsed.learning_units : fallback.learning_units,
+    lessons: Array.isArray(parsed.lessons) ? parsed.lessons : fallback.lessons,
+    learning_activities: Array.isArray(parsed.learning_activities)
+      ? parsed.learning_activities
+      : fallback.learning_activities,
+    vocabulary: Array.isArray(parsed.vocabulary) ? parsed.vocabulary : fallback.vocabulary,
+    achievements: Array.isArray(parsed.achievements) ? parsed.achievements : fallback.achievements,
+    user_progress: Array.isArray(parsed.user_progress) ? parsed.user_progress : fallback.user_progress,
+  };
+}
+
+export function writeDatabase(db: LumadDatabase): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpPath = `${DB_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tmpPath, DB_PATH);
+}
+
+export function resetDatabase(): LumadDatabase {
+  const seed = createSeedDatabase();
+  writeDatabase(seed);
+  return seed;
+}
+
+export function isValidCollection(name: string): name is CollectionName {
+  return name in ID_FIELD_MAP;
+}
+
+export function getIdField(collection: CollectionName): string {
+  return ID_FIELD_MAP[collection];
+}
+
+export function createDocument(collection: CollectionName, payload: Record<string, unknown>): Record<string, unknown> {
+  const db = readDatabase();
+  const idField = getIdField(collection);
+  const rawId = typeof payload[idField] === 'string' ? payload[idField].trim() : '';
+  const id = rawId || `${collection.slice(0, 4)}_${Date.now().toString(36)}`;
+  const list = db[collection] as unknown as Record<string, unknown>[];
+
+  if (list.some((item) => item[idField] === id)) {
+    throw new Error(`A document with ${idField} "${id}" already exists in ${collection}.`);
+  }
+
+  const record = { ...payload, [idField]: id };
+  list.push(record);
+
+  if (collection === 'users') {
+    const hasProgress = db.user_progress.some((p) => p.userId === id);
+    if (!hasProgress) {
+      db.user_progress.push({
+        userId: id,
+        lessonStars: {},
+        completedLessonIds: [],
+        totalLessonsCompleted: 0,
+        overallMasteryPercentage: 0,
+      });
+    }
+  }
+
+  writeDatabase(db);
+  return record;
+}
+
+export function updateDocument(
+  collection: CollectionName,
+  id: string,
+  payload: Record<string, unknown>
+): Record<string, unknown> {
+  const db = readDatabase();
+  const idField = getIdField(collection);
+  const list = db[collection] as unknown as Record<string, unknown>[];
+  const index = list.findIndex((item) => item[idField] === id);
+
+  if (index === -1) {
+    throw new Error(`Document "${id}" was not found in ${collection}.`);
+  }
+
+  const updated = { ...list[index], ...payload, [idField]: id };
+  list[index] = updated;
+  writeDatabase(db);
+  return updated;
+}
+
+export function deleteDocument(collection: CollectionName, id: string): { deletedId: string; cascaded: number } {
+  const db = readDatabase();
+  const idField = getIdField(collection);
+  const list = db[collection] as unknown as Record<string, unknown>[];
+  const index = list.findIndex((item) => item[idField] === id);
+
+  if (index === -1) {
+    throw new Error(`Document "${id}" was not found in ${collection}.`);
+  }
+
+  list.splice(index, 1);
+  let cascaded = 0;
+
+  if (collection === 'users') {
+    const before = db.user_progress.length;
+    db.user_progress = db.user_progress.filter((p) => p.userId !== id);
+    cascaded += before - db.user_progress.length;
+  } else if (collection === 'learning_units') {
+    const removedLessonIds = new Set(db.lessons.filter((l) => l.unitId === id).map((l) => l.lessonId));
+    const beforeLessons = db.lessons.length;
+    db.lessons = db.lessons.filter((l) => l.unitId !== id);
+    cascaded += beforeLessons - db.lessons.length;
+
+    const beforeActs = db.learning_activities.length;
+    db.learning_activities = db.learning_activities.filter((a) => !removedLessonIds.has(a.lessonId));
+    cascaded += beforeActs - db.learning_activities.length;
+  } else if (collection === 'lessons') {
+    const beforeActs = db.learning_activities.length;
+    db.learning_activities = db.learning_activities.filter((a) => a.lessonId !== id);
+    cascaded += beforeActs - db.learning_activities.length;
+  }
+
+  writeDatabase(db);
+  return { deletedId: id, cascaded };
+}
