@@ -22,6 +22,9 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
 import { AudioAssetSelect } from './AudioAssetSelect';
+import { ActivitiesCsvImportModal } from './ActivitiesCsvImportModal';
+import type { BulkActivitiesImportResult } from '../lib/firestoreService';
+import { Upload } from 'lucide-react';
 
 interface ActivitiesViewProps {
   activities: LearningActivity[];
@@ -32,6 +35,10 @@ interface ActivitiesViewProps {
   onCreate: (activity: LearningActivity) => Promise<void>;
   onUpdate: (activityId: string, patch: Partial<LearningActivity>) => Promise<void>;
   onDelete: (activityId: string) => Promise<void>;
+  onBulkImport?: (
+    activities: LearningActivity[],
+    mode: 'skipExisting' | 'overwriteExisting'
+  ) => Promise<BulkActivitiesImportResult>;
 }
 
 const TYPE_LABEL_MAP: Record<ActivityType, string> = {
@@ -51,11 +58,13 @@ export function ActivitiesView({
   onCreate,
   onUpdate,
   onDelete,
+  onBulkImport,
 }: ActivitiesViewProps) {
   const [search, setSearch] = useState('');
   const [lessonFilter, setLessonFilter] = useState<string>(initialLessonFilter);
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingActivity, setEditingActivity] = useState<LearningActivity | null>(null);
   const [deletingActivity, setDeletingActivity] = useState<LearningActivity | null>(null);
   const [saving, setSaving] = useState(false);
@@ -424,14 +433,26 @@ export function ActivitiesView({
         </div>
 
         {!readOnly && (
-          <button
-            type="button"
-            onClick={openCreate}
-            className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
-          >
-            <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-            <span>New Activity</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onBulkImport && (
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(true)}
+                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm"
+              >
+                <Upload className="h-4 w-4 text-forest-500" aria-hidden="true" />
+                <span>Import CSV</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={openCreate}
+              className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm"
+            >
+              <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+              <span>New Activity</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -443,13 +464,25 @@ export function ActivitiesView({
               : 'No activities match the current filters.'}
           </p>
           {activities.length === 0 && !readOnly && (
-            <button
-              type="button"
-              onClick={openCreate}
-              className="brand-btn-primary mt-4 px-4 py-2 text-sm"
-            >
-              Create First Activity
-            </button>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={openCreate}
+                className="brand-btn-primary px-4 py-2 text-sm"
+              >
+                Create First Activity
+              </button>
+              {onBulkImport && (
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(true)}
+                  className="brand-btn-secondary inline-flex items-center gap-2 px-4 py-2 text-sm"
+                >
+                  <Upload className="h-4 w-4 text-forest-500" aria-hidden="true" />
+                  <span>Import from CSV</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       ) : (
@@ -1015,6 +1048,16 @@ export function ActivitiesView({
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeletingActivity(null)}
       />
+
+      {onBulkImport && (
+        <ActivitiesCsvImportModal
+          open={importModalOpen}
+          existingActivities={activities}
+          lessons={lessons}
+          onClose={() => setImportModalOpen(false)}
+          onImport={onBulkImport}
+        />
+      )}
     </div>
   );
 }

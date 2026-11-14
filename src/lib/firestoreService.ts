@@ -940,6 +940,80 @@ export async function bulkImportVocabulary(
   }
 }
 
+export interface BulkActivitiesImportResult {
+  created: number;
+  updated: number;
+  skipped: number;
+}
+
+export async function bulkImportActivities(
+  activities: LearningActivity[],
+  mode: 'skipExisting' | 'overwriteExisting'
+): Promise<BulkActivitiesImportResult> {
+  try {
+    const snap = await getDocs(collection(db, 'learning_activities'));
+    const existingIds = new Set(snap.docs.map((d) => d.id));
+
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    const ops: { id: string; data: Record<string, unknown>; merge: boolean }[] = [];
+
+    for (const act of activities) {
+      const docId = act.activityId.trim();
+      if (!docId) {
+        skipped += 1;
+        continue;
+      }
+
+      const exists = existingIds.has(docId);
+      if (exists && mode === 'skipExisting') {
+        skipped += 1;
+        continue;
+      }
+
+      const cleanData = stripIdField(
+        act as unknown as Record<string, unknown>,
+        'activityId',
+        'learning_activities'
+      );
+
+      ops.push({
+        id: docId,
+        data: cleanData,
+        merge: exists,
+      });
+
+      existingIds.add(docId);
+      if (exists) {
+        updated += 1;
+      } else {
+        created += 1;
+      }
+    }
+
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const ref = doc(db, 'learning_activities', op.id);
+        if (op.merge) {
+          batch.set(ref, op.data, { merge: true });
+        } else {
+          batch.set(ref, op.data);
+        }
+      }
+      await batch.commit();
+    }
+
+    return { created, updated, skipped };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'learning_activities/bulk_csv_import');
+  }
+}
+
 const VALID_PRONUNCIATION_ALGORITHMS = new Set<PronunciationAlgorithm>([
   'dtw_hmm',
   'dtw_only',

@@ -15,6 +15,7 @@ import { UsersView } from './components/UsersView';
 import { VocabularyView } from './components/VocabularyView';
 import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
+  bulkImportActivities,
   bulkImportVocabulary,
   createFirestoreDocument,
   DEFAULT_APP_SETTINGS,
@@ -382,6 +383,28 @@ export default function App() {
     }
   };
 
+  const handleBulkImportActivities = async (
+    activities: LearningActivity[],
+    mode: 'skipExisting' | 'overwriteExisting'
+  ) => {
+    try {
+      const summary = await bulkImportActivities(activities, mode);
+      const parts: string[] = [];
+      if (summary.created > 0) parts.push(`${summary.created} added`);
+      if (summary.updated > 0) parts.push(`${summary.updated} updated`);
+      if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
+      showToast(
+        parts.length > 0
+          ? `Activities CSV import: ${parts.join(', ')}.`
+          : 'No new activities imported.'
+      );
+      return summary;
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      throw new Error(parsed.message);
+    }
+  };
+
   const handleResetSeed = async () => {
     setSeeding(true);
     try {
@@ -741,6 +764,7 @@ export default function App() {
                     onDelete={(id) =>
                       handleDelete('learning_activities', id, 'Learning activity')
                     }
+                    onBulkImport={handleBulkImportActivities}
                   />
                 )}
 
