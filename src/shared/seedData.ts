@@ -459,5 +459,27 @@ export function createSeedDatabase(): LumadDatabase {
         overallMasteryPercentage: 33,
       },
     ],
+    classrooms: [
+      {
+        classId: 'class_maragusan_01',
+        name: 'Grade 4 Mansaka — Maragusan Section',
+        schoolOrCenter: 'Maragusan Central Elementary School',
+        joinCode: 'MANSAKA-4A',
+        educatorEmail: 'marvinkentumando@gmail.com',
+        studentIds: ['uid_kiko_01', 'uid_amaya_02', 'uid_clarissa_04'],
+        assignedUnitIds: ['unit_01', 'unit_02'],
+        notes: 'Focus on foundational greetings and family vocabulary pronunciation.',
+      },
+      {
+        classId: 'class_compostela_02',
+        name: 'Compostela Youth Heritage Cohort',
+        schoolOrCenter: 'Compostela Cultural Learning Center',
+        joinCode: 'LUMAD-YOUTH',
+        educatorEmail: 'marvinkentumando@gmail.com',
+        studentIds: ['uid_datu_03', 'uid_rafael_05'],
+        assignedUnitIds: ['unit_01', 'unit_02', 'unit_03', 'unit_04'],
+        notes: 'Weekend oral tradition & nature terminology workshop.',
+      },
+    ],
   };
 }

@@ -1,14 +1,13 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { ACHIEVEMENT_ICON_NAMES, AchievementIcon } from '../lib/achievementIcons';
-import type { Achievement, AdminRole, LearnerUser } from '../types/lumad';
+import type { Achievement, LearnerUser } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
 interface AchievementsViewProps {
   achievements: Achievement[];
   users: LearnerUser[];
-  adminRole: AdminRole;
   onCreate: (achievement: Achievement) => Promise<void>;
   onUpdate: (achievementId: string, patch: Partial<Achievement>) => Promise<void>;
   onDelete: (achievementId: string) => Promise<void>;
@@ -17,7 +16,6 @@ interface AchievementsViewProps {
 export function AchievementsView({
   achievements,
   users,
-  adminRole,
   onCreate,
   onUpdate,
   onDelete,
@@ -204,11 +202,9 @@ export function AchievementsView({
                   <span className="font-mono font-bold text-gold-800 tabular-nums">
                     Unlock at {badge.xpRequirement.toLocaleString()} XP
                   </span>
-                  {adminRole === 'superAdmin' && (
-                    <span className="font-mono font-medium text-cream-text2 tabular-nums">
-                      {unlockedCount} / {users.length} learners earned
-                    </span>
-                  )}
+                  <span className="font-mono font-medium text-cream-text2 tabular-nums">
+                    {unlockedCount} / {users.length} learners earned
+                  </span>
                 </div>
               </article>
             );

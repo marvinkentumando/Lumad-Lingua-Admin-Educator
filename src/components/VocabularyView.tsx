@@ -1,23 +1,38 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { AlertCircle, Pencil, Plus, Search, Trash2, Volume2 } from 'lucide-react';
+import { AlertCircle, Pencil, Plus, Search, Trash2, Upload, Volume2 } from 'lucide-react';
+import type { BulkVocabularyImportResult } from '../lib/firestoreService';
 import type { VocabularyEntry } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
+import { VocabularyCsvImportModal } from './VocabularyCsvImportModal';
 
 interface VocabularyViewProps {
   vocabulary: VocabularyEntry[];
+  readOnly?: boolean;
   onCreate: (word: VocabularyEntry) => Promise<void>;
   onUpdate: (wordId: string, patch: Partial<VocabularyEntry>) => Promise<void>;
   onDelete: (wordId: string) => Promise<void>;
+  onBulkImport: (
+    entries: VocabularyEntry[],
+    mode: 'skipExisting' | 'overwriteExisting'
+  ) => Promise<BulkVocabularyImportResult>;
 }
 
 const PARTS_OF_SPEECH = ['Noun', 'Verb', 'Adjective', 'Adverb', 'Phrase', 'Interjection', 'Pronoun'];
 
-export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: VocabularyViewProps) {
+export function VocabularyView({
+  vocabulary,
+  readOnly = false,
+  onCreate,
+  onUpdate,
+  onDelete,
+  onBulkImport,
+}: VocabularyViewProps) {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [posFilter, setPosFilter] = useState<string>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingWord, setEditingWord] = useState<VocabularyEntry | null>(null);
   const [deletingWord, setDeletingWord] = useState<VocabularyEntry | null>(null);
   const [saving, setSaving] = useState(false);
@@ -242,14 +257,27 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
-        >
-          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-          <span>Add Word</span>
-        </button>
+        {!readOnly && (
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(true)}
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm"
+            >
+              <Upload className="h-4 w-4 text-forest-500" aria-hidden="true" />
+              <span>Import CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openCreate}
+              className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm"
+            >
+              <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+              <span>Add Word</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="brand-card overflow-hidden">
@@ -262,23 +290,35 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                 <th className="px-4 py-3">Grammar &amp; Category</th>
                 <th className="px-4 py-3">Example Usage</th>
                 <th className="px-4 py-3">Audio</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                {!readOnly && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-cream-border/60">
               {filteredVocabulary.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
+                  <td colSpan={readOnly ? 5 : 6} className="px-4 py-12 text-center text-sm text-cream-text2">
                     {vocabulary.length === 0 ? (
                       <div className="space-y-3">
                         <p>No dictionary entries added yet.</p>
-                        <button
-                          type="button"
-                          onClick={openCreate}
-                          className="brand-btn-primary px-4 py-2 text-sm"
-                        >
-                          Add First Dictionary Entry
-                        </button>
+                        {!readOnly && (
+                          <div className="flex flex-wrap items-center justify-center gap-3">
+                            <button
+                              type="button"
+                              onClick={openCreate}
+                              className="brand-btn-primary px-4 py-2 text-sm"
+                            >
+                              Add First Dictionary Entry
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setImportModalOpen(true)}
+                              className="brand-btn-secondary inline-flex items-center gap-2 px-4 py-2 text-sm"
+                            >
+                              <Upload className="h-4 w-4 text-forest-500" aria-hidden="true" />
+                              <span>Import from CSV</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       'No dictionary entries match your search.'
@@ -344,26 +384,28 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 align-top text-right">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(entry)}
-                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
-                            aria-label={`Edit ${entry.mansakaWord}`}
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingWord(entry)}
-                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
-                            aria-label={`Delete ${entry.mansakaWord}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </td>
+                      {!readOnly && (
+                        <td className="px-4 py-3 align-top text-right">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEdit(entry)}
+                              className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
+                              aria-label={`Edit ${entry.mansakaWord}`}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingWord(entry)}
+                              className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
+                              aria-label={`Delete ${entry.mansakaWord}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })
@@ -606,6 +648,13 @@ export function VocabularyView({ vocabulary, onCreate, onUpdate, onDelete }: Voc
         isLoading={saving}
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeletingWord(null)}
+      />
+
+      <VocabularyCsvImportModal
+        open={importModalOpen}
+        existingVocabulary={vocabulary}
+        onClose={() => setImportModalOpen(false)}
+        onImport={onBulkImport}
       />
     </div>
   );

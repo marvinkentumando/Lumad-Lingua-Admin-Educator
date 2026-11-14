@@ -8,6 +8,7 @@ interface UnitsViewProps {
   units: LearningUnit[];
   lessons: Lesson[];
   activities: LearningActivity[];
+  readOnly?: boolean;
   onCreate: (unit: LearningUnit) => Promise<void>;
   onUpdate: (unitId: string, patch: Partial<LearningUnit>) => Promise<void>;
   onDelete: (unitId: string) => Promise<void>;
@@ -18,6 +19,7 @@ export function UnitsView({
   units,
   lessons,
   activities,
+  readOnly = false,
   onCreate,
   onUpdate,
   onDelete,
@@ -172,14 +174,16 @@ export function UnitsView({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
-        >
-          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-          <span>New Unit</span>
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+          >
+            <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+            <span>New Unit</span>
+          </button>
+        )}
       </div>
 
       {sortedUnits.length === 0 ? (
@@ -189,7 +193,7 @@ export function UnitsView({
               ? 'No curriculum units have been created yet.'
               : 'No units match the selected filter.'}
           </p>
-          {units.length === 0 && (
+          {units.length === 0 && !readOnly && (
             <button
               type="button"
               onClick={openCreate}
@@ -248,13 +252,15 @@ export function UnitsView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleLock(unit)}
-                      className="brand-btn-secondary whitespace-nowrap px-3 py-1.5 text-xs"
-                    >
-                      {unit.isUnlocked ? 'Lock Unit' : 'Unlock Unit'}
-                    </button>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleLock(unit)}
+                        className="brand-btn-secondary whitespace-nowrap px-3 py-1.5 text-xs"
+                      >
+                        {unit.isUnlocked ? 'Lock Unit' : 'Unlock Unit'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onOpenUnitLessons(unit.unitId)}
@@ -263,22 +269,26 @@ export function UnitsView({
                       <span>View Lessons</span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => openEdit(unit)}
-                      className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
-                      aria-label={`Edit ${unit.title}`}
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeletingUnit(unit)}
-                      className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
-                      aria-label={`Delete ${unit.title}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    {!readOnly && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEdit(unit)}
+                          className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
+                          aria-label={`Edit ${unit.title}`}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingUnit(unit)}
+                          className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
+                          aria-label={`Delete ${unit.title}`}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               );

@@ -9,6 +9,7 @@ interface LessonsViewProps {
   units: LearningUnit[];
   activities: LearningActivity[];
   initialUnitFilter?: string;
+  readOnly?: boolean;
   onCreate: (lesson: Lesson) => Promise<void>;
   onUpdate: (lessonId: string, patch: Partial<Lesson>) => Promise<void>;
   onDelete: (lessonId: string) => Promise<void>;
@@ -20,6 +21,7 @@ export function LessonsView({
   units,
   activities,
   initialUnitFilter = 'all',
+  readOnly = false,
   onCreate,
   onUpdate,
   onDelete,
@@ -180,14 +182,16 @@ export function LessonsView({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
-        >
-          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-          <span>New Lesson</span>
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+          >
+            <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+            <span>New Lesson</span>
+          </button>
+        )}
       </div>
 
       <div className="brand-card overflow-hidden">
@@ -210,13 +214,15 @@ export function LessonsView({
                     {lessons.length === 0 ? (
                       <div className="space-y-3">
                         <p>No lessons have been created yet.</p>
-                        <button
-                          type="button"
-                          onClick={openCreate}
-                          className="brand-btn-primary px-4 py-2 text-sm"
-                        >
-                          Create First Lesson
-                        </button>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            onClick={openCreate}
+                            className="brand-btn-primary px-4 py-2 text-sm"
+                          >
+                            Create First Lesson
+                          </button>
+                        )}
                       </div>
                     ) : (
                       'No lessons match the current filter.'
@@ -269,22 +275,26 @@ export function LessonsView({
                             <span>Exercises</span>
                             <ArrowRight className="h-3 w-3" aria-hidden="true" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(lesson)}
-                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
-                            aria-label={`Edit ${lesson.title}`}
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingLesson(lesson)}
-                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
-                            aria-label={`Delete ${lesson.title}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          {!readOnly && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(lesson)}
+                                className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
+                                aria-label={`Edit ${lesson.title}`}
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingLesson(lesson)}
+                                className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
+                                aria-label={`Delete ${lesson.title}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>

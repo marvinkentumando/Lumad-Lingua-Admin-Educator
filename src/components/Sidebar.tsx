@@ -4,6 +4,7 @@ import {
   BookA,
   BookOpen,
   Database,
+  GraduationCap,
   Layers,
   LayoutDashboard,
   ListChecks,
@@ -19,7 +20,9 @@ interface SidebarProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
   db: LumadDatabase;
-  adminRole: AdminRole;
+  resolvedRole: AdminRole;
+  activeRole: AdminRole;
+  onSwitchRolePreview?: (role: AdminRole) => void;
   onOpenPortability: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
@@ -42,7 +45,9 @@ export function Sidebar({
   activeSection,
   onSelectSection,
   db,
-  adminRole,
+  resolvedRole,
+  activeRole,
+  onSwitchRolePreview,
   onOpenPortability,
   mobileOpen,
   onCloseMobile,
@@ -50,83 +55,143 @@ export function Sidebar({
   onSignIn,
   onSignOut,
 }: SidebarProps) {
-  const groups: NavGroup[] = [
-    {
-      label: 'Console',
-      items: [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }],
-    },
-    {
-      label: 'Curriculum',
-      items: [
-        {
-          id: 'learning_units',
-          label: 'Learning Units',
-          icon: Layers,
-          count: db.learning_units.length,
-        },
-        {
-          id: 'lessons',
-          label: 'Lessons',
-          icon: BookOpen,
-          count: db.lessons.length,
-        },
-        {
-          id: 'learning_activities',
-          label: 'Activities',
-          icon: ListChecks,
-          count: db.learning_activities.length,
-        },
-      ],
-    },
-    {
-      label: 'Language & Rewards',
-      items: [
-        {
-          id: 'vocabulary',
-          label: 'Vocabulary',
-          icon: BookA,
-          count: db.vocabulary.length,
-        },
-        {
-          id: 'achievements',
-          label: 'Achievements',
-          icon: Award,
-          count: db.achievements.length,
-        },
-      ],
-    },
-  ];
+  const groups: NavGroup[] =
+    activeRole === 'admin'
+      ? [
+          {
+            label: 'Console',
+            items: [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }],
+          },
+          {
+            label: 'Curriculum',
+            items: [
+              {
+                id: 'learning_units',
+                label: 'Learning Units',
+                icon: Layers,
+                count: db.learning_units.length,
+              },
+              {
+                id: 'lessons',
+                label: 'Lessons',
+                icon: BookOpen,
+                count: db.lessons.length,
+              },
+              {
+                id: 'learning_activities',
+                label: 'Activities',
+                icon: ListChecks,
+                count: db.learning_activities.length,
+              },
+            ],
+          },
+          {
+            label: 'Language & Rewards',
+            items: [
+              {
+                id: 'vocabulary',
+                label: 'Vocabulary',
+                icon: BookA,
+                count: db.vocabulary.length,
+              },
+              {
+                id: 'achievements',
+                label: 'Achievements',
+                icon: Award,
+                count: db.achievements.length,
+              },
+            ],
+          },
+          {
+            label: 'Learners & Teaching',
+            items: [
+              {
+                id: 'classrooms',
+                label: 'Classrooms',
+                icon: GraduationCap,
+                count: db.classrooms.length,
+              },
+              {
+                id: 'users',
+                label: 'Learner Accounts',
+                icon: Users,
+                count: db.users.length,
+              },
+              {
+                id: 'user_progress',
+                label: 'Progress & Mastery',
+                icon: BarChart3,
+                count: db.user_progress.length,
+              },
+            ],
+          },
+          {
+            label: 'System',
+            items: [
+              {
+                id: 'system_settings',
+                label: 'Algorithm Settings',
+                icon: SlidersHorizontal,
+              },
+            ],
+          },
+        ]
+      : [
+          {
+            label: 'Teaching',
+            items: [
+              { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+              {
+                id: 'classrooms',
+                label: 'My Classrooms',
+                icon: GraduationCap,
+                count: db.classrooms.length,
+              },
+              {
+                id: 'user_progress',
+                label: 'Student Progress',
+                icon: BarChart3,
+                count: db.user_progress.length,
+              },
+            ],
+          },
+          {
+            label: 'Curriculum Reference',
+            items: [
+              {
+                id: 'learning_units',
+                label: 'Learning Units',
+                icon: Layers,
+                count: db.learning_units.length,
+              },
+              {
+                id: 'lessons',
+                label: 'Lessons',
+                icon: BookOpen,
+                count: db.lessons.length,
+              },
+              {
+                id: 'learning_activities',
+                label: 'Activities',
+                icon: ListChecks,
+                count: db.learning_activities.length,
+              },
+              {
+                id: 'vocabulary',
+                label: 'Mansaka Dictionary',
+                icon: BookA,
+                count: db.vocabulary.length,
+              },
+            ],
+          },
+        ];
 
-  if (adminRole === 'superAdmin') {
-    groups.push({
-      label: 'Learners',
-      items: [
-        {
-          id: 'users',
-          label: 'Learner Accounts',
-          icon: Users,
-          count: db.users.length,
-        },
-        {
-          id: 'user_progress',
-          label: 'Progress & Mastery',
-          icon: BarChart3,
-          count: db.user_progress.length,
-        },
-      ],
-    });
-  }
-
-  groups.push({
-    label: 'System',
-    items: [
-      {
-        id: 'system_settings',
-        label: 'Algorithm Settings',
-        icon: SlidersHorizontal,
-      },
-    ],
-  });
+  const roleLabel =
+    resolvedRole === 'admin' && activeRole === 'educator'
+      ? 'Admin (Educator Preview)'
+      : activeRole === 'admin'
+        ? 'Administrator'
+        : 'Educator';
 
   const navContent = (
     <div className="flex h-full flex-col border-r border-forest-600 bg-forest-700 text-forest-50">
@@ -213,17 +278,43 @@ export function Sidebar({
       </nav>
 
       <div className="space-y-3 border-t border-forest-500/70 bg-forest-600/60 p-3.5">
-        <button
-          type="button"
-          onClick={() => {
-            onOpenPortability();
-            onCloseMobile();
-          }}
-          className="flex w-full items-center gap-2.5 rounded-[16px] border border-forest-400/70 bg-forest-500 px-3.5 py-2.5 text-sm font-bold text-gold-50 shadow-[0_2px_0_0_#061209] transition-all hover:bg-forest-400 active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 whitespace-nowrap"
-        >
-          <Database className="h-4 w-4 shrink-0 text-gold-400" aria-hidden="true" />
-          <span>Export &amp; Import Data</span>
-        </button>
+        {resolvedRole === 'admin' && onSwitchRolePreview && (
+          <div className="rounded-[16px] border border-forest-400/60 bg-forest-700/80 p-1">
+            <div className="grid grid-cols-2 gap-1">
+              {(['admin', 'educator'] as const).map((roleOption) => {
+                const isSelected = activeRole === roleOption;
+                return (
+                  <button
+                    key={roleOption}
+                    type="button"
+                    onClick={() => onSwitchRolePreview(roleOption)}
+                    className={`rounded-[12px] px-2.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-gold-500 text-forest-900 shadow-[0_2px_0_0_#B88500]'
+                        : 'text-forest-100 hover:bg-forest-500/70 hover:text-gold-100'
+                    }`}
+                  >
+                    {roleOption === 'admin' ? 'Admin' : 'Educator'}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {activeRole === 'admin' && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenPortability();
+              onCloseMobile();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-[16px] border border-forest-400/70 bg-forest-500 px-3.5 py-2.5 text-sm font-bold text-gold-50 shadow-[0_2px_0_0_#061209] transition-all hover:bg-forest-400 active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 whitespace-nowrap"
+          >
+            <Database className="h-4 w-4 shrink-0 text-gold-400" aria-hidden="true" />
+            <span>Export &amp; Import Data</span>
+          </button>
+        )}
 
         {userEmail ? (
           <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
@@ -231,9 +322,7 @@ export function Sidebar({
               <div className="truncate text-xs font-semibold text-forest-50" title={userEmail}>
                 {userEmail}
               </div>
-              <div className="text-[11px] font-medium text-gold-300">
-                {adminRole === 'superAdmin' ? 'Super Admin' : 'Content Admin'}
-              </div>
+              <div className="text-[11px] font-medium text-gold-300">{roleLabel}</div>
             </div>
             <button
               type="button"
@@ -270,4 +359,3 @@ export function Sidebar({
     </>
   );
 }
-

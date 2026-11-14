@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Eye, Search, Star } from 'lucide-react';
-import type { LearnerUser, Lesson, UserProgress } from '../types/lumad';
+import type { Classroom, LearnerUser, Lesson, UserProgress } from '../types/lumad';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
 interface ProgressViewProps {
   progressList: UserProgress[];
   users: LearnerUser[];
   lessons: Lesson[];
+  classrooms?: Classroom[];
   initialUserId?: string;
 }
 
@@ -14,9 +15,11 @@ export function ProgressView({
   progressList,
   users,
   lessons,
+  classrooms = [],
   initialUserId,
 }: ProgressViewProps) {
   const [search, setSearch] = useState('');
+  const [classroomFilter, setClassroomFilter] = useState<string>('all');
   const [selectedProgress, setSelectedProgress] = useState<UserProgress | null>(null);
 
   const userMap = useMemo(() => new Map(users.map((u) => [u.userId, u])), [users]);
@@ -31,9 +34,17 @@ export function ProgressView({
     }
   }, [initialUserId, progressList]);
 
+  const classroomScopedProgress = useMemo(() => {
+    if (classroomFilter === 'all') return progressList;
+    const selectedClass = classrooms.find((c) => c.classId === classroomFilter);
+    if (!selectedClass) return progressList;
+    const allowedIds = new Set(selectedClass.studentIds);
+    return progressList.filter((p) => allowedIds.has(p.userId));
+  }, [progressList, classrooms, classroomFilter]);
+
   const filteredProgress = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return [...progressList]
+    return [...classroomScopedProgress]
       .sort((a, b) => b.overallMasteryPercentage - a.overallMasteryPercentage)
       .filter((p) => {
         if (!q) return true;
@@ -44,7 +55,7 @@ export function ProgressView({
           (user?.email.toLowerCase().includes(q) ?? false)
         );
       });
-  }, [progressList, search, userMap]);
+  }, [classroomScopedProgress, search, userMap]);
 
   const lessonMetrics = useMemo(() => {
     return lessons.map((lesson) => {
@@ -52,7 +63,7 @@ export function ProgressView({
       let starSum = 0;
       let starEntries = 0;
 
-      for (const prog of progressList) {
+      for (const prog of classroomScopedProgress) {
         if (prog.completedLessonIds.includes(lesson.lessonId)) {
           completions += 1;
         }
@@ -65,7 +76,9 @@ export function ProgressView({
 
       const avgStars = starEntries > 0 ? (starSum / starEntries).toFixed(1) : '—';
       const completionRate =
-        progressList.length > 0 ? Math.round((completions / progressList.length) * 100) : 0;
+        classroomScopedProgress.length > 0
+          ? Math.round((completions / classroomScopedProgress.length) * 100)
+          : 0;
 
       return {
         lesson,
@@ -74,29 +87,47 @@ export function ProgressView({
         completionRate,
       };
     });
-  }, [lessons, progressList]);
+  }, [lessons, classroomScopedProgress]);
 
   const selectedUser = selectedProgress ? userMap.get(selectedProgress.userId) : undefined;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="relative flex-1 max-w-sm min-w-[220px]">
-          <Search
-            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter telemetry by learner name or email..."
-            className="brand-input w-full py-2 pl-10 pr-3 text-sm"
-            aria-label="Search learner progress telemetry"
-          />
+        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
+          <div className="relative flex-1 max-w-sm min-w-[220px]">
+            <Search
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter telemetry by learner name or email..."
+              className="brand-input w-full py-2 pl-10 pr-3 text-sm"
+              aria-label="Search learner progress telemetry"
+            />
+          </div>
+
+          {classrooms.length > 0 && (
+            <select
+              value={classroomFilter}
+              onChange={(e) => setClassroomFilter(e.target.value)}
+              aria-label="Filter progress by classroom"
+              className="brand-input px-3.5 py-2 text-sm font-medium"
+            >
+              <option value="all">All Learners ({progressList.length})</option>
+              {classrooms.map((c) => (
+                <option key={c.classId} value={c.classId}>
+                  {c.name} ({c.studentIds.length})
+                </option>
+              ))}
+            </select>
+          )}
         </div>
         <div className="text-xs font-mono font-medium text-cream-text2 tabular-nums">
-          Showing {filteredProgress.length} of {progressList.length} learner telemetry records
+          Showing {filteredProgress.length} of {classroomScopedProgress.length} learner telemetry records
         </div>
       </div>
 
@@ -204,7 +235,7 @@ export function ProgressView({
                     </div>
                   </td>
                   <td className="px-4 py-3 text-right font-mono font-medium text-cream-text tabular-nums">
-                    {completions} / {progressList.length}
+                    {completions} / {classroomScopedProgress.length}
                   </td>
                   <td className="px-4 py-3 text-right font-mono font-semibold text-forest-500 tabular-nums">
                     {completionRate}%

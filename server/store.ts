@@ -8,6 +8,7 @@ const DB_PATH = path.join(DATA_DIR, 'lumad-lingua-db.json');
 
 const ID_FIELD_MAP: Record<CollectionName, string> = {
   users: 'userId',
+  classrooms: 'classId',
   learning_units: 'unitId',
   lessons: 'lessonId',
   learning_activities: 'activityId',
@@ -33,6 +34,7 @@ export function readDatabase(): LumadDatabase {
   const fallback = createSeedDatabase();
   return {
     users: Array.isArray(parsed.users) ? parsed.users : fallback.users,
+    classrooms: Array.isArray(parsed.classrooms) ? parsed.classrooms : fallback.classrooms,
     learning_units: Array.isArray(parsed.learning_units) ? parsed.learning_units : fallback.learning_units,
     lessons: Array.isArray(parsed.lessons) ? parsed.lessons : fallback.lessons,
     learning_activities: Array.isArray(parsed.learning_activities)
@@ -188,6 +190,11 @@ export function deleteDocument(collection: CollectionName, id: string): { delete
     const before = db.user_progress.length;
     db.user_progress = db.user_progress.filter((p) => p.userId !== id);
     cascaded += before - db.user_progress.length;
+
+    db.classrooms = db.classrooms.map((c) => ({
+      ...c,
+      studentIds: c.studentIds.filter((sid) => sid !== id),
+    }));
   } else if (collection === 'learning_units') {
     const removedLessonIds = new Set(db.lessons.filter((l) => l.unitId === id).map((l) => l.lessonId));
     const beforeLessons = db.lessons.length;
@@ -201,6 +208,10 @@ export function deleteDocument(collection: CollectionName, id: string): { delete
     db.users = db.users.map((user) => ({
       ...user,
       currentUnitId: user.currentUnitId === id ? '' : user.currentUnitId,
+    }));
+    db.classrooms = db.classrooms.map((c) => ({
+      ...c,
+      assignedUnitIds: c.assignedUnitIds.filter((uid) => uid !== id),
     }));
     cleanupDeletedLessonReferences(db, removedLessonIds);
   } else if (collection === 'lessons') {

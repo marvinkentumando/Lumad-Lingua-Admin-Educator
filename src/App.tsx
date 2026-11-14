@@ -4,6 +4,7 @@ import { Database, LogIn, Menu, RefreshCw } from 'lucide-react';
 import { AchievementsView } from './components/AchievementsView';
 import { ActivitiesView } from './components/ActivitiesView';
 import { DataPortabilityModal } from './components/DataPortabilityModal';
+import { EducatorClassroomsView } from './components/EducatorClassroomsView';
 import { LessonsView } from './components/LessonsView';
 import { OverviewView } from './components/OverviewView';
 import { ProgressView } from './components/ProgressView';
@@ -14,15 +15,18 @@ import { UsersView } from './components/UsersView';
 import { VocabularyView } from './components/VocabularyView';
 import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
+  bulkImportVocabulary,
   createFirestoreDocument,
   DEFAULT_APP_SETTINGS,
   deleteFirestoreDocument,
+  fetchAdminRoles,
   fetchAppSettings,
   fetchLumadSnapshot,
   importDatasetToFirestore,
   resolveAdminRole,
   saveAppSettings,
   seedMissingFirestoreData,
+  setUserRole,
   subscribeToAppSettings,
   subscribeToLumadDatabase,
   updateFirestoreDocument,
@@ -32,6 +36,7 @@ import type {
   Achievement,
   AdminRole,
   AppSettings,
+  Classroom,
   CollectionName,
   LearnerUser,
   LearningActivity,
@@ -46,6 +51,10 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
   overview: {
     title: 'Overview',
     subtitle: 'Mansaka curriculum hierarchy, dictionary coverage, and learner telemetry.',
+  },
+  classrooms: {
+    title: 'Classrooms & Cohorts',
+    subtitle: 'Organize student cohorts, assign Mansaka units, monitor pacing, and export class reports.',
   },
   learning_units: {
     title: 'Learning Units',
@@ -81,6 +90,12 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
   },
 };
 
+const EDUCATOR_RESTRICTED_SECTIONS = new Set<NavSection>([
+  'users',
+  'achievements',
+  'system_settings',
+]);
+
 function parseErrorMessage(err: unknown): { message: string; isPermissionError: boolean } {
   const raw = err instanceof Error ? err.message : String(err);
   try {
@@ -102,9 +117,11 @@ function parseErrorMessage(err: unknown): { message: string; isPermissionError: 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [adminRole, setAdminRole] = useState<AdminRole>('contentAdmin');
+  const [adminRole, setAdminRole] = useState<AdminRole>('educator');
+  const [previewRole, setPreviewRole] = useState<AdminRole | null>(null);
   const [db, setDb] = useState<LumadDatabase | null>(null);
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [adminRoles, setAdminRoles] = useState<Record<string, AdminRole>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [permissionBlocked, setPermissionBlocked] = useState(false);
@@ -118,6 +135,9 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const activeRole: AdminRole = adminRole === 'admin' && previewRole ? previewRole : adminRole;
+  const isEducatorView = activeRole === 'educator';
 
   const showToast = useCallback((message: string) => {
     if (toastTimerRef.current !== null) {
@@ -146,6 +166,7 @@ export default function App() {
       if (cancelled) return;
       setCurrentUser(user);
       setAdminRole(role);
+      setPreviewRole(null);
       setAuthReady(true);
     });
     return () => {
@@ -155,10 +176,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (adminRole !== 'superAdmin' && (activeSection === 'users' || activeSection === 'user_progress')) {
+    if (db) {
+      fetchAdminRoles().then(setAdminRoles).catch(() => {});
+    }
+  }, [db]);
+
+  useEffect(() => {
+    if (activeRole === 'educator' && EDUCATOR_RESTRICTED_SECTIONS.has(activeSection)) {
       setActiveSection('overview');
     }
-  }, [adminRole, activeSection]);
+  }, [activeRole, activeSection]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -248,13 +275,14 @@ export default function App() {
 
   const handleSignOut = async () => {
     setDb(null);
+    setPreviewRole(null);
     setAppSettings(DEFAULT_APP_SETTINGS);
     await signOut(auth);
     showToast('Signed out.');
   };
 
   const handleNavigate = (section: NavSection, filterId?: string) => {
-    if (adminRole !== 'superAdmin' && (section === 'users' || section === 'user_progress')) {
+    if (activeRole === 'educator' && EDUCATOR_RESTRICTED_SECTIONS.has(section)) {
       setActiveSection('overview');
       return;
     }
@@ -298,6 +326,18 @@ export default function App() {
     }
   };
 
+  const handleUpdateUserRole = async (userId: string, role: AdminRole, email: string) => {
+    try {
+      await setUserRole(userId, role, email);
+      setAdminRoles((prev) => ({ ...prev, [userId]: role }));
+      showToast(`Role for ${email} updated to ${role}.`);
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      setError(parsed.message);
+      throw new Error(parsed.message);
+    }
+  };
+
   const handleDelete = async (collection: CollectionName, id: string, label: string) => {
     if (!db) return;
     try {
@@ -312,8 +352,30 @@ export default function App() {
 
   const handleImport = async (incoming: LumadDatabase) => {
     try {
-      await importDatasetToFirestore(incoming, adminRole, true);
+      await importDatasetToFirestore(incoming, activeRole, true);
       showToast('Dataset imported.');
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      throw new Error(parsed.message);
+    }
+  };
+
+  const handleBulkImportVocabulary = async (
+    entries: VocabularyEntry[],
+    mode: 'skipExisting' | 'overwriteExisting'
+  ) => {
+    try {
+      const summary = await bulkImportVocabulary(entries, mode);
+      const parts: string[] = [];
+      if (summary.created > 0) parts.push(`${summary.created} added`);
+      if (summary.updated > 0) parts.push(`${summary.updated} updated`);
+      if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
+      showToast(
+        parts.length > 0
+          ? `Vocabulary CSV import: ${parts.join(', ')}.`
+          : 'No new vocabulary entries imported.'
+      );
+      return summary;
     } catch (err) {
       const parsed = parseErrorMessage(err);
       throw new Error(parsed.message);
@@ -335,6 +397,24 @@ export default function App() {
   };
 
   const meta = SECTION_META[activeSection];
+  const sectionTitle =
+    activeRole === 'educator' && activeSection === 'classrooms'
+      ? 'My Classrooms'
+      : activeRole === 'educator' && activeSection === 'user_progress'
+        ? 'Student Progress'
+        : meta.title;
+
+  const sectionSubtitle =
+    activeSection === 'overview' && isEducatorView
+      ? 'Classroom cohorts, student mastery tracking, and read-only Mansaka curriculum reference.'
+      : isEducatorView &&
+          (activeSection === 'learning_units' ||
+            activeSection === 'lessons' ||
+            activeSection === 'learning_activities' ||
+            activeSection === 'vocabulary')
+        ? `Read-only classroom reference — ${meta.subtitle.toLowerCase()}`
+        : meta.subtitle;
+
   const isEmptyDatabase =
     db !== null &&
     db.users.length === 0 &&
@@ -343,6 +423,52 @@ export default function App() {
     db.learning_activities.length === 0 &&
     db.vocabulary.length === 0 &&
     db.achievements.length === 0;
+
+  if (currentUser && adminRole === 'learner') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-cream-bg p-4">
+        <div className="brand-modal w-full max-w-md p-8 text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-[20px] border border-gold-300 bg-gold-100 text-gold-800">
+            <svg
+              viewBox="0 0 32 32"
+              className="h-8 w-8 text-gold-800"
+              fill="none"
+              aria-hidden="true"
+            >
+              <rect width="32" height="32" rx="10" fill="#FFC200" fillOpacity="0.3" />
+              <path
+                d="M16 6L24 16L16 26L8 16L16 6Z"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinejoin="round"
+              />
+              <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
+            </svg>
+          </div>
+
+          <h1 className="mt-5 font-display text-2xl font-bold text-cream-text">
+            Mobile App Access Required
+          </h1>
+          <p className="mt-2 text-xs font-semibold text-cream-text2 truncate" title={currentUser.email ?? ''}>
+            {currentUser.email}
+          </p>
+
+          <p className="mt-4 text-sm leading-relaxed text-cream-text2">
+            The Lumad Lingua web portal is restricted to Administrators and Educators. Please sign in on
+            the Lumad Lingua mobile app to continue your Mansaka learning journey!
+          </p>
+
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="brand-btn-secondary mt-6 w-full py-2.5 text-sm font-bold"
+          >
+            Sign out
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (permissionBlocked && !currentUser) {
     return (
@@ -365,14 +491,17 @@ export default function App() {
               <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
             </svg>
             <div>
-              <h1 className="font-display text-2xl font-bold text-cream-text">Lumad Lingua Admin</h1>
-              <p className="text-xs font-semibold text-cream-text2">Curriculum &amp; Language Console</p>
+              <h1 className="font-display text-2xl font-bold text-cream-text">Lumad Lingua</h1>
+              <p className="text-xs font-semibold text-cream-text2">
+                Admin &amp; Educator Console
+              </p>
             </div>
           </div>
 
           <p className="mt-5 text-sm leading-relaxed text-cream-text2">
-            Access to Lumad Lingua requires an authenticated administrator session. Sign in with
-            Google to manage curriculum units, dictionary entries, and learning activities.
+            Access to Lumad Lingua requires an authenticated administrator or educator session. Sign
+            in with Google to manage classrooms, curriculum, dictionary entries, and student
+            progress.
           </p>
 
           {error && (
@@ -404,7 +533,9 @@ export default function App() {
           activeSection={activeSection}
           onSelectSection={(sec) => handleNavigate(sec)}
           db={db}
-          adminRole={adminRole}
+          resolvedRole={adminRole}
+          activeRole={activeRole}
+          onSwitchRolePreview={(role) => setPreviewRole(role === 'admin' ? null : 'educator')}
           onOpenPortability={() => setPortabilityOpen(true)}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
@@ -430,10 +561,10 @@ export default function App() {
               <div className="flex items-center gap-2 text-xs font-semibold text-cream-text2">
                 <span>Lumad Lingua</span>
                 <span aria-hidden="true">/</span>
-                <span className="font-bold text-forest-500">{meta.title}</span>
+                <span className="font-bold text-forest-500">{sectionTitle}</span>
               </div>
               <h1 className="mt-0.5 font-display text-xl font-bold text-cream-text truncate">
-                {meta.title}
+                {sectionTitle}
               </h1>
             </div>
           </div>
@@ -455,11 +586,7 @@ export default function App() {
         </header>
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-8">
-          <p className="mb-6 text-sm font-medium text-cream-text2">
-            {activeSection === 'overview' && adminRole !== 'superAdmin'
-              ? 'Mansaka curriculum hierarchy, learning activities, and dictionary coverage.'
-              : meta.subtitle}
-          </p>
+          <p className="mb-6 text-sm font-medium text-cream-text2">{sectionSubtitle}</p>
 
           {error && (
             <div
@@ -488,14 +615,15 @@ export default function App() {
             </div>
           )}
 
-          {isEmptyDatabase && adminRole === 'superAdmin' && !error && (
+          {isEmptyDatabase && activeRole === 'admin' && !error && (
             <div className="brand-card mb-6 flex flex-wrap items-center justify-between gap-4 px-5 py-4">
               <div>
                 <h2 className="font-display text-base font-semibold text-cream-text">
                   No Lumad Lingua curriculum documents found yet
                 </h2>
                 <p className="mt-0.5 text-xs text-cream-text2">
-                  Start adding units, dictionary words, and learners manually, or seed the starter Mansaka curriculum.
+                  Start adding units, dictionary words, and learners manually, or seed the starter
+                  Mansaka curriculum.
                 </p>
               </div>
               <button
@@ -514,10 +642,7 @@ export default function App() {
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 {[1, 2, 3, 4].map((i) => (
-                  <div
-                    key={i}
-                    className="brand-card h-28 animate-pulse"
-                  />
+                  <div key={i} className="brand-card h-28 animate-pulse" />
                 ))}
               </div>
               <div className="brand-card h-80 animate-pulse" />
@@ -526,20 +651,42 @@ export default function App() {
             db && (
               <>
                 {activeSection === 'overview' && (
-                  <OverviewView db={db} adminRole={adminRole} onNavigate={handleNavigate} />
+                  <OverviewView db={db} adminRole={activeRole} onNavigate={handleNavigate} />
                 )}
 
-                {activeSection === 'users' && adminRole === 'superAdmin' && (
+                {activeSection === 'classrooms' && (
+                  <EducatorClassroomsView
+                    classrooms={db.classrooms}
+                    users={db.users}
+                    units={db.learning_units}
+                    lessons={db.lessons}
+                    progressList={db.user_progress}
+                    currentUserEmail={currentUser?.email}
+                    currentUserUid={currentUser?.uid}
+                    onCreate={(classroom: Classroom) =>
+                      handleCreate('classrooms', classroom, 'Classroom')
+                    }
+                    onUpdate={(id, patch) =>
+                      handleUpdate('classrooms', id, patch, 'Classroom')
+                    }
+                    onDelete={(id) => handleDelete('classrooms', id, 'Classroom')}
+                    onInspectProgress={(userId) => handleNavigate('user_progress', userId)}
+                  />
+                )}
+
+                {activeSection === 'users' && activeRole === 'admin' && (
                   <UsersView
                     users={db.users}
                     units={db.learning_units}
                     lessons={db.lessons}
+                    userRoles={adminRoles}
                     onCreate={(user: LearnerUser) =>
                       handleCreate('users', user, 'Learner account')
                     }
                     onUpdate={(id, patch) =>
                       handleUpdate('users', id, patch, 'Learner progress')
                     }
+                    onUpdateRole={handleUpdateUserRole}
                     onDelete={(id) => handleDelete('users', id, 'Learner account')}
                     onInspectProgress={(userId) => handleNavigate('user_progress', userId)}
                   />
@@ -550,6 +697,7 @@ export default function App() {
                     units={db.learning_units}
                     lessons={db.lessons}
                     activities={db.learning_activities}
+                    readOnly={isEducatorView}
                     onCreate={(unit: LearningUnit) =>
                       handleCreate('learning_units', unit, 'Learning unit')
                     }
@@ -567,6 +715,7 @@ export default function App() {
                     units={db.learning_units}
                     activities={db.learning_activities}
                     initialUnitFilter={unitFilterForLessons}
+                    readOnly={isEducatorView}
                     onCreate={(lesson: Lesson) => handleCreate('lessons', lesson, 'Lesson')}
                     onUpdate={(id, patch) => handleUpdate('lessons', id, patch, 'Lesson')}
                     onDelete={(id) => handleDelete('lessons', id, 'Lesson')}
@@ -582,6 +731,7 @@ export default function App() {
                     lessons={db.lessons}
                     units={db.learning_units}
                     initialLessonFilter={lessonFilterForActivities}
+                    readOnly={isEducatorView}
                     onCreate={(activity: LearningActivity) =>
                       handleCreate('learning_activities', activity, 'Learning activity')
                     }
@@ -597,6 +747,7 @@ export default function App() {
                 {activeSection === 'vocabulary' && (
                   <VocabularyView
                     vocabulary={db.vocabulary}
+                    readOnly={isEducatorView}
                     onCreate={(word: VocabularyEntry) =>
                       handleCreate('vocabulary', word, 'Vocabulary entry')
                     }
@@ -604,14 +755,14 @@ export default function App() {
                       handleUpdate('vocabulary', id, patch, 'Vocabulary entry')
                     }
                     onDelete={(id) => handleDelete('vocabulary', id, 'Vocabulary entry')}
+                    onBulkImport={handleBulkImportVocabulary}
                   />
                 )}
 
-                {activeSection === 'achievements' && (
+                {activeSection === 'achievements' && activeRole === 'admin' && (
                   <AchievementsView
                     achievements={db.achievements}
                     users={db.users}
-                    adminRole={adminRole}
                     onCreate={(ach: Achievement) =>
                       handleCreate('achievements', ach, 'Achievement badge')
                     }
@@ -622,16 +773,17 @@ export default function App() {
                   />
                 )}
 
-                {activeSection === 'user_progress' && adminRole === 'superAdmin' && (
+                {activeSection === 'user_progress' && (
                   <ProgressView
                     progressList={db.user_progress}
                     users={db.users}
                     lessons={db.lessons}
+                    classrooms={db.classrooms}
                     initialUserId={progressFocusUserId}
                   />
                 )}
 
-                {activeSection === 'system_settings' && (
+                {activeSection === 'system_settings' && activeRole === 'admin' && (
                   <SettingsView settings={appSettings} onSave={handleSaveSettings} />
                 )}
               </>
@@ -640,11 +792,10 @@ export default function App() {
         </main>
       </div>
 
-      {db && (
+      {db && activeRole === 'admin' && (
         <DataPortabilityModal
           open={portabilityOpen}
           db={db}
-          adminRole={adminRole}
           isEmptyDatabase={isEmptyDatabase}
           onClose={() => setPortabilityOpen(false)}
           onImport={handleImport}
@@ -664,4 +815,3 @@ export default function App() {
     </div>
   );
 }
-

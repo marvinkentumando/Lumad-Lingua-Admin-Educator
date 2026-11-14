@@ -26,6 +26,7 @@ interface ActivitiesViewProps {
   lessons: Lesson[];
   units: LearningUnit[];
   initialLessonFilter?: string;
+  readOnly?: boolean;
   onCreate: (activity: LearningActivity) => Promise<void>;
   onUpdate: (activityId: string, patch: Partial<LearningActivity>) => Promise<void>;
   onDelete: (activityId: string) => Promise<void>;
@@ -44,6 +45,7 @@ export function ActivitiesView({
   lessons,
   units,
   initialLessonFilter = 'all',
+  readOnly = false,
   onCreate,
   onUpdate,
   onDelete,
@@ -419,14 +421,16 @@ export function ActivitiesView({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
-        >
-          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-          <span>New Activity</span>
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+          >
+            <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+            <span>New Activity</span>
+          </button>
+        )}
       </div>
 
       {filteredActivities.length === 0 ? (
@@ -436,7 +440,7 @@ export function ActivitiesView({
               ? 'No learning activities created yet.'
               : 'No activities match the current filters.'}
           </p>
-          {activities.length === 0 && (
+          {activities.length === 0 && !readOnly && (
             <button
               type="button"
               onClick={openCreate}
@@ -553,24 +557,26 @@ export function ActivitiesView({
                       )}
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openEdit(activity)}
-                      className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
-                      aria-label={`Edit activity ${activity.activityId}`}
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeletingActivity(activity)}
-                      className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
-                      aria-label={`Delete activity ${activity.activityId}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
+                  {!readOnly && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEdit(activity)}
+                        className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
+                        aria-label={`Edit activity ${activity.activityId}`}
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingActivity(activity)}
+                        className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
+                        aria-label={`Delete activity ${activity.activityId}`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}

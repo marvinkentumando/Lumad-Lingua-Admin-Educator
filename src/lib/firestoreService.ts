@@ -16,6 +16,7 @@ import type {
   ActivityType,
   AdminRole,
   AppSettings,
+  Classroom,
   CollectionName,
   LearnerUser,
   LearningActivity,
@@ -81,27 +82,31 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-const SUPER_ADMIN_EMAILS = new Set(['marvinkentumando@gmail.com']);
+const ADMIN_EMAILS = new Set(['marvinkentumando@gmail.com']);
 
 export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
-  if (!user) return 'contentAdmin';
+  if (!user) return 'learner';
 
   try {
     const adminSnap = await getDoc(doc(db, 'admins', user.uid));
     if (adminSnap.exists()) {
       const roleVal = adminSnap.data()?.role;
-      if (roleVal === 'superAdmin') return 'superAdmin';
-      if (roleVal === 'contentAdmin') return 'contentAdmin';
+      if (roleVal === 'admin' || roleVal === 'superAdmin' || roleVal === 'contentAdmin') {
+        return 'admin';
+      }
+      if (roleVal === 'educator') {
+        return 'educator';
+      }
     }
   } catch {
     // Ignore if admins collection does not exist or rules restrict reading it
   }
 
-  if (user.email && SUPER_ADMIN_EMAILS.has(user.email.toLowerCase())) {
-    return 'superAdmin';
+  if (user.email && ADMIN_EMAILS.has(user.email.toLowerCase())) {
+    return 'admin';
   }
 
-  return 'contentAdmin';
+  return 'learner';
 }
 
 const VALID_ACTIVITY_TYPES = new Set<ActivityType>([
@@ -405,6 +410,21 @@ function mapUserProgressDoc(id: string, data: DocumentData): UserProgress {
   };
 }
 
+function mapClassroomDoc(id: string, data: DocumentData): Classroom {
+  return {
+    classId: id,
+    name: normalizeString(data.name, 'Untitled Classroom'),
+    schoolOrCenter: normalizeString(data.schoolOrCenter),
+    joinCode: normalizeString(data.joinCode),
+    educatorEmail: normalizeString(data.educatorEmail),
+    educatorUid: typeof data.educatorUid === 'string' ? data.educatorUid : undefined,
+    studentIds: normalizeStringArray(data.studentIds),
+    assignedUnitIds: normalizeStringArray(data.assignedUnitIds),
+    notes: typeof data.notes === 'string' ? data.notes : undefined,
+    createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
+  };
+}
+
 const ID_FIELD_MAP: Record<CollectionName, string> = {
   users: 'userId',
   learning_units: 'unitId',
@@ -413,6 +433,7 @@ const ID_FIELD_MAP: Record<CollectionName, string> = {
   vocabulary: 'wordId',
   achievements: 'achievementId',
   user_progress: 'userId',
+  classrooms: 'classId',
 };
 
 function stripIdField<T extends object>(
@@ -438,7 +459,7 @@ function stripIdField<T extends object>(
 }
 
 export function subscribeToLumadDatabase(
-  adminRole: AdminRole,
+  _role: AdminRole,
   onUpdate: (db: LumadDatabase) => void,
   onError: (err: Error) => void
 ): () => void {
@@ -450,9 +471,10 @@ export function subscribeToLumadDatabase(
     vocabulary: [],
     achievements: [],
     user_progress: [],
+    classrooms: [],
   };
 
-  const requiredCount = adminRole === 'superAdmin' ? 7 : 5;
+  const requiredCount = 8;
   const loaded = new Set<CollectionName>();
   const emitIfReady = () => {
     if (loaded.size === requiredCount) {
@@ -464,6 +486,7 @@ export function subscribeToLumadDatabase(
         vocabulary: [...state.vocabulary],
         achievements: [...state.achievements],
         user_progress: [...state.user_progress],
+        classrooms: [...state.classrooms],
       });
     }
   };
@@ -522,30 +545,39 @@ export function subscribeToLumadDatabase(
       },
       (err) => handleErr('achievements', err)
     ),
+    onSnapshot(
+      collection(db, 'users'),
+      (snap) => {
+        state.users = snap.docs.map((d) => mapUserDoc(d.id, d.data()));
+        loaded.add('users');
+        emitIfReady();
+      },
+      (err) => handleErr('users', err)
+    ),
+    onSnapshot(
+      collection(db, 'user_progress'),
+      (snap) => {
+        state.user_progress = snap.docs.map((d) => mapUserProgressDoc(d.id, d.data()));
+        loaded.add('user_progress');
+        emitIfReady();
+      },
+      (err) => handleErr('user_progress', err)
+    ),
+    onSnapshot(
+      collection(db, 'classrooms'),
+      (snap) => {
+        state.classrooms = snap.docs.map((d) => mapClassroomDoc(d.id, d.data()));
+        loaded.add('classrooms');
+        emitIfReady();
+      },
+      () => {
+        // Gracefully degrade if classrooms collection rules are not yet configured
+        state.classrooms = [];
+        loaded.add('classrooms');
+        emitIfReady();
+      }
+    ),
   ];
-
-  if (adminRole === 'superAdmin') {
-    unsubscribers.push(
-      onSnapshot(
-        collection(db, 'users'),
-        (snap) => {
-          state.users = snap.docs.map((d) => mapUserDoc(d.id, d.data()));
-          loaded.add('users');
-          emitIfReady();
-        },
-        (err) => handleErr('users', err)
-      ),
-      onSnapshot(
-        collection(db, 'user_progress'),
-        (snap) => {
-          state.user_progress = snap.docs.map((d) => mapUserProgressDoc(d.id, d.data()));
-          loaded.add('user_progress');
-          emitIfReady();
-        },
-        (err) => handleErr('user_progress', err)
-      )
-    );
-  }
 
   return () => {
     for (const unsub of unsubscribers) {
@@ -554,39 +586,39 @@ export function subscribeToLumadDatabase(
   };
 }
 
-export async function fetchLumadSnapshot(adminRole: AdminRole): Promise<LumadDatabase> {
+export async function fetchLumadSnapshot(_role: AdminRole): Promise<LumadDatabase> {
   try {
-    const contentRequests = [
+    const [
+      unitsSnap,
+      lessonsSnap,
+      activitiesSnap,
+      vocabSnap,
+      achSnap,
+      usersSnap,
+      progressSnap,
+      classroomsSnap,
+    ] = await Promise.all([
       getDocs(collection(db, 'learning_units')),
       getDocs(collection(db, 'lessons')),
       getDocs(collection(db, 'learning_activities')),
       getDocs(collection(db, 'vocabulary')),
       getDocs(collection(db, 'achievements')),
-    ] as const;
-
-    const [unitsSnap, lessonsSnap, activitiesSnap, vocabSnap, achSnap] =
-      await Promise.all(contentRequests);
-
-    let users: LearnerUser[] = [];
-    let userProgress: UserProgress[] = [];
-
-    if (adminRole === 'superAdmin') {
-      const [usersSnap, progressSnap] = await Promise.all([
-        getDocs(collection(db, 'users')),
-        getDocs(collection(db, 'user_progress')),
-      ]);
-      users = usersSnap.docs.map((d) => mapUserDoc(d.id, d.data()));
-      userProgress = progressSnap.docs.map((d) => mapUserProgressDoc(d.id, d.data()));
-    }
+      getDocs(collection(db, 'users')),
+      getDocs(collection(db, 'user_progress')),
+      getDocs(collection(db, 'classrooms')).catch(() => null),
+    ]);
 
     return {
-      users,
+      users: usersSnap.docs.map((d) => mapUserDoc(d.id, d.data())),
       learning_units: unitsSnap.docs.map((d) => mapUnitDoc(d.id, d.data())),
       lessons: lessonsSnap.docs.map((d) => mapLessonDoc(d.id, d.data())),
       learning_activities: activitiesSnap.docs.map((d) => mapActivityDoc(d.id, d.data())),
       vocabulary: vocabSnap.docs.map((d) => mapVocabularyDoc(d.id, d.data())),
       achievements: achSnap.docs.map((d) => mapAchievementDoc(d.id, d.data())),
-      user_progress: userProgress,
+      user_progress: progressSnap.docs.map((d) => mapUserProgressDoc(d.id, d.data())),
+      classrooms: classroomsSnap
+        ? classroomsSnap.docs.map((d) => mapClassroomDoc(d.id, d.data()))
+        : [],
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'snapshot');
@@ -767,28 +799,27 @@ export async function deleteFirestoreDocument(
 
 export async function importDatasetToFirestore(
   data: Partial<LumadDatabase>,
-  adminRole: AdminRole,
+  _role: AdminRole,
   replaceExisting = false
 ): Promise<void> {
   try {
-    const collections: CollectionName[] =
-      adminRole === 'superAdmin'
-        ? [
-            'learning_units',
-            'lessons',
-            'learning_activities',
-            'vocabulary',
-            'achievements',
-            'users',
-            'user_progress',
-          ]
-        : ['learning_units', 'lessons', 'learning_activities', 'vocabulary', 'achievements'];
+    const collections: CollectionName[] = [
+      'learning_units',
+      'lessons',
+      'learning_activities',
+      'vocabulary',
+      'achievements',
+      'users',
+      'user_progress',
+      'classrooms',
+    ];
 
     const ops: { type: 'set' | 'delete'; col: CollectionName; id: string; data?: Record<string, unknown> }[] = [];
 
     if (replaceExisting) {
       for (const colName of collections) {
-        const snap = await getDocs(collection(db, colName));
+        const snap = await getDocs(collection(db, colName)).catch(() => null);
+        if (!snap) continue;
         for (const d of snap.docs) {
           ops.push({ type: 'delete', col: colName, id: d.id });
         }
@@ -832,7 +863,81 @@ export async function importDatasetToFirestore(
 }
 
 export async function seedMissingFirestoreData(seed: LumadDatabase): Promise<void> {
-  await importDatasetToFirestore(seed, 'superAdmin', true);
+  await importDatasetToFirestore(seed, 'admin', true);
+}
+
+export interface BulkVocabularyImportResult {
+  created: number;
+  updated: number;
+  skipped: number;
+}
+
+export async function bulkImportVocabulary(
+  entries: VocabularyEntry[],
+  mode: 'skipExisting' | 'overwriteExisting'
+): Promise<BulkVocabularyImportResult> {
+  try {
+    const snap = await getDocs(collection(db, 'vocabulary'));
+    const existingIds = new Set(snap.docs.map((d) => d.id));
+
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    const ops: { id: string; data: Record<string, unknown>; merge: boolean }[] = [];
+
+    for (const entry of entries) {
+      const docId = entry.wordId.trim();
+      if (!docId) {
+        skipped += 1;
+        continue;
+      }
+
+      const exists = existingIds.has(docId);
+      if (exists && mode === 'skipExisting') {
+        skipped += 1;
+        continue;
+      }
+
+      const cleanData = stripIdField(
+        entry as unknown as Record<string, unknown>,
+        'wordId',
+        'vocabulary'
+      );
+
+      ops.push({
+        id: docId,
+        data: cleanData,
+        merge: exists,
+      });
+
+      existingIds.add(docId);
+      if (exists) {
+        updated += 1;
+      } else {
+        created += 1;
+      }
+    }
+
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const ref = doc(db, 'vocabulary', op.id);
+        if (op.merge) {
+          batch.set(ref, op.data, { merge: true });
+        } else {
+          batch.set(ref, op.data);
+        }
+      }
+      await batch.commit();
+    }
+
+    return { created, updated, skipped };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'vocabulary/bulk_csv_import');
+  }
 }
 
 const VALID_PRONUNCIATION_ALGORITHMS = new Set<PronunciationAlgorithm>([
@@ -942,4 +1047,51 @@ export async function saveAppSettings(
     handleFirestoreError(error, OperationType.WRITE, 'system_config/app_settings');
   }
 }
+
+export async function fetchAdminRoles(): Promise<Record<string, AdminRole>> {
+  try {
+    const snap = await getDocs(collection(db, 'admins'));
+    const roles: Record<string, AdminRole> = {};
+    snap.forEach((d) => {
+      const data = d.data();
+      const r = data.role;
+      if (r === 'admin' || r === 'superAdmin' || r === 'contentAdmin') {
+        roles[d.id] = 'admin';
+      } else if (r === 'educator') {
+        roles[d.id] = 'educator';
+      } else {
+        roles[d.id] = 'learner';
+      }
+    });
+    return roles;
+  } catch {
+    return {};
+  }
+}
+
+export async function setUserRole(
+  userId: string,
+  role: AdminRole,
+  email?: string
+): Promise<void> {
+  try {
+    const ref = doc(db, 'admins', userId);
+    if (role === 'learner') {
+      await setDoc(ref, { role: 'learner', email: email ?? '' }, { merge: true });
+    } else {
+      await setDoc(
+        ref,
+        {
+          role,
+          email: email ?? '',
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `admins/${userId}`);
+  }
+}
+
 

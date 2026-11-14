@@ -1,11 +1,10 @@
 import { useState, type ChangeEvent } from 'react';
 import { Download, RotateCcw, Upload, X } from 'lucide-react';
-import type { AdminRole, LumadDatabase } from '../types/lumad';
+import type { LumadDatabase } from '../types/lumad';
 
 interface DataPortabilityModalProps {
   open: boolean;
   db: LumadDatabase;
-  adminRole: AdminRole;
   isEmptyDatabase: boolean;
   onClose: () => void;
   onImport: (data: LumadDatabase) => Promise<void>;
@@ -15,7 +14,6 @@ interface DataPortabilityModalProps {
 export function DataPortabilityModal({
   open,
   db,
-  adminRole,
   isEmptyDatabase,
   onClose,
   onImport,
@@ -27,20 +25,10 @@ export function DataPortabilityModal({
 
   if (!open) return null;
 
-  const isSuperAdmin = adminRole === 'superAdmin';
-  const showSampleReset = isSuperAdmin && isEmptyDatabase;
+  const showSampleReset = isEmptyDatabase;
 
   const handleExport = () => {
-    const exportPayload = isSuperAdmin
-      ? db
-      : {
-          learning_units: db.learning_units,
-          lessons: db.lessons,
-          learning_activities: db.learning_activities,
-          vocabulary: db.vocabulary,
-          achievements: db.achievements,
-        };
-    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -100,9 +88,7 @@ export function DataPortabilityModal({
               Data Backup &amp; Portability
             </h2>
             <p className="mt-1 text-sm text-cream-text2">
-              {isSuperAdmin
-                ? 'Export your Lumad Lingua dataset as JSON or restore from a backup file.'
-                : 'Export curriculum, dictionary, and achievement records as JSON or import a content backup.'}
+              Export your Lumad Lingua dataset as JSON or restore from a backup file.
             </p>
           </div>
           <button
@@ -120,9 +106,10 @@ export function DataPortabilityModal({
             <div>
               <h3 className="font-display text-base font-semibold text-cream-text">Export JSON Snapshot</h3>
               <p className="mt-0.5 text-xs text-cream-text2">
-                {isSuperAdmin
-                  ? `Includes ${db.users.length} users, ${db.learning_units.length} units, ${db.lessons.length} lessons, ${db.learning_activities.length} activities, ${db.vocabulary.length} words, and ${db.achievements.length} badges.`
-                  : `Includes ${db.learning_units.length} units, ${db.lessons.length} lessons, ${db.learning_activities.length} activities, ${db.vocabulary.length} words, and ${db.achievements.length} badges.`}
+                Includes {db.users.length} users, {db.classrooms.length} classrooms,{' '}
+                {db.learning_units.length} units, {db.lessons.length} lessons,{' '}
+                {db.learning_activities.length} activities, {db.vocabulary.length} words, and{' '}
+                {db.achievements.length} badges.
               </p>
             </div>
             <button
@@ -139,9 +126,7 @@ export function DataPortabilityModal({
             <div>
               <h3 className="font-display text-base font-semibold text-cream-text">Import JSON Snapshot</h3>
               <p className="mt-0.5 text-xs text-cream-text2">
-                {isSuperAdmin
-                  ? 'Replaces all Lumad Lingua data from a previously exported JSON backup file.'
-                  : 'Replaces curriculum, dictionary, and badge records from an exported JSON backup file.'}
+                Replaces all Lumad Lingua data from a previously exported JSON backup file.
               </p>
             </div>
             <label className="brand-btn-secondary inline-flex cursor-pointer items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm">

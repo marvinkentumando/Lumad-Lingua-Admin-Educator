@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { BarChart3, Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import type { LearnerUser, LearningUnit, Lesson } from '../types/lumad';
+import { BarChart3, Pencil, Plus, Search, Shield, Trash2 } from 'lucide-react';
+import type { AdminRole, LearnerUser, LearningUnit, Lesson } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
@@ -8,8 +8,10 @@ interface UsersViewProps {
   users: LearnerUser[];
   units: LearningUnit[];
   lessons: Lesson[];
+  userRoles: Record<string, AdminRole>;
   onCreate: (user: LearnerUser) => Promise<void>;
   onUpdate: (userId: string, patch: Partial<LearnerUser>) => Promise<void>;
+  onUpdateRole: (userId: string, role: AdminRole, email: string) => Promise<void>;
   onDelete: (userId: string) => Promise<void>;
   onInspectProgress: (userId: string) => void;
 }
@@ -18,18 +20,22 @@ export function UsersView({
   users,
   units,
   lessons,
+  userRoles,
   onCreate,
   onUpdate,
+  onUpdateRole,
   onDelete,
   onInspectProgress,
 }: UsersViewProps) {
   const [search, setSearch] = useState('');
   const [unitFilter, setUnitFilter] = useState<string>('all');
+  const [roleFilter, setRoleFilter] = useState<string>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<LearnerUser | null>(null);
   const [deletingUser, setDeletingUser] = useState<LearnerUser | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [selectedRoleState, setSelectedRoleState] = useState<AdminRole>('learner');
 
   const [formState, setFormState] = useState<LearnerUser>({
     userId: '',
@@ -48,7 +54,9 @@ export function UsersView({
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return users.filter((u) => {
+      const role = userRoles[u.userId] ?? 'learner';
       if (unitFilter !== 'all' && u.currentUnitId !== unitFilter) return false;
+      if (roleFilter !== 'all' && role !== roleFilter) return false;
       if (!q) return true;
       return (
         u.name.toLowerCase().includes(q) ||
@@ -56,7 +64,7 @@ export function UsersView({
         u.userId.toLowerCase().includes(q)
       );
     });
-  }, [users, search, unitFilter]);
+  }, [users, userRoles, search, unitFilter, roleFilter]);
 
   const openCreate = () => {
     const defaultUnitId = units[0]?.unitId ?? '';
@@ -64,6 +72,7 @@ export function UsersView({
       lessons.find((l) => l.unitId === defaultUnitId)?.lessonId ?? lessons[0]?.lessonId ?? '';
     setEditingUser(null);
     setFormError(null);
+    setSelectedRoleState('learner');
     setFormState({
       userId: `uid_${Date.now().toString(36)}`,
       name: '',
@@ -80,6 +89,7 @@ export function UsersView({
   const openEdit = (user: LearnerUser) => {
     setEditingUser(user);
     setFormError(null);
+    setSelectedRoleState(userRoles[user.userId] ?? 'learner');
     setFormState({ ...user });
     setDrawerOpen(true);
   };
@@ -117,6 +127,7 @@ export function UsersView({
       } else {
         await onCreate(payload);
       }
+      await onUpdateRole(payload.userId, selectedRoleState, payload.email);
       setDrawerOpen(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save learner record.');
@@ -158,6 +169,18 @@ export function UsersView({
           </div>
 
           <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            aria-label="Filter users by system role"
+            className="brand-input px-3.5 py-2 text-sm font-medium"
+          >
+            <option value="all">All Roles</option>
+            <option value="admin">Administrators</option>
+            <option value="educator">Educators</option>
+            <option value="learner">Learners</option>
+          </select>
+
+          <select
             value={unitFilter}
             onChange={(e) => setUnitFilter(e.target.value)}
             aria-label="Filter learners by current unit"
@@ -178,7 +201,7 @@ export function UsersView({
           className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
         >
           <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-          <span>Add Learner</span>
+          <span>Add User / Account</span>
         </button>
       </div>
 
@@ -187,10 +210,10 @@ export function UsersView({
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
-                <th className="px-4 py-3">Learner</th>
+                <th className="px-4 py-3">User Account</th>
+                <th className="px-4 py-3">System Role</th>
                 <th className="px-4 py-3 text-right">Total XP</th>
-                <th className="px-4 py-3 text-right">Level</th>
-                <th className="px-4 py-3 text-right">Streak</th>
+                <th className="px-4 py-3 text-right">Level / Streak</th>
                 <th className="px-4 py-3">Current Placement</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
@@ -201,17 +224,17 @@ export function UsersView({
                   <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
                     {users.length === 0 ? (
                       <div className="space-y-3">
-                        <p>No learner accounts found yet.</p>
+                        <p>No user accounts found yet.</p>
                         <button
                           type="button"
                           onClick={openCreate}
                           className="brand-btn-primary px-4 py-2 text-sm"
                         >
-                          Add First Learner
+                          Add First User
                         </button>
                       </div>
                     ) : (
-                      'No learner accounts match the current search or unit filter.'
+                      'No user accounts match the current filters.'
                     )}
                   </td>
                 </tr>
@@ -219,6 +242,7 @@ export function UsersView({
                 filteredUsers.map((user) => {
                   const unit = unitMap.get(user.currentUnitId);
                   const lesson = lessonMap.get(user.currentLessonId);
+                  const currentRole = userRoles[user.userId] ?? 'learner';
 
                   return (
                     <tr key={user.userId} className="transition-colors hover:bg-gold-50">
@@ -226,14 +250,33 @@ export function UsersView({
                         <div className="font-semibold text-cream-text">{user.name}</div>
                         <div className="text-xs text-cream-text2">{user.email}</div>
                       </td>
+                      <td className="px-4 py-3">
+                        <select
+                          value={currentRole}
+                          onChange={(e) =>
+                            void onUpdateRole(user.userId, e.target.value as AdminRole, user.email)
+                          }
+                          aria-label={`Change role for ${user.name}`}
+                          className={`rounded-[12px] px-3 py-1 text-xs font-bold transition-colors ${
+                            currentRole === 'admin'
+                              ? 'bg-gold-100 text-gold-900 border border-gold-300'
+                              : currentRole === 'educator'
+                                ? 'bg-forest-50 text-forest-700 border border-forest-300'
+                                : 'bg-cream-tint text-cream-text2 border border-cream-border'
+                          }`}
+                        >
+                          <option value="admin">Administrator</option>
+                          <option value="educator">Educator</option>
+                          <option value="learner">Learner</option>
+                        </select>
+                      </td>
                       <td className="px-4 py-3 text-right font-mono font-bold text-gold-800 tabular-nums">
                         {user.totalXp.toLocaleString()}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-semibold text-cream-text tabular-nums">
-                        {user.level}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-semibold text-terracotta tabular-nums">
-                        {user.streakDays}d
+                      <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
+                        <span className="font-bold text-cream-text">Lvl {user.level}</span>
+                        <span className="text-cream-text2"> · </span>
+                        <span className="font-semibold text-terracotta">{user.streakDays}d</span>
                       </td>
                       <td className="px-4 py-3">
                         <div className="text-xs font-bold text-cream-text">
@@ -285,8 +328,8 @@ export function UsersView({
 
       <SlideOverDrawer
         open={drawerOpen}
-        title={editingUser ? `Edit Learner: ${editingUser.name}` : 'Create Learner Account'}
-        subtitle={editingUser ? `ID: ${editingUser.userId}` : 'New Learner Account'}
+        title={editingUser ? `Edit User: ${editingUser.name}` : 'Create User Account'}
+        subtitle={editingUser ? `ID: ${editingUser.userId}` : 'New User Account & Role'}
         copyId={editingUser?.userId}
         onClose={() => setDrawerOpen(false)}
       >
@@ -304,6 +347,22 @@ export function UsersView({
               className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
               required
             />
+          </div>
+
+          <div>
+            <label htmlFor="user-role-select" className="block text-xs font-bold text-cream-text">
+              System Role (role)
+            </label>
+            <select
+              id="user-role-select"
+              value={selectedRoleState}
+              onChange={(e) => setSelectedRoleState(e.target.value as AdminRole)}
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm font-semibold"
+            >
+              <option value="learner">Learner (App access only)</option>
+              <option value="educator">Educator (Classrooms &amp; Progress)</option>
+              <option value="admin">Administrator (Full Dashboard Access)</option>
+            </select>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -450,7 +509,7 @@ export function UsersView({
               disabled={saving}
               className="brand-btn-primary px-4 py-2 text-sm disabled:opacity-50"
             >
-              {saving ? 'Saving...' : editingUser ? 'Save Progress' : 'Create Learner'}
+              {saving ? 'Saving...' : editingUser ? 'Save User & Role' : 'Create User'}
             </button>
           </div>
         </form>
@@ -458,7 +517,7 @@ export function UsersView({
 
       <ConfirmDialog
         open={Boolean(deletingUser)}
-        title="Delete Learner Account"
+        title="Delete User Account"
         description={
           deletingUser
             ? `Permanently delete ${deletingUser.name} (${deletingUser.email}) and their linked progress telemetry record?`
@@ -472,4 +531,3 @@ export function UsersView({
     </div>
   );
 }
-

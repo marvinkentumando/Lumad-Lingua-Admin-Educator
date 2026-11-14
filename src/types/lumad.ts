@@ -85,6 +85,19 @@ export interface UserProgress {
   overallMasteryPercentage: number;
 }
 
+export interface Classroom {
+  classId: string;
+  name: string;
+  schoolOrCenter: string;
+  joinCode: string;
+  educatorEmail: string;
+  educatorUid?: string;
+  studentIds: string[];
+  assignedUnitIds: string[];
+  notes?: string;
+  createdAt?: string;
+}
+
 export interface LumadDatabase {
   users: LearnerUser[];
   learning_units: LearningUnit[];
@@ -93,6 +106,7 @@ export interface LumadDatabase {
   vocabulary: VocabularyEntry[];
   achievements: Achievement[];
   user_progress: UserProgress[];
+  classrooms: Classroom[];
 }
 
 export type CollectionName = keyof LumadDatabase;
@@ -106,9 +120,10 @@ export type NavSection =
   | 'vocabulary'
   | 'achievements'
   | 'user_progress'
+  | 'classrooms'
   | 'system_settings';
 
-export type AdminRole = 'superAdmin' | 'contentAdmin';
+export type AdminRole = 'admin' | 'educator' | 'learner';
 
 export type PronunciationAlgorithm = 'dtw_hmm' | 'dtw_only' | 'hmm_only';
 
