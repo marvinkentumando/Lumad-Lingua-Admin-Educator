@@ -20,6 +20,8 @@ import {
 } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
+import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
+import { AudioAssetSelect } from './AudioAssetSelect';
 
 interface ActivitiesViewProps {
   activities: LearningActivity[];
@@ -74,7 +76,7 @@ export function ActivitiesView({
   }, []);
 
   const handlePlayAudio = (activity: LearningActivity) => {
-    const path = activity.audioAssetPath.trim();
+    const path = resolveSupabaseAudioUrl(activity.audioAssetPath);
     if (!path) return;
 
     audioRef.current?.pause();
@@ -722,16 +724,16 @@ export function ActivitiesView({
                 <label htmlFor="act-audio" className="block text-xs font-bold text-cream-text">
                   Audio Asset Path (audioAssetPath)
                 </label>
-                <input
-                  id="act-audio"
-                  type="text"
-                  value={formState.audioAssetPath}
-                  onChange={(e) =>
-                    setFormState((prev) => ({ ...prev, audioAssetPath: e.target.value }))
-                  }
-                  placeholder="assets/audio/greetings/..."
-                  className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
-                />
+                <div className="mt-1.5">
+                  <AudioAssetSelect
+                    id="act-audio"
+                    value={formState.audioAssetPath}
+                    onChange={(val) =>
+                      setFormState((prev) => ({ ...prev, audioAssetPath: val }))
+                    }
+                    placeholder="audio/dataset/..."
+                  />
+                </div>
               </div>
             )}
           </div>

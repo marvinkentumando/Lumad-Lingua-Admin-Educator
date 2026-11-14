@@ -5,6 +5,8 @@ import type { VocabularyEntry } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { VocabularyCsvImportModal } from './VocabularyCsvImportModal';
+import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
+import { AudioAssetSelect } from './AudioAssetSelect';
 
 interface VocabularyViewProps {
   vocabulary: VocabularyEntry[];
@@ -127,7 +129,7 @@ export function VocabularyView({
   };
 
   const handlePlayAudio = (entry: VocabularyEntry) => {
-    const path = entry.audioUrl.trim();
+    const path = resolveSupabaseAudioUrl(entry.audioUrl);
     if (!path) return;
 
     audioRef.current?.pause();
@@ -532,16 +534,16 @@ export function VocabularyView({
 
           <div>
             <label htmlFor="vocab-audio" className="block text-xs font-bold text-cream-text">
-              Audio URL / Asset Path
+              Audio URL / Dataset Path
             </label>
-            <input
-              id="vocab-audio"
-              type="text"
-              value={formState.audioUrl}
-              onChange={(e) => setFormState((prev) => ({ ...prev, audioUrl: e.target.value }))}
-              placeholder="assets/audio/vocab/..."
-              className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
-            />
+            <div className="mt-1.5">
+              <AudioAssetSelect
+                id="vocab-audio"
+                value={formState.audioUrl}
+                onChange={(val) => setFormState((prev) => ({ ...prev, audioUrl: val }))}
+                placeholder="audio/dataset/..."
+              />
+            </div>
           </div>
 
           <div>
