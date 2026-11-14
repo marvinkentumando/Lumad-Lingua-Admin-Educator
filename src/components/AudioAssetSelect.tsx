@@ -23,14 +23,14 @@ export function AudioAssetSelect({
   const [supabaseFiles, setSupabaseFiles] = useState<string[]>([]);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  const loadSupabaseAudio = async () => {
+  const loadSupabaseAudio = async (forceRefresh = false) => {
     setLoading(true);
     setFetchError(null);
     try {
-      const paths = await fetchSupabaseAudioFiles();
+      const paths = await fetchSupabaseAudioFiles(forceRefresh);
       setSupabaseFiles(paths);
       if (paths.length === 0) {
-        setFetchError('No mp3 files found in Supabase storage bucket "audio".');
+        setFetchError('No audio files found in Supabase storage bucket "audio".');
       }
     } catch (err) {
       setFetchError(err instanceof Error ? err.message : 'Failed to load from Supabase.');
@@ -40,7 +40,7 @@ export function AudioAssetSelect({
   };
 
   useEffect(() => {
-    void loadSupabaseAudio();
+    void loadSupabaseAudio(false);
   }, []);
 
   const catalog = useMemo(() => {
@@ -52,12 +52,18 @@ export function AudioAssetSelect({
       if (!map.has(path)) {
         const segments = path.split('/');
         const fileName = segments[segments.length - 1] ?? path;
-        const category = segments.length > 2 ? segments[segments.length - 2] : 'Supabase Storage';
-        const label = fileName.replace(/\.[^/.]+$/, '').replace(/[_-_]/g, ' ');
+        const wordFolder = segments.length > 2 ? segments[segments.length - 2] : '';
+        const cleanWord = wordFolder.replace(/_/g, ' ');
+        const label = cleanWord
+          ? `${cleanWord.charAt(0).toUpperCase() + cleanWord.slice(1)} (${fileName})`
+          : fileName;
+        const category = cleanWord
+          ? cleanWord.charAt(0).toUpperCase() + cleanWord.slice(1)
+          : 'Dataset Audio';
         map.set(path, {
           path,
-          label: `${label.charAt(0).toUpperCase() + label.slice(1)} (${fileName})`,
-          category: category.charAt(0).toUpperCase() + category.slice(1),
+          label,
+          category,
         });
       }
     }
@@ -146,7 +152,7 @@ export function AudioAssetSelect({
 
           <button
             type="button"
-            onClick={() => void loadSupabaseAudio()}
+            onClick={() => void loadSupabaseAudio(true)}
             disabled={loading}
             className="brand-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1.5 text-xs text-forest-500 disabled:opacity-50"
             title="Refresh audio list from Supabase Storage"

@@ -33,6 +33,18 @@ export interface LearningUnit {
   isUnlocked: boolean;
 }
 
+export interface LessonFlashcard {
+  id: string;
+  mansaka: string;
+  english: string;
+  pronunciation?: string;
+  partOfSpeech?: string;
+  exampleMansaka?: string;
+  exampleEnglish?: string;
+  audioPath?: string;
+  vocabularyWordId?: string;
+}
+
 export interface Lesson {
   lessonId: string;
   unitId: string;
@@ -40,6 +52,7 @@ export interface Lesson {
   description: string;
   lessonOrder: number;
   xpReward: number;
+  flashcards?: LessonFlashcard[];
 }
 
 export interface LearningActivity {

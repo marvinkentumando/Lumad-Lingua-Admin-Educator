@@ -1,39 +1,70 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { ArrowRight, Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import type { LearningActivity, LearningUnit, Lesson } from '../types/lumad';
+import { ArrowRight, BookOpen, Layers, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
+import type {
+  LearningActivity,
+  LearningUnit,
+  Lesson,
+  LessonFlashcard,
+  VocabularyEntry,
+} from '../types/lumad';
+import type { BulkFlashcardsImportResult } from '../lib/firestoreService';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
+import { LessonStudyModal } from './LessonStudyModal';
+import { LessonFlashcardsModal } from './LessonFlashcardsModal';
+import { FlashcardsCsvImportModal } from './FlashcardsCsvImportModal';
 
 interface LessonsViewProps {
   lessons: Lesson[];
   units: LearningUnit[];
   activities: LearningActivity[];
+  vocabulary?: VocabularyEntry[];
   initialUnitFilter?: string;
   readOnly?: boolean;
   onCreate: (lesson: Lesson) => Promise<void>;
   onUpdate: (lessonId: string, patch: Partial<Lesson>) => Promise<void>;
   onDelete: (lessonId: string) => Promise<void>;
   onOpenLessonActivities: (lessonId: string) => void;
+  onImportFlashcards?: (
+    entries: { lessonId: string; card: LessonFlashcard }[],
+    mode: 'appendSkipDuplicates' | 'replaceDeck'
+  ) => Promise<BulkFlashcardsImportResult>;
 }
 
 export function LessonsView({
   lessons,
   units,
   activities,
+  vocabulary = [],
   initialUnitFilter = 'all',
   readOnly = false,
   onCreate,
   onUpdate,
   onDelete,
   onOpenLessonActivities,
+  onImportFlashcards,
 }: LessonsViewProps) {
   const [search, setSearch] = useState('');
   const [unitFilter, setUnitFilter] = useState<string>(initialUnitFilter);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [importFlashcardsOpen, setImportFlashcardsOpen] = useState(false);
   const [editingLesson, setEditingLesson] = useState<Lesson | null>(null);
   const [deletingLesson, setDeletingLesson] = useState<Lesson | null>(null);
+  const [studyLessonId, setStudyLessonId] = useState<string | null>(null);
+  const [flashcardsLessonId, setFlashcardsLessonId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const studyLesson = useMemo(
+    () => (studyLessonId ? lessons.find((l) => l.lessonId === studyLessonId) ?? null : null),
+    [lessons, studyLessonId]
+  );
+
+  const flashcardsLesson = useMemo(
+    () =>
+      flashcardsLessonId ? lessons.find((l) => l.lessonId === flashcardsLessonId) ?? null : null,
+    [lessons, flashcardsLessonId]
+  );
 
   useEffect(() => {
     setUnitFilter(initialUnitFilter);
@@ -183,14 +214,26 @@ export function LessonsView({
         </div>
 
         {!readOnly && (
-          <button
-            type="button"
-            onClick={openCreate}
-            className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
-          >
-            <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-            <span>New Lesson</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onImportFlashcards && (
+              <button
+                type="button"
+                onClick={() => setImportFlashcardsOpen(true)}
+                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
+              >
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                <span>Import Flashcards CSV</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={openCreate}
+              className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+            >
+              <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+              <span>New Lesson</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -266,7 +309,31 @@ export function LessonsView({
                         +{lesson.xpReward} XP
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center justify-end gap-1">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setStudyLessonId(lesson.lessonId)}
+                            className="brand-btn-gold inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs text-forest-900"
+                            title="Preview lesson overview, study flashcards, and test interactive drills"
+                          >
+                            <BookOpen className="h-3 w-3" aria-hidden="true" />
+                            <span>Study &amp; Play</span>
+                          </button>
+                          {!readOnly && (
+                            <button
+                              type="button"
+                              onClick={() => setFlashcardsLessonId(lesson.lessonId)}
+                              className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs text-forest-500"
+                              title="Edit curated vocabulary flashcards for this lesson"
+                            >
+                              <Layers className="h-3 w-3" aria-hidden="true" />
+                              <span>
+                                {lesson.flashcards && lesson.flashcards.length > 0
+                                  ? `Flashcards (${lesson.flashcards.length})`
+                                  : 'Flashcards'}
+                              </span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onOpenLessonActivities(lesson.lessonId)}
@@ -456,6 +523,52 @@ export function LessonsView({
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeletingLesson(null)}
       />
+
+      <LessonStudyModal
+        open={Boolean(studyLesson)}
+        lesson={studyLesson}
+        unit={studyLesson ? unitMap.get(studyLesson.unitId) : undefined}
+        activities={activities}
+        vocabulary={vocabulary}
+        onClose={() => setStudyLessonId(null)}
+        onNavigateToExercises={() => {
+          if (studyLesson) {
+            onOpenLessonActivities(studyLesson.lessonId);
+            setStudyLessonId(null);
+          }
+        }}
+        onEditFlashcards={
+          !readOnly && studyLesson
+            ? () => {
+                const targetId = studyLesson.lessonId;
+                setStudyLessonId(null);
+                setFlashcardsLessonId(targetId);
+              }
+            : undefined
+        }
+      />
+
+      <LessonFlashcardsModal
+        open={Boolean(flashcardsLesson)}
+        lesson={flashcardsLesson}
+        unit={flashcardsLesson ? unitMap.get(flashcardsLesson.unitId) : undefined}
+        activities={activities}
+        vocabulary={vocabulary}
+        onClose={() => setFlashcardsLessonId(null)}
+        onSave={async (lessonId: string, flashcards: LessonFlashcard[]) => {
+          await onUpdate(lessonId, { flashcards });
+        }}
+      />
+
+      {onImportFlashcards && (
+        <FlashcardsCsvImportModal
+          open={importFlashcardsOpen}
+          lessons={lessons}
+          vocabulary={vocabulary}
+          onClose={() => setImportFlashcardsOpen(false)}
+          onImport={onImportFlashcards}
+        />
+      )}
     </div>
   );
 }

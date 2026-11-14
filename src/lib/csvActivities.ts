@@ -353,8 +353,8 @@ export function parseActivitiesCsv(
 export const ACTIVITIES_CSV_TEMPLATE = [
   'activityId,lessonId,type,questionText,options,correctOptionIndex,correctArrangement,targetMansaka,audioAssetPath,xpReward',
   'act_sample_01,lesson_01,multipleChoice,"What is the Mansaka greeting for \'Good day\'?","Maayad na allaw | Salamat | Madyaw | Madayaw",1,,"Maayad na allaw",,15',
-  'act_sample_02,lesson_01,listeningExercise,"Listen and select the phrase you hear:","Maayad na allaw | Kumusta ka | Salamat karaw",1,,"Maayad na allaw",audio/dataset/greetings/maayad_na_allaw.mp3,15',
+  'act_sample_02,lesson_01,listeningExercise,"Listen and select the phrase you hear:","Saramat | Kumusta ka | Tabi kanmo",1,,"Saramat",audio/dataset/saramat/saramat_1__RUN-2026-0003.wav,15',
   'act_sample_03,lesson_01,wordArrangement,"Arrange the words to say \'Good day to all of you\':","allaw | Maayad | tanan | na | kaninyo",,Maayad | na | allaw | kaninyo | tanan,"Maayad na allaw kaninyo tanan",,20',
-  'act_sample_04,lesson_01,pronunciationPractice,"Speak the Mansaka greeting clearly into the microphone:",,,,,"Maayad na allaw",audio/dataset/greetings/maayad_na_allaw.mp3,25',
-  'act_sample_05,lesson_01,wordMatching,"Match the Mansaka word with its English meaning:","Maayad = Good | Allaw = Day | Salamat = Thank you",1,,,15',
+  'act_sample_04,lesson_01,pronunciationPractice,"Speak the polite Mansaka greeting clearly into the microphone:",,,,,"Tabi kanmo",audio/dataset/tabi_kanmo/tabi_kanmo_1__RUN-2026-0003.wav,25',
+  'act_sample_05,lesson_01,wordMatching,"Match the Mansaka word with its English meaning:","Maayad = Good | Allaw = Day | Saramat = Thank you",1,,,15',
 ].join('\n');

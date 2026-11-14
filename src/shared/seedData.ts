@@ -113,7 +113,7 @@ export function createSeedDatabase(): LumadDatabase {
         correctOptionIndex: 0,
         correctArrangement: [],
         targetMansaka: 'Salamat',
-        audioAssetPath: 'assets/audio/greetings/salamat.mp3',
+        audioAssetPath: 'audio/dataset/saramat/saramat_1__RUN-2026-0003.wav',
         xpReward: 15,
       },
       {
@@ -208,7 +208,7 @@ export function createSeedDatabase(): LumadDatabase {
         category: 'Greetings',
         exampleSentenceMansaka: 'Madakel na salamat sa tabang mo.',
         exampleSentenceEnglish: 'Thank you very much for your help.',
-        audioUrl: 'assets/audio/vocab/salamat.mp3',
+        audioUrl: 'audio/dataset/saramat/saramat_1__RUN-2026-0003.wav',
       },
       {
         wordId: 'word_003',
@@ -218,7 +218,7 @@ export function createSeedDatabase(): LumadDatabase {
         category: 'Family',
         exampleSentenceMansaka: 'Si ama yagapanaw pa bukid.',
         exampleSentenceEnglish: 'Father is walking toward the mountain.',
-        audioUrl: 'assets/audio/vocab/ama.mp3',
+        audioUrl: 'audio/dataset/ama/ama_1__RUN-2026-0003.wav',
       },
       {
         wordId: 'word_004',

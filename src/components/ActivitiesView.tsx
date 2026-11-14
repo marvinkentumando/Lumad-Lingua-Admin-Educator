@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
+  BookOpen,
   Check,
   Pencil,
   Plus,
   Search,
   Trash2,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
@@ -17,19 +20,21 @@ import {
   type LearningActivity,
   type LearningUnit,
   type Lesson,
+  type VocabularyEntry,
 } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
 import { AudioAssetSelect } from './AudioAssetSelect';
 import { ActivitiesCsvImportModal } from './ActivitiesCsvImportModal';
+import { LessonStudyModal } from './LessonStudyModal';
 import type { BulkActivitiesImportResult } from '../lib/firestoreService';
-import { Upload } from 'lucide-react';
 
 interface ActivitiesViewProps {
   activities: LearningActivity[];
   lessons: Lesson[];
   units: LearningUnit[];
+  vocabulary?: VocabularyEntry[];
   initialLessonFilter?: string;
   readOnly?: boolean;
   onCreate: (activity: LearningActivity) => Promise<void>;
@@ -39,6 +44,7 @@ interface ActivitiesViewProps {
     activities: LearningActivity[],
     mode: 'skipExisting' | 'overwriteExisting'
   ) => Promise<BulkActivitiesImportResult>;
+  onDeleteAll?: (activityIds?: string[]) => Promise<number>;
 }
 
 const TYPE_LABEL_MAP: Record<ActivityType, string> = {
@@ -53,20 +59,26 @@ export function ActivitiesView({
   activities,
   lessons,
   units,
+  vocabulary = [],
   initialLessonFilter = 'all',
   readOnly = false,
   onCreate,
   onUpdate,
   onDelete,
   onBulkImport,
+  onDeleteAll,
 }: ActivitiesViewProps) {
   const [search, setSearch] = useState('');
   const [lessonFilter, setLessonFilter] = useState<string>(initialLessonFilter);
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [studyLesson, setStudyLesson] = useState<Lesson | null>(null);
   const [editingActivity, setEditingActivity] = useState<LearningActivity | null>(null);
   const [deletingActivity, setDeletingActivity] = useState<LearningActivity | null>(null);
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
+  const [deleteAllScope, setDeleteAllScope] = useState<'filtered' | 'all'>('all');
+  const [deleteAllError, setDeleteAllError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -84,10 +96,18 @@ export function ActivitiesView({
     };
   }, []);
 
-  const handlePlayAudio = (activity: LearningActivity) => {
-    const path = resolveSupabaseAudioUrl(activity.audioAssetPath);
-    if (!path) return;
+  useEffect(() => {
+    if (!deleteAllOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        setDeleteAllOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [deleteAllOpen, saving]);
 
+  const handlePlayAudio = (activity: LearningActivity) => {
     audioRef.current?.pause();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -105,6 +125,12 @@ export function ActivitiesView({
         window.speechSynthesis.speak(utterance);
       }
     };
+
+    const path = resolveSupabaseAudioUrl(activity.audioAssetPath);
+    if (!path) {
+      speakFallback();
+      return;
+    }
 
     if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('/')) {
       const audio = new Audio(path);
@@ -371,6 +397,33 @@ export function ActivitiesView({
     }
   };
 
+  const hasFilteredSubset =
+    filteredActivities.length > 0 && filteredActivities.length < activities.length;
+
+  const openDeleteAll = () => {
+    setDeleteAllError(null);
+    setDeleteAllScope(hasFilteredSubset ? 'filtered' : 'all');
+    setDeleteAllOpen(true);
+  };
+
+  const handleConfirmDeleteAll = async () => {
+    if (!onDeleteAll) return;
+    setSaving(true);
+    setDeleteAllError(null);
+    try {
+      const targetIds =
+        deleteAllScope === 'filtered' && hasFilteredSubset
+          ? filteredActivities.map((a) => a.activityId)
+          : undefined;
+      await onDeleteAll(targetIds);
+      setDeleteAllOpen(false);
+    } catch (err) {
+      setDeleteAllError(err instanceof Error ? err.message : 'Unable to delete activities.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const isChoiceEditor =
     formState.type === 'multipleChoice' ||
     formState.type === 'listeningExercise' ||
@@ -432,28 +485,58 @@ export function ActivitiesView({
           </select>
         </div>
 
-        {!readOnly && (
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {onBulkImport && (
-              <button
-                type="button"
-                onClick={() => setImportModalOpen(true)}
-                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm"
-              >
-                <Upload className="h-4 w-4 text-forest-500" aria-hidden="true" />
-                <span>Import CSV</span>
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {lessons.length > 0 && (
             <button
               type="button"
-              onClick={openCreate}
-              className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm"
+              onClick={() => {
+                const target =
+                  lessonFilter !== 'all'
+                    ? (lessonMap.get(lessonFilter) ?? lessons[0])
+                    : lessons[0];
+                if (target) setStudyLesson(target);
+              }}
+              className="brand-btn-gold inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm text-forest-900"
+              title="Preview lesson with vocabulary flashcards & interactive exercise drills"
             >
-              <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-              <span>New Activity</span>
+              <BookOpen className="h-4 w-4" aria-hidden="true" />
+              <span>Study &amp; Play</span>
             </button>
-          </div>
-        )}
+          )}
+
+          {!readOnly && (
+            <>
+              {onDeleteAll && activities.length > 0 && (
+                <button
+                  type="button"
+                  onClick={openDeleteAll}
+                  className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap border-semantic-red/35 px-4 py-2 text-sm text-semantic-red-dark hover:bg-semantic-red/10"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Delete All</span>
+                </button>
+              )}
+              {onBulkImport && (
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(true)}
+                  className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm"
+                >
+                  <Upload className="h-4 w-4 text-forest-500" aria-hidden="true" />
+                  <span>Import CSV</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openCreate}
+                className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm"
+              >
+                <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+                <span>New Activity</span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {filteredActivities.length === 0 ? (
@@ -1049,6 +1132,108 @@ export function ActivitiesView({
         onCancel={() => setDeletingActivity(null)}
       />
 
+      {deleteAllOpen && onDeleteAll && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-all-activities-title"
+        >
+          <div className="brand-modal w-full max-w-md p-6">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-semantic-red/30 bg-semantic-red/10 text-semantic-red-dark">
+                  <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3
+                    id="delete-all-activities-title"
+                    className="font-display text-lg font-semibold text-cream-text"
+                  >
+                    Delete Learning Activities
+                  </h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-cream-text2">
+                    {hasFilteredSubset
+                      ? 'Choose whether to remove only the activities matching your current filters or clear all activities across every lesson.'
+                      : `Permanently delete all ${activities.length} learning activit${activities.length === 1 ? 'y' : 'ies'}? This action cannot be undone.`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !saving && setDeleteAllOpen(false)}
+                disabled={saving}
+                className="rounded-[12px] p-1.5 text-cream-text2 transition-colors hover:bg-gold-100 hover:text-cream-text disabled:opacity-40"
+                aria-label="Close delete all dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {hasFilteredSubset && (
+              <div className="mt-4 space-y-2">
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-[14px] border border-cream-border bg-cream-surface px-3.5 py-2.5 text-sm hover:bg-gold-50/70">
+                  <input
+                    type="radio"
+                    name="deleteAllScope"
+                    checked={deleteAllScope === 'filtered'}
+                    onChange={() => setDeleteAllScope('filtered')}
+                    className="h-4 w-4 accent-semantic-red"
+                  />
+                  <span className="font-semibold text-cream-text">
+                    Filtered activities only ({filteredActivities.length})
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-[14px] border border-cream-border bg-cream-surface px-3.5 py-2.5 text-sm hover:bg-gold-50/70">
+                  <input
+                    type="radio"
+                    name="deleteAllScope"
+                    checked={deleteAllScope === 'all'}
+                    onChange={() => setDeleteAllScope('all')}
+                    className="h-4 w-4 accent-semantic-red"
+                  />
+                  <span className="font-semibold text-cream-text">
+                    All activities in curriculum ({activities.length})
+                  </span>
+                </label>
+              </div>
+            )}
+
+            {deleteAllError && (
+              <p
+                className="mt-4 rounded-[14px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-xs font-medium text-semantic-red-dark"
+                role="alert"
+              >
+                {deleteAllError}
+              </p>
+            )}
+
+            <div className="mt-6 flex items-center justify-end gap-3 border-t border-cream-border/70 pt-4">
+              <button
+                type="button"
+                onClick={() => setDeleteAllOpen(false)}
+                disabled={saving}
+                className="brand-btn-secondary whitespace-nowrap shrink-0 px-4 py-2 text-sm disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteAll}
+                disabled={saving}
+                className="brand-btn-danger whitespace-nowrap shrink-0 px-4 py-2 text-sm disabled:opacity-50"
+              >
+                {saving
+                  ? 'Deleting...'
+                  : deleteAllScope === 'filtered' && hasFilteredSubset
+                    ? `Delete ${filteredActivities.length} Filtered`
+                    : `Delete All (${activities.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {onBulkImport && (
         <ActivitiesCsvImportModal
           open={importModalOpen}
@@ -1058,6 +1243,15 @@ export function ActivitiesView({
           onImport={onBulkImport}
         />
       )}
+
+      <LessonStudyModal
+        open={Boolean(studyLesson)}
+        lesson={studyLesson}
+        unit={studyLesson ? unitMap.get(studyLesson.unitId) : undefined}
+        activities={activities}
+        vocabulary={vocabulary}
+        onClose={() => setStudyLesson(null)}
+      />
     </div>
   );
 }

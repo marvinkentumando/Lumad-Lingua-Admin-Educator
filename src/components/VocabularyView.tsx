@@ -57,7 +57,7 @@ export function VocabularyView({
     englishTranslation: '',
     pronunciation: '',
     partOfSpeech: 'Noun',
-    category: 'Foundations',
+    category: '',
     exampleSentenceMansaka: '',
     exampleSentenceEnglish: '',
     audioUrl: '',
@@ -108,7 +108,7 @@ export function VocabularyView({
       englishTranslation: '',
       pronunciation: '',
       partOfSpeech: 'Noun',
-      category: categories[0] ?? 'Foundations',
+      category: '',
       exampleSentenceMansaka: '',
       exampleSentenceEnglish: '',
       audioUrl: '',
@@ -129,9 +129,6 @@ export function VocabularyView({
   };
 
   const handlePlayAudio = (entry: VocabularyEntry) => {
-    const path = resolveSupabaseAudioUrl(entry.audioUrl);
-    if (!path) return;
-
     audioRef.current?.pause();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -147,6 +144,12 @@ export function VocabularyView({
         window.speechSynthesis.speak(utterance);
       }
     };
+
+    const path = resolveSupabaseAudioUrl(entry.audioUrl);
+    if (!path) {
+      speakFallback();
+      return;
+    }
 
     if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('/')) {
       const audio = new Audio(path);
@@ -181,7 +184,7 @@ export function VocabularyView({
         englishTranslation: formState.englishTranslation.trim(),
         pronunciation: (formState.pronunciation ?? '').trim(),
         partOfSpeech: formState.partOfSpeech.trim() || 'Noun',
-        category: formState.category.trim() || 'General',
+        category: formState.category.trim(),
         exampleSentenceMansaka: formState.exampleSentenceMansaka.trim(),
         exampleSentenceEnglish: formState.exampleSentenceEnglish.trim(),
         audioUrl: formState.audioUrl.trim(),
@@ -230,19 +233,21 @@ export function VocabularyView({
             />
           </div>
 
-          <select
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            aria-label="Filter vocabulary by category"
-            className="brand-input px-3.5 py-2 text-sm font-medium"
-          >
-            <option value="all">All Categories ({vocabulary.length})</option>
-            {categories.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </select>
+          {categories.length > 0 && (
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              aria-label="Filter vocabulary by category"
+              className="brand-input px-3.5 py-2 text-sm font-medium"
+            >
+              <option value="all">All Categories ({vocabulary.length})</option>
+              {categories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          )}
 
           <select
             value={posFilter}
@@ -289,7 +294,9 @@ export function VocabularyView({
               <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
                 <th className="px-4 py-3">Headword (Mansaka)</th>
                 <th className="px-4 py-3">Translation (English)</th>
-                <th className="px-4 py-3">Grammar &amp; Category</th>
+                <th className="px-4 py-3">
+                  {categories.length > 0 ? 'Grammar & Category' : 'Part of Speech'}
+                </th>
                 <th className="px-4 py-3">Example Usage</th>
                 <th className="px-4 py-3">Audio</th>
                 {!readOnly && <th className="px-4 py-3 text-right">Actions</th>}
@@ -354,8 +361,12 @@ export function VocabularyView({
                       </td>
                       <td className="px-4 py-3 align-top text-xs text-cream-text2">
                         <span className="font-semibold text-cream-text">{entry.partOfSpeech}</span>
-                        <span aria-hidden="true"> · </span>
-                        <span>{entry.category}</span>
+                        {entry.category && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span>{entry.category}</span>
+                          </>
+                        )}
                       </td>
                       <td className="px-4 py-3 align-top text-xs">
                         <div className="font-medium text-cream-text">
@@ -500,36 +511,20 @@ export function VocabularyView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="vocab-pron" className="block text-xs font-bold text-cream-text">
-                Pronunciation / Phonetic Guide
-              </label>
-              <input
-                id="vocab-pron"
-                type="text"
-                value={formState.pronunciation ?? ''}
-                onChange={(e) =>
-                  setFormState((prev) => ({ ...prev, pronunciation: e.target.value }))
-                }
-                placeholder="e.g., ma-a-yad na al-law"
-                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="vocab-cat" className="block text-xs font-bold text-cream-text">
-                Category / Semantic Domain
-              </label>
-              <input
-                id="vocab-cat"
-                type="text"
-                value={formState.category}
-                onChange={(e) => setFormState((prev) => ({ ...prev, category: e.target.value }))}
-                placeholder="e.g., Greetings, Family, Nature"
-                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
-              />
-            </div>
+          <div>
+            <label htmlFor="vocab-pron" className="block text-xs font-bold text-cream-text">
+              Pronunciation / Phonetic Guide
+            </label>
+            <input
+              id="vocab-pron"
+              type="text"
+              value={formState.pronunciation ?? ''}
+              onChange={(e) =>
+                setFormState((prev) => ({ ...prev, pronunciation: e.target.value }))
+              }
+              placeholder="e.g., ma-a-yad na al-law"
+              className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
+            />
           </div>
 
           <div>

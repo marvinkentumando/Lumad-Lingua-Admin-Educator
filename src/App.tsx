@@ -15,7 +15,9 @@ import { UsersView } from './components/UsersView';
 import { VocabularyView } from './components/VocabularyView';
 import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
+  bulkDeleteActivities,
   bulkImportActivities,
+  bulkImportLessonFlashcards,
   bulkImportVocabulary,
   createFirestoreDocument,
   DEFAULT_APP_SETTINGS,
@@ -43,6 +45,7 @@ import type {
   LearningActivity,
   LearningUnit,
   Lesson,
+  LessonFlashcard,
   LumadDatabase,
   NavSection,
   VocabularyEntry,
@@ -405,6 +408,44 @@ export default function App() {
     }
   };
 
+  const handleBulkDeleteActivities = async (activityIds?: string[]) => {
+    try {
+      const deletedCount = await bulkDeleteActivities(activityIds);
+      showToast(
+        deletedCount > 0
+          ? `Deleted ${deletedCount} learning activit${deletedCount === 1 ? 'y' : 'ies'}.`
+          : 'No learning activities to delete.'
+      );
+      return deletedCount;
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      setError(parsed.message);
+      throw new Error(parsed.message);
+    }
+  };
+
+  const handleBulkImportFlashcards = async (
+    entries: { lessonId: string; card: LessonFlashcard }[],
+    mode: 'appendSkipDuplicates' | 'replaceDeck'
+  ) => {
+    try {
+      const summary = await bulkImportLessonFlashcards(
+        entries,
+        db?.lessons ?? [],
+        mode
+      );
+      showToast(
+        summary.cardsAdded > 0
+          ? `Imported ${summary.cardsAdded} flashcard${summary.cardsAdded === 1 ? '' : 's'} across ${summary.lessonsUpdated} lesson${summary.lessonsUpdated === 1 ? '' : 's'}.`
+          : 'No new flashcards imported.'
+      );
+      return summary;
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      throw new Error(parsed.message);
+    }
+  };
+
   const handleResetSeed = async () => {
     setSeeding(true);
     try {
@@ -737,6 +778,7 @@ export default function App() {
                     lessons={db.lessons}
                     units={db.learning_units}
                     activities={db.learning_activities}
+                    vocabulary={db.vocabulary}
                     initialUnitFilter={unitFilterForLessons}
                     readOnly={isEducatorView}
                     onCreate={(lesson: Lesson) => handleCreate('lessons', lesson, 'Lesson')}
@@ -745,6 +787,7 @@ export default function App() {
                     onOpenLessonActivities={(lessonId) =>
                       handleNavigate('learning_activities', lessonId)
                     }
+                    onImportFlashcards={handleBulkImportFlashcards}
                   />
                 )}
 
@@ -753,6 +796,7 @@ export default function App() {
                     activities={db.learning_activities}
                     lessons={db.lessons}
                     units={db.learning_units}
+                    vocabulary={db.vocabulary}
                     initialLessonFilter={lessonFilterForActivities}
                     readOnly={isEducatorView}
                     onCreate={(activity: LearningActivity) =>
@@ -765,6 +809,7 @@ export default function App() {
                       handleDelete('learning_activities', id, 'Learning activity')
                     }
                     onBulkImport={handleBulkImportActivities}
+                    onDeleteAll={handleBulkDeleteActivities}
                   />
                 )}
 

@@ -287,6 +287,6 @@ export function parseVocabularyCsv(
 
 export const VOCABULARY_CSV_TEMPLATE = [
   'wordId,headword,translation,pronunciation,partOfSpeech,category,exampleSentenceMansaka,exampleSentenceEnglish,audioUrl,notes',
-  'word_sample_01,"Maayad na allaw","Good day","ma-a-yad na al-law",Phrase,Greetings,"Maayad na allaw kaninyo tanan.","Good day to all of you.",assets/audio/vocab/maayad_na_allaw.mp3,"Common daytime greeting"',
-  ',Tubig,Water,tu-big,Noun,Nature,"Matin-aw yang tubig sa sapa.","The water in the stream is clear.",assets/audio/vocab/tubig.mp3,',
+  'word_sample_01,"Saramat","Thank you","sa-ra-mat",Interjection,Greetings,"Madakel na salamat sa tabang mo.","Thank you very much for your help.",audio/dataset/saramat/saramat_1__RUN-2026-0003.wav,"Common courtesy phrase"',
+  ',Ama,Father,a-ma,Noun,Family,"Si ama yagapanaw pa bukid.","Father is walking toward the mountain.",audio/dataset/ama/ama_1__RUN-2026-0003.wav,',
 ].join('\n');

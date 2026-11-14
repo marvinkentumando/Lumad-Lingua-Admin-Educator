@@ -5,7 +5,7 @@ export function resolveSupabaseAudioUrl(pathOrUrl: string): string {
   const trimmed = pathOrUrl.trim();
   if (!trimmed) return '';
 
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/')) {
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     return trimmed;
   }
 
@@ -16,7 +16,15 @@ export function resolveSupabaseAudioUrl(pathOrUrl: string): string {
 
   if (supabaseUrl) {
     const cleanBase = supabaseUrl.replace(/\/$/, '');
-    const cleanPath = trimmed.replace(/^\//, '');
+    let cleanPath = trimmed.replace(/^\//, '');
+
+    // Strip redundant bucket prefix if already present in path (e.g. "audio/dataset/..." -> "dataset/...")
+    if (cleanPath.startsWith(`${bucketName}/`)) {
+      cleanPath = cleanPath.slice(`${bucketName}/`.length);
+    } else if (cleanPath.startsWith('audio/')) {
+      cleanPath = cleanPath.slice('audio/'.length);
+    }
+
     return `${cleanBase}/storage/v1/object/public/${bucketName}/${cleanPath}`;
   }
 

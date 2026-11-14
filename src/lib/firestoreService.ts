@@ -22,6 +22,7 @@ import type {
   LearningActivity,
   LearningUnit,
   Lesson,
+  LessonFlashcard,
   LumadDatabase,
   PronunciationAlgorithm,
   SentimentAnalysisModel,
@@ -154,7 +155,37 @@ function mapUnitDoc(id: string, data: DocumentData): LearningUnit {
   };
 }
 
+function normalizeLessonFlashcards(raw: unknown): LessonFlashcard[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const result: LessonFlashcard[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const mansaka = normalizeString(rec.mansaka).trim();
+    const english = normalizeString(rec.english).trim();
+    if (!mansaka && !english) continue;
+    const id = normalizeString(rec.id).trim() || `fc_${i + 1}`;
+    const card: LessonFlashcard = { id, mansaka, english };
+    const pronunciation = normalizeString(rec.pronunciation).trim();
+    const partOfSpeech = normalizeString(rec.partOfSpeech).trim();
+    const exampleMansaka = normalizeString(rec.exampleMansaka).trim();
+    const exampleEnglish = normalizeString(rec.exampleEnglish).trim();
+    const audioPath = normalizeString(rec.audioPath).trim();
+    const vocabularyWordId = normalizeString(rec.vocabularyWordId).trim();
+    if (pronunciation) card.pronunciation = pronunciation;
+    if (partOfSpeech) card.partOfSpeech = partOfSpeech;
+    if (exampleMansaka) card.exampleMansaka = exampleMansaka;
+    if (exampleEnglish) card.exampleEnglish = exampleEnglish;
+    if (audioPath) card.audioPath = audioPath;
+    if (vocabularyWordId) card.vocabularyWordId = vocabularyWordId;
+    result.push(card);
+  }
+  return result;
+}
+
 function mapLessonDoc(id: string, data: DocumentData): Lesson {
+  const flashcards = normalizeLessonFlashcards(data.flashcards);
   return {
     lessonId: id,
     unitId: normalizeString(data.unitId),
@@ -162,6 +193,7 @@ function mapLessonDoc(id: string, data: DocumentData): Lesson {
     description: normalizeString(data.description),
     lessonOrder: normalizeNumber(data.lessonOrder, 1),
     xpReward: normalizeNumber(data.xpReward, 0),
+    ...(flashcards !== undefined ? { flashcards } : {}),
   };
 }
 
@@ -454,6 +486,9 @@ function stripIdField<T extends object>(
     if (typeof copy.englishTranslation === 'string') {
       copy.translation = copy.englishTranslation;
     }
+  }
+  if (collectionName === 'lessons' && Array.isArray(copy.flashcards)) {
+    copy.flashcards = normalizeLessonFlashcards(copy.flashcards) ?? [];
   }
   return copy;
 }
@@ -1011,6 +1046,139 @@ export async function bulkImportActivities(
     return { created, updated, skipped };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'learning_activities/bulk_csv_import');
+  }
+}
+
+export interface BulkFlashcardsImportResult {
+  lessonsUpdated: number;
+  cardsAdded: number;
+  cardsSkipped: number;
+}
+
+export async function bulkImportLessonFlashcards(
+  entries: { lessonId: string; card: LessonFlashcard }[],
+  currentLessons: Lesson[],
+  mode: 'appendSkipDuplicates' | 'replaceDeck'
+): Promise<BulkFlashcardsImportResult> {
+  try {
+    const lessonMap = new Map<string, Lesson>(
+      currentLessons.map((l) => [l.lessonId, l])
+    );
+    const grouped = new Map<string, LessonFlashcard[]>();
+
+    for (const item of entries) {
+      const lid = item.lessonId.trim();
+      if (!lid || !lessonMap.has(lid)) continue;
+      const list = grouped.get(lid) ?? [];
+      list.push(item.card);
+      grouped.set(lid, list);
+    }
+
+    let lessonsUpdated = 0;
+    let cardsAdded = 0;
+    let cardsSkipped = 0;
+
+    const ops: { lessonId: string; flashcards: LessonFlashcard[] }[] = [];
+
+    for (const [lessonId, incoming] of grouped.entries()) {
+      const existingLesson = lessonMap.get(lessonId);
+      if (!existingLesson) continue;
+
+      if (mode === 'replaceDeck') {
+        const seenMansaka = new Set<string>();
+        const deduped: LessonFlashcard[] = [];
+        for (const card of incoming) {
+          const norm = card.mansaka.trim().toLowerCase();
+          if (norm && seenMansaka.has(norm)) {
+            cardsSkipped += 1;
+            continue;
+          }
+          if (norm) seenMansaka.add(norm);
+          deduped.push(card);
+        }
+        const normalized = normalizeLessonFlashcards(deduped) ?? [];
+        cardsAdded += normalized.length;
+        lessonsUpdated += 1;
+        ops.push({ lessonId, flashcards: normalized });
+      } else {
+        const baseCards = Array.isArray(existingLesson.flashcards)
+          ? [...existingLesson.flashcards]
+          : [];
+        const existingMansaka = new Set(
+          baseCards.map((c) => c.mansaka.trim().toLowerCase()).filter(Boolean)
+        );
+        const existingCardIds = new Set(baseCards.map((c) => c.id));
+        const additions: LessonFlashcard[] = [];
+
+        for (const card of incoming) {
+          const norm = card.mansaka.trim().toLowerCase();
+          if (norm && existingMansaka.has(norm)) {
+            cardsSkipped += 1;
+            continue;
+          }
+          let nextId = card.id;
+          let suffix = 2;
+          while (existingCardIds.has(nextId)) {
+            nextId = `${card.id}_${suffix}`;
+            suffix += 1;
+          }
+          existingCardIds.add(nextId);
+          if (norm) existingMansaka.add(norm);
+          additions.push({ ...card, id: nextId });
+        }
+
+        if (additions.length > 0) {
+          const merged = normalizeLessonFlashcards([...baseCards, ...additions]) ?? [];
+          cardsAdded += additions.length;
+          lessonsUpdated += 1;
+          ops.push({ lessonId, flashcards: merged });
+        }
+      }
+    }
+
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        batch.update(doc(db, 'lessons', op.lessonId), {
+          flashcards: op.flashcards,
+        });
+      }
+      await batch.commit();
+    }
+
+    return { lessonsUpdated, cardsAdded, cardsSkipped };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'lessons/bulk_flashcards_import');
+  }
+}
+
+export async function bulkDeleteActivities(activityIds?: string[]): Promise<number> {
+  try {
+    let targetIds: string[];
+    if (Array.isArray(activityIds)) {
+      targetIds = Array.from(new Set(activityIds.map((id) => id.trim()).filter(Boolean)));
+    } else {
+      const snap = await getDocs(collection(db, 'learning_activities'));
+      targetIds = snap.docs.map((d) => d.id);
+    }
+
+    if (targetIds.length === 0) return 0;
+
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < targetIds.length; i += CHUNK_SIZE) {
+      const chunk = targetIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'learning_activities', id));
+      }
+      await batch.commit();
+    }
+
+    return targetIds.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'learning_activities/bulk_delete');
   }
 }
 
