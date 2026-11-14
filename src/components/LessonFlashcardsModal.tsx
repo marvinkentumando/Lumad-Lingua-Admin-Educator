@@ -85,6 +85,7 @@ export function LessonFlashcardsModal({
   const [saving, setSaving] = useState(false);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const initializedLessonIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -96,23 +97,29 @@ export function LessonFlashcardsModal({
   }, []);
 
   useEffect(() => {
-    if (open && lesson) {
-      setCards(
-        Array.isArray(lesson.flashcards)
-          ? lesson.flashcards.map((c) => ({ ...c }))
-          : []
-      );
-      setEditingCardId(null);
-      setDraft(createEmptyCard());
-      setRightTab('editor');
-      setDictSearch('');
-      setImportCsvText('');
-      setImportFileName(null);
-      setImportStatus(null);
-      setFormError(null);
-      setSaveError(null);
+    if (!open || !lesson) {
+      initializedLessonIdRef.current = null;
+      return;
     }
-  }, [open, lesson?.lessonId, lesson]);
+    if (initializedLessonIdRef.current === lesson.lessonId) {
+      return;
+    }
+    initializedLessonIdRef.current = lesson.lessonId;
+    setCards(
+      Array.isArray(lesson.flashcards)
+        ? lesson.flashcards.map((c) => ({ ...c }))
+        : []
+    );
+    setEditingCardId(null);
+    setDraft(createEmptyCard());
+    setRightTab('editor');
+    setDictSearch('');
+    setImportCsvText('');
+    setImportFileName(null);
+    setImportStatus(null);
+    setFormError(null);
+    setSaveError(null);
+  }, [open, lesson]);
 
   useEffect(() => {
     if (!open) return;
@@ -334,9 +341,19 @@ export function LessonFlashcardsModal({
 
   const handleLoadCsvFile = async (file: File) => {
     setImportStatus(null);
-    const text = await file.text();
-    setImportFileName(file.name);
-    setImportCsvText(text);
+    try {
+      const text = await file.text();
+      if (!text.trim()) {
+        setImportFileName(null);
+        setImportCsvText('');
+        setImportStatus('The selected CSV file is empty.');
+        return;
+      }
+      setImportFileName(file.name);
+      setImportCsvText(text);
+    } catch (err) {
+      setImportStatus(err instanceof Error ? err.message : 'Unable to read CSV file.');
+    }
   };
 
   const handleImportFileChange = async (e: ChangeEvent<HTMLInputElement>) => {

@@ -23,7 +23,6 @@ export function ProgressView({
   const [selectedProgress, setSelectedProgress] = useState<UserProgress | null>(null);
 
   const userMap = useMemo(() => new Map(users.map((u) => [u.userId, u])), [users]);
-  const lessonMap = useMemo(() => new Map(lessons.map((l) => [l.lessonId, l])), [lessons]);
 
   useEffect(() => {
     if (initialUserId) {

@@ -396,7 +396,7 @@ export function AchievementsView({
                 <input
                   id="ach-custom-emoji"
                   type="text"
-                  value={resolveAchievementEmoji(formState.iconName)}
+                  value={LEGACY_ICON_TO_EMOJI[formState.iconName] ?? formState.iconName}
                   onChange={(e) =>
                     setFormState((prev) => ({ ...prev, iconName: e.target.value }))
                   }

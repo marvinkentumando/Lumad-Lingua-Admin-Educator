@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   ArrowRight,
   BookOpen,
   Check,
@@ -993,9 +992,12 @@ export function LessonStudyModal({
                           type="button"
                           onClick={handleCheckAnswer}
                           disabled={
-                            (currentActivity.type === 'multipleChoice' ||
-                              currentActivity.type === 'listeningExercise') &&
-                            selectedOption === null
+                            ((currentActivity.type === 'multipleChoice' ||
+                              currentActivity.type === 'listeningExercise' ||
+                              currentActivity.type === 'wordMatching') &&
+                              selectedOption === null) ||
+                            (currentActivity.type === 'wordArrangement' &&
+                              selectedTokens.length === 0)
                           }
                           className="brand-btn-primary px-5 py-2 text-xs disabled:opacity-40"
                         >

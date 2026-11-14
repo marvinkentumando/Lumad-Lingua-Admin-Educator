@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { BarChart3, Pencil, Plus, Search, Shield, Trash2 } from 'lucide-react';
+import { BarChart3, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import type { AdminRole, LearnerUser, LearningUnit, Lesson } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
