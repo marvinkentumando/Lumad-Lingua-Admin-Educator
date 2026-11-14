@@ -419,7 +419,7 @@ function mapAchievementDoc(id: string, data: DocumentData): Achievement {
     achievementId: id,
     title: normalizeString(data.title),
     description: normalizeString(data.description),
-    iconName: normalizeString(data.iconName, 'Award'),
+    iconName: normalizeString(data.iconName, '🏆'),
     xpRequirement: normalizeNumber(data.xpRequirement, 0),
   };
 }
@@ -899,6 +899,41 @@ export async function importDatasetToFirestore(
 
 export async function seedMissingFirestoreData(seed: LumadDatabase): Promise<void> {
   await importDatasetToFirestore(seed, 'admin', true);
+}
+
+export async function seedStarterAchievements(
+  starterBadges: Achievement[]
+): Promise<{ added: number; skipped: number }> {
+  try {
+    const snap = await getDocs(collection(db, 'achievements'));
+    const existingIds = new Set(snap.docs.map((d) => d.id));
+
+    let added = 0;
+    let skipped = 0;
+    const batch = writeBatch(db);
+
+    for (const badge of starterBadges) {
+      const id = badge.achievementId.trim();
+      if (!id || existingIds.has(id)) {
+        skipped += 1;
+        continue;
+      }
+      batch.set(
+        doc(db, 'achievements', id),
+        stripIdField(badge as unknown as Record<string, unknown>, 'achievementId', 'achievements')
+      );
+      existingIds.add(id);
+      added += 1;
+    }
+
+    if (added > 0) {
+      await batch.commit();
+    }
+
+    return { added, skipped };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'achievements/seed_starter');
+  }
 }
 
 export interface BulkVocabularyImportResult {

@@ -1,43 +1,65 @@
-import {
-  Award,
-  BookOpen,
-  Compass,
-  Crown,
-  Feather,
-  Flame,
-  Milestone,
-  Shield,
-  Star,
-  Sunrise,
-  Trophy,
-  Volume2,
-  type LucideIcon,
-} from 'lucide-react';
+export interface AchievementEmojiPreset {
+  emoji: string;
+  label: string;
+}
 
-export const ACHIEVEMENT_ICON_MAP: Record<string, LucideIcon> = {
-  Award,
-  BookOpen,
-  Compass,
-  Crown,
-  Feather,
-  Flame,
-  Milestone,
-  Shield,
-  Star,
-  Sunrise,
-  Trophy,
-  Volume2,
+export const ACHIEVEMENT_EMOJI_PRESETS: AchievementEmojiPreset[] = [
+  { emoji: '🏆', label: 'Trophy' },
+  { emoji: '🥇', label: 'Gold Medal' },
+  { emoji: '🔥', label: 'Streak Flame' },
+  { emoji: '🧭', label: 'Explorer Compass' },
+  { emoji: '📚', label: 'Vocabulary Books' },
+  { emoji: '👑', label: 'Steward Crown' },
+  { emoji: '🗣️', label: 'Voice Keeper' },
+  { emoji: '🌟', label: 'Rising Star' },
+  { emoji: '🛡️', label: 'Heritage Shield' },
+  { emoji: '🌅', label: 'New Dawn' },
+  { emoji: '🪶', label: 'Cultural Quill' },
+  { emoji: '🎯', label: 'Milestone Target' },
+  { emoji: '⛰️', label: 'Highland Mountain' },
+  { emoji: '💎', label: 'Mastery Gem' },
+  { emoji: '🌿', label: 'Nature Leaf' },
+  { emoji: '🏅', label: 'Honor Medal' },
+  { emoji: '🦉', label: 'Wisdom Owl' },
+  { emoji: '🎉', label: 'Celebration' },
+];
+
+export const LEGACY_ICON_TO_EMOJI: Record<string, string> = {
+  Award: '🏆',
+  BookOpen: '📚',
+  Compass: '🧭',
+  Crown: '👑',
+  Feather: '🪶',
+  Flame: '🔥',
+  Milestone: '🎯',
+  Shield: '🛡️',
+  Star: '🌟',
+  Sunrise: '🌅',
+  Trophy: '🏆',
+  Volume2: '🗣️',
 };
 
-export const ACHIEVEMENT_ICON_NAMES = Object.keys(ACHIEVEMENT_ICON_MAP);
+export function resolveAchievementEmoji(iconName: string): string {
+  const trimmed = iconName.trim();
+  if (!trimmed) return '🏆';
+  return LEGACY_ICON_TO_EMOJI[trimmed] ?? trimmed;
+}
 
 export function AchievementIcon({
   iconName,
-  className = 'w-5 h-5',
+  className = 'text-xl',
 }: {
   iconName: string;
   className?: string;
 }) {
-  const IconComponent = ACHIEVEMENT_ICON_MAP[iconName] || Award;
-  return <IconComponent className={className} aria-hidden="true" />;
+  const emoji = resolveAchievementEmoji(iconName);
+  return (
+    <span
+      role="img"
+      aria-hidden="true"
+      className={`inline-flex items-center justify-center leading-none select-none ${className}`}
+    >
+      {emoji}
+    </span>
+  );
 }

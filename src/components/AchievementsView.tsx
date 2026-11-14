@@ -1,9 +1,23 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import { ACHIEVEMENT_ICON_NAMES, AchievementIcon } from '../lib/achievementIcons';
+import { Pencil, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import {
+  ACHIEVEMENT_EMOJI_PRESETS,
+  AchievementIcon,
+  LEGACY_ICON_TO_EMOJI,
+  resolveAchievementEmoji,
+} from '../lib/achievementIcons';
 import type { Achievement, LearnerUser } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
+
+const STARTER_BADGE_IDS = [
+  'ach_first_step',
+  'ach_word_collector',
+  'ach_dedicated_flame',
+  'ach_voice_keeper',
+  'ach_highland_scholar',
+  'ach_mansaka_steward',
+];
 
 interface AchievementsViewProps {
   achievements: Achievement[];
@@ -11,6 +25,7 @@ interface AchievementsViewProps {
   onCreate: (achievement: Achievement) => Promise<void>;
   onUpdate: (achievementId: string, patch: Partial<Achievement>) => Promise<void>;
   onDelete: (achievementId: string) => Promise<void>;
+  onSeedStarterBadges?: () => Promise<void>;
 }
 
 export function AchievementsView({
@@ -19,19 +34,26 @@ export function AchievementsView({
   onCreate,
   onUpdate,
   onDelete,
+  onSeedStarterBadges,
 }: AchievementsViewProps) {
   const [search, setSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingBadge, setEditingBadge] = useState<Achievement | null>(null);
   const [deletingBadge, setDeletingBadge] = useState<Achievement | null>(null);
   const [saving, setSaving] = useState(false);
+  const [seeding, setSeeding] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const missingStarterCount = useMemo(() => {
+    const existingIds = new Set(achievements.map((a) => a.achievementId));
+    return STARTER_BADGE_IDS.filter((id) => !existingIds.has(id)).length;
+  }, [achievements]);
 
   const [formState, setFormState] = useState<Achievement>({
     achievementId: '',
     title: '',
     description: '',
-    iconName: 'Award',
+    iconName: '🏆',
     xpRequirement: 100,
   });
 
@@ -56,7 +78,7 @@ export function AchievementsView({
       achievementId: `ach_${Date.now().toString(36)}`,
       title: '',
       description: '',
-      iconName: 'Award',
+      iconName: '🏆',
       xpRequirement: 250,
     });
     setDrawerOpen(true);
@@ -83,7 +105,7 @@ export function AchievementsView({
         achievementId: formState.achievementId.trim(),
         title: formState.title.trim(),
         description: formState.description.trim(),
-        iconName: formState.iconName.trim() || 'Award',
+        iconName: resolveAchievementEmoji(formState.iconName),
         xpRequirement: Math.max(0, Number(formState.xpRequirement) || 0),
       };
       if (editingBadge) {
@@ -110,6 +132,16 @@ export function AchievementsView({
     }
   };
 
+  const handleSeedStarter = async () => {
+    if (!onSeedStarterBadges) return;
+    setSeeding(true);
+    try {
+      await onSeedStarterBadges();
+    } finally {
+      setSeeding(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -128,14 +160,31 @@ export function AchievementsView({
           />
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
-        >
-          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-          <span>New Badge</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {onSeedStarterBadges && missingStarterCount > 0 && (
+            <button
+              type="button"
+              onClick={handleSeedStarter}
+              disabled={seeding}
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500 disabled:opacity-50"
+            >
+              <Sparkles className="h-4 w-4 text-gold-700" aria-hidden="true" />
+              <span>
+                {seeding
+                  ? 'Seeding...'
+                  : `Seed Starter Badges (${missingStarterCount})`}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openCreate}
+            className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+          >
+            <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+            <span>New Badge</span>
+          </button>
+        </div>
       </div>
 
       {sortedAchievements.length === 0 ? (
@@ -146,13 +195,26 @@ export function AchievementsView({
               : 'No badges match your search.'}
           </p>
           {achievements.length === 0 && (
-            <button
-              type="button"
-              onClick={openCreate}
-              className="brand-btn-primary mt-4 px-4 py-2 text-sm"
-            >
-              Create First Badge
-            </button>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+              {onSeedStarterBadges && (
+                <button
+                  type="button"
+                  onClick={handleSeedStarter}
+                  disabled={seeding}
+                  className="brand-btn-gold inline-flex items-center gap-2 px-4 py-2 text-sm text-forest-900 disabled:opacity-50"
+                >
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                  <span>{seeding ? 'Seeding...' : 'Seed 6 Starter Badges'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openCreate}
+                className="brand-btn-primary px-4 py-2 text-sm"
+              >
+                Create First Badge
+              </button>
+            </div>
           )}
         </div>
       ) : (
@@ -165,8 +227,8 @@ export function AchievementsView({
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-gold-300 bg-gold-100 text-gold-800">
-                        <AchievementIcon iconName={badge.iconName} className="h-5 w-5" />
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[14px] border border-gold-300 bg-gold-100 shadow-xs">
+                        <AchievementIcon iconName={badge.iconName} className="text-2xl" />
                       </div>
                       <div className="min-w-0">
                         <h3 className="font-display text-lg font-semibold text-cream-text truncate">
@@ -286,28 +348,62 @@ export function AchievementsView({
           </div>
 
           <div>
-            <span className="block text-xs font-bold text-cream-text">
-              Icon (iconName: <span className="font-mono font-normal text-cream-text2">{formState.iconName}</span>)
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="block text-xs font-bold text-cream-text">
+                Badge Emoji
+              </span>
+              {LEGACY_ICON_TO_EMOJI[formState.iconName] && (
+                <span className="text-[11px] font-medium text-cream-text2">
+                  Legacy icon &ldquo;{formState.iconName}&rdquo; maps to{' '}
+                  {LEGACY_ICON_TO_EMOJI[formState.iconName]}
+                </span>
+              )}
+            </div>
+
             <div className="mt-2 grid grid-cols-6 gap-2">
-              {ACHIEVEMENT_ICON_NAMES.map((name) => {
-                const selected = formState.iconName === name;
+              {ACHIEVEMENT_EMOJI_PRESETS.map((preset) => {
+                const resolvedCurrent = resolveAchievementEmoji(formState.iconName);
+                const selected = resolvedCurrent === preset.emoji;
                 return (
                   <button
-                    key={name}
+                    key={preset.emoji}
                     type="button"
-                    onClick={() => setFormState((prev) => ({ ...prev, iconName: name }))}
-                    className={`flex flex-col items-center justify-center gap-1 rounded-[12px] border p-2.5 text-[11px] transition-colors ${
+                    onClick={() => setFormState((prev) => ({ ...prev, iconName: preset.emoji }))}
+                    className={`flex items-center justify-center rounded-[12px] border py-2.5 text-xl transition-colors ${
                       selected
-                        ? 'border-gold-600 bg-gold-100 text-gold-900'
-                        : 'border-cream-border bg-cream-surface text-cream-text2 hover:bg-gold-50 hover:text-cream-text'
+                        ? 'border-gold-600 bg-gold-100 shadow-xs ring-1 ring-gold-500'
+                        : 'border-cream-border bg-cream-surface hover:bg-gold-50'
                     }`}
-                    title={name}
+                    title={preset.label}
+                    aria-label={preset.label}
                   >
-                    <AchievementIcon iconName={name} className="h-4 w-4" />
+                    <span role="img" aria-hidden="true">
+                      {preset.emoji}
+                    </span>
                   </button>
                 );
               })}
+            </div>
+
+            <div className="mt-3 flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-gold-300 bg-gold-100">
+                <AchievementIcon iconName={formState.iconName} className="text-xl" />
+              </div>
+              <div className="flex-1">
+                <label htmlFor="ach-custom-emoji" className="sr-only">
+                  Custom Emoji
+                </label>
+                <input
+                  id="ach-custom-emoji"
+                  type="text"
+                  value={resolveAchievementEmoji(formState.iconName)}
+                  onChange={(e) =>
+                    setFormState((prev) => ({ ...prev, iconName: e.target.value }))
+                  }
+                  placeholder="Or paste any emoji (e.g. 🦅)"
+                  className="brand-input w-full px-3 py-2 text-sm"
+                />
+              </div>
             </div>
           </div>
 

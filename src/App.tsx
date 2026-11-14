@@ -29,6 +29,7 @@ import {
   resolveAdminRole,
   saveAppSettings,
   seedMissingFirestoreData,
+  seedStarterAchievements,
   setUserRole,
   subscribeToAppSettings,
   subscribeToLumadDatabase,
@@ -460,6 +461,21 @@ export default function App() {
     }
   };
 
+  const handleSeedStarterAchievements = async () => {
+    try {
+      const { added } = await seedStarterAchievements(createSeedDatabase().achievements);
+      showToast(
+        added > 0
+          ? `Added ${added} starter achievement badge${added === 1 ? '' : 's'}.`
+          : 'All starter achievement badges already exist.'
+      );
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      setError(parsed.message);
+      throw new Error(parsed.message);
+    }
+  };
+
   const meta = SECTION_META[activeSection];
   const sectionTitle =
     activeRole === 'educator' && activeSection === 'classrooms'
@@ -839,6 +855,7 @@ export default function App() {
                       handleUpdate('achievements', id, patch, 'Achievement badge')
                     }
                     onDelete={(id) => handleDelete('achievements', id, 'Achievement badge')}
+                    onSeedStarterBadges={handleSeedStarterAchievements}
                   />
                 )}
 
