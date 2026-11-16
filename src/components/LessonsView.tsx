@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { ArrowRight, BookOpen, Layers, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
+import { ArrowRight, BookOpen, Code, Layers, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
 import type {
   LearningActivity,
   LearningUnit,
@@ -13,6 +13,7 @@ import { SlideOverDrawer } from './SlideOverDrawer';
 import { LessonStudyModal } from './LessonStudyModal';
 import { LessonFlashcardsModal } from './LessonFlashcardsModal';
 import { FlashcardsCsvImportModal } from './FlashcardsCsvImportModal';
+import { ExportUnitsLessonsModal } from './ExportUnitsLessonsModal';
 
 interface LessonsViewProps {
   lessons: Lesson[];
@@ -48,6 +49,7 @@ export function LessonsView({
   const [unitFilter, setUnitFilter] = useState<string>(initialUnitFilter);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [importFlashcardsOpen, setImportFlashcardsOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [editingLesson, setEditingLesson] = useState<Lesson | null>(null);
   const [deletingLesson, setDeletingLesson] = useState<Lesson | null>(null);
   const [studyLessonId, setStudyLessonId] = useState<string | null>(null);
@@ -215,6 +217,15 @@ export function LessonsView({
 
         {!readOnly && (
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setExportModalOpen(true)}
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
+              title="Export current units & lessons as Flutter Dart code"
+            >
+              <Code className="h-4 w-4 text-gold-700" aria-hidden="true" />
+              <span>Export Flutter Code</span>
+            </button>
             {onImportFlashcards && (
               <button
                 type="button"
@@ -569,6 +580,13 @@ export function LessonsView({
           onImport={onImportFlashcards}
         />
       )}
+
+      <ExportUnitsLessonsModal
+        open={exportModalOpen}
+        units={units}
+        lessons={lessons}
+        onClose={() => setExportModalOpen(false)}
+      />
     </div>
   );
 }
