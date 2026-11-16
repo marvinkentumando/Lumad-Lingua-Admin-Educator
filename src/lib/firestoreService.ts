@@ -1217,6 +1217,48 @@ export async function bulkDeleteActivities(activityIds?: string[]): Promise<numb
   }
 }
 
+export async function bulkDeleteUnits(): Promise<number> {
+  try {
+    const snap = await getDocs(collection(db, 'learning_units'));
+    const targetIds = snap.docs.map((d) => d.id);
+    if (targetIds.length === 0) return 0;
+
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < targetIds.length; i += CHUNK_SIZE) {
+      const chunk = targetIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'learning_units', id));
+      }
+      await batch.commit();
+    }
+    return targetIds.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'learning_units/bulk_delete');
+  }
+}
+
+export async function bulkDeleteLessons(): Promise<number> {
+  try {
+    const snap = await getDocs(collection(db, 'lessons'));
+    const targetIds = snap.docs.map((d) => d.id);
+    if (targetIds.length === 0) return 0;
+
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < targetIds.length; i += CHUNK_SIZE) {
+      const chunk = targetIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'lessons', id));
+      }
+      await batch.commit();
+    }
+    return targetIds.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'lessons/bulk_delete');
+  }
+}
+
 const VALID_PRONUNCIATION_ALGORITHMS = new Set<PronunciationAlgorithm>([
   'dtw_hmm',
   'dtw_only',
@@ -1370,5 +1412,154 @@ export async function setUserRole(
     handleFirestoreError(error, OperationType.WRITE, `admins/${userId}`);
   }
 }
+
+export interface BulkUnitsImportResult {
+  created: number;
+  updated: number;
+  skipped: number;
+}
+
+export async function bulkImportUnits(
+  units: LearningUnit[],
+  mode: 'skipExisting' | 'overwriteExisting'
+): Promise<BulkUnitsImportResult> {
+  try {
+    const snap = await getDocs(collection(db, 'learning_units'));
+    const existingIds = new Set(snap.docs.map((d) => d.id));
+
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    const ops: { id: string; data: Record<string, unknown>; merge: boolean }[] = [];
+
+    for (const unit of units) {
+      const docId = unit.unitId.trim();
+      if (!docId) {
+        skipped += 1;
+        continue;
+      }
+
+      const exists = existingIds.has(docId);
+      if (exists && mode === 'skipExisting') {
+        skipped += 1;
+        continue;
+      }
+
+      const cleanData = stripIdField(
+        unit as unknown as Record<string, unknown>,
+        'unitId',
+        'learning_units'
+      );
+
+      ops.push({
+        id: docId,
+        data: cleanData,
+        merge: exists,
+      });
+
+      existingIds.add(docId);
+      if (exists) {
+        updated += 1;
+      } else {
+        created += 1;
+      }
+    }
+
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const ref = doc(db, 'learning_units', op.id);
+        if (op.merge) {
+          batch.set(ref, op.data, { merge: true });
+        } else {
+          batch.set(ref, op.data);
+        }
+      }
+      await batch.commit();
+    }
+
+    return { created, updated, skipped };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'learning_units/bulk_import');
+  }
+}
+
+export interface BulkLessonsImportResult {
+  created: number;
+  updated: number;
+  skipped: number;
+}
+
+export async function bulkImportLessons(
+  lessons: Lesson[],
+  mode: 'skipExisting' | 'overwriteExisting'
+): Promise<BulkLessonsImportResult> {
+  try {
+    const snap = await getDocs(collection(db, 'lessons'));
+    const existingIds = new Set(snap.docs.map((d) => d.id));
+
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    const ops: { id: string; data: Record<string, unknown>; merge: boolean }[] = [];
+
+    for (const lesson of lessons) {
+      const docId = lesson.lessonId.trim();
+      if (!docId) {
+        skipped += 1;
+        continue;
+      }
+
+      const exists = existingIds.has(docId);
+      if (exists && mode === 'skipExisting') {
+        skipped += 1;
+        continue;
+      }
+
+      const cleanData = stripIdField(
+        lesson as unknown as Record<string, unknown>,
+        'lessonId',
+        'lessons'
+      );
+
+      ops.push({
+        id: docId,
+        data: cleanData,
+        merge: exists,
+      });
+
+      existingIds.add(docId);
+      if (exists) {
+        updated += 1;
+      } else {
+        created += 1;
+      }
+    }
+
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const ref = doc(db, 'lessons', op.id);
+        if (op.merge) {
+          batch.set(ref, op.data, { merge: true });
+        } else {
+          batch.set(ref, op.data);
+        }
+      }
+      await batch.commit();
+    }
+
+    return { created, updated, skipped };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'lessons/bulk_import');
+  }
+}
+
 
 

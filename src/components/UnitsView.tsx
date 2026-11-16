@@ -1,8 +1,10 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { ArrowRight, Lock, Pencil, Plus, Search, Trash2, Unlock } from 'lucide-react';
+import { ArrowRight, Lock, Pencil, Plus, Search, Trash2, Unlock, Upload } from 'lucide-react';
 import type { LearningActivity, LearningUnit, Lesson } from '../types/lumad';
+import type { BulkUnitsImportResult } from '../lib/firestoreService';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
+import { UnitsCsvImportModal } from './UnitsCsvImportModal';
 
 interface UnitsViewProps {
   units: LearningUnit[];
@@ -13,6 +15,11 @@ interface UnitsViewProps {
   onUpdate: (unitId: string, patch: Partial<LearningUnit>) => Promise<void>;
   onDelete: (unitId: string) => Promise<void>;
   onOpenUnitLessons: (unitId: string) => void;
+  onDeleteAll?: () => Promise<number>;
+  onImportUnits?: (
+    units: LearningUnit[],
+    mode: 'skipExisting' | 'overwriteExisting'
+  ) => Promise<BulkUnitsImportResult>;
 }
 
 export function UnitsView({
@@ -24,10 +31,14 @@ export function UnitsView({
   onUpdate,
   onDelete,
   onOpenUnitLessons,
+  onDeleteAll,
+  onImportUnits,
 }: UnitsViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
+  const [importUnitsModalOpen, setImportUnitsModalOpen] = useState(false);
   const [editingUnit, setEditingUnit] = useState<LearningUnit | null>(null);
   const [deletingUnit, setDeletingUnit] = useState<LearningUnit | null>(null);
   const [saving, setSaving] = useState(false);
@@ -175,14 +186,37 @@ export function UnitsView({
         </div>
 
         {!readOnly && (
-          <button
-            type="button"
-            onClick={openCreate}
-            className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
-          >
-            <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-            <span>New Unit</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onDeleteAll && units.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setDeleteAllOpen(true)}
+                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-semantic-red-dark hover:bg-semantic-red/10"
+                title="Delete all learning units"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                <span>Delete All Units ({units.length})</span>
+              </button>
+            )}
+            {onImportUnits && (
+              <button
+                type="button"
+                onClick={() => setImportUnitsModalOpen(true)}
+                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
+              >
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                <span>Import Units CSV</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={openCreate}
+              className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+            >
+              <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+              <span>New Unit</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -437,6 +471,35 @@ export function UnitsView({
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeletingUnit(null)}
       />
+
+      <ConfirmDialog
+        open={deleteAllOpen}
+        title="Delete All Learning Units"
+        description={`Permanently delete all ${units.length} learning unit(s)? This will also cascade delete all associated lessons and exercises.`}
+        confirmLabel="Delete All Units"
+        isLoading={saving}
+        onConfirm={async () => {
+          if (!onDeleteAll) return;
+          setSaving(true);
+          try {
+            await onDeleteAll();
+            setDeleteAllOpen(false);
+          } catch {
+            // Error surfaced via parent alert banner
+          } finally {
+            setSaving(false);
+          }
+        }}
+        onCancel={() => setDeleteAllOpen(false)}
+      />
+
+      {onImportUnits && (
+        <UnitsCsvImportModal
+          open={importUnitsModalOpen}
+          onClose={() => setImportUnitsModalOpen(false)}
+          onImport={onImportUnits}
+        />
+      )}
     </div>
   );
 }

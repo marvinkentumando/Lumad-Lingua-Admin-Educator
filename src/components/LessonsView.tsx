@@ -7,12 +7,13 @@ import type {
   LessonFlashcard,
   VocabularyEntry,
 } from '../types/lumad';
-import type { BulkFlashcardsImportResult } from '../lib/firestoreService';
+import type { BulkFlashcardsImportResult, BulkLessonsImportResult } from '../lib/firestoreService';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { LessonStudyModal } from './LessonStudyModal';
 import { LessonFlashcardsModal } from './LessonFlashcardsModal';
 import { FlashcardsCsvImportModal } from './FlashcardsCsvImportModal';
+import { LessonsCsvImportModal } from './LessonsCsvImportModal';
 import { ExportUnitsLessonsModal } from './ExportUnitsLessonsModal';
 
 interface LessonsViewProps {
@@ -30,6 +31,11 @@ interface LessonsViewProps {
     entries: { lessonId: string; card: LessonFlashcard }[],
     mode: 'appendSkipDuplicates' | 'replaceDeck'
   ) => Promise<BulkFlashcardsImportResult>;
+  onDeleteAll?: () => Promise<number>;
+  onImportLessons?: (
+    lessons: Lesson[],
+    mode: 'skipExisting' | 'overwriteExisting'
+  ) => Promise<BulkLessonsImportResult>;
 }
 
 export function LessonsView({
@@ -44,8 +50,12 @@ export function LessonsView({
   onDelete,
   onOpenLessonActivities,
   onImportFlashcards,
+  onDeleteAll,
+  onImportLessons,
 }: LessonsViewProps) {
   const [search, setSearch] = useState('');
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
+  const [importLessonsModalOpen, setImportLessonsModalOpen] = useState(false);
   const [unitFilter, setUnitFilter] = useState<string>(initialUnitFilter);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [importFlashcardsOpen, setImportFlashcardsOpen] = useState(false);
@@ -217,6 +227,17 @@ export function LessonsView({
 
         {!readOnly && (
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onDeleteAll && lessons.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setDeleteAllOpen(true)}
+                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-semantic-red-dark hover:bg-semantic-red/10"
+                title="Delete all lessons"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                <span>Delete All Lessons ({lessons.length})</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setExportModalOpen(true)}
@@ -234,6 +255,16 @@ export function LessonsView({
               >
                 <Upload className="h-4 w-4" aria-hidden="true" />
                 <span>Import Flashcards CSV</span>
+              </button>
+            )}
+            {onImportLessons && (
+              <button
+                type="button"
+                onClick={() => setImportLessonsModalOpen(true)}
+                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
+              >
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                <span>Import Lessons CSV</span>
               </button>
             )}
             <button
@@ -587,6 +618,36 @@ export function LessonsView({
         lessons={lessons}
         onClose={() => setExportModalOpen(false)}
       />
+
+      <ConfirmDialog
+        open={deleteAllOpen}
+        title="Delete All Lessons"
+        description={`Permanently delete all ${lessons.length} lesson(s)? This will also cascade delete all associated exercises.`}
+        confirmLabel="Delete All Lessons"
+        isLoading={saving}
+        onConfirm={async () => {
+          if (!onDeleteAll) return;
+          setSaving(true);
+          try {
+            await onDeleteAll();
+            setDeleteAllOpen(false);
+          } catch {
+            // Error surfaced via parent alert banner
+          } finally {
+            setSaving(false);
+          }
+        }}
+        onCancel={() => setDeleteAllOpen(false)}
+      />
+
+      {onImportLessons && (
+        <LessonsCsvImportModal
+          open={importLessonsModalOpen}
+          units={units}
+          onClose={() => setImportLessonsModalOpen(false)}
+          onImport={onImportLessons}
+        />
+      )}
     </div>
   );
 }

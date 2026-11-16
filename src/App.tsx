@@ -16,8 +16,12 @@ import { VocabularyView } from './components/VocabularyView';
 import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
   bulkDeleteActivities,
+  bulkDeleteLessons,
+  bulkDeleteUnits,
   bulkImportActivities,
   bulkImportLessonFlashcards,
+  bulkImportLessons,
+  bulkImportUnits,
   bulkImportVocabulary,
   createFirestoreDocument,
   DEFAULT_APP_SETTINGS,
@@ -409,6 +413,50 @@ export default function App() {
     }
   };
 
+  const handleBulkImportUnits = async (
+    units: LearningUnit[],
+    mode: 'skipExisting' | 'overwriteExisting'
+  ) => {
+    try {
+      const summary = await bulkImportUnits(units, mode);
+      const parts: string[] = [];
+      if (summary.created > 0) parts.push(`${summary.created} added`);
+      if (summary.updated > 0) parts.push(`${summary.updated} updated`);
+      if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
+      showToast(
+        parts.length > 0
+          ? `Units CSV import: ${parts.join(', ')}.`
+          : 'No new units imported.'
+      );
+      return summary;
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      throw new Error(parsed.message);
+    }
+  };
+
+  const handleBulkImportLessons = async (
+    lessons: Lesson[],
+    mode: 'skipExisting' | 'overwriteExisting'
+  ) => {
+    try {
+      const summary = await bulkImportLessons(lessons, mode);
+      const parts: string[] = [];
+      if (summary.created > 0) parts.push(`${summary.created} added`);
+      if (summary.updated > 0) parts.push(`${summary.updated} updated`);
+      if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
+      showToast(
+        parts.length > 0
+          ? `Lessons CSV import: ${parts.join(', ')}.`
+          : 'No new lessons imported.'
+      );
+      return summary;
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      throw new Error(parsed.message);
+    }
+  };
+
   const handleBulkDeleteActivities = async (activityIds?: string[]) => {
     try {
       const deletedCount = await bulkDeleteActivities(activityIds);
@@ -416,6 +464,38 @@ export default function App() {
         deletedCount > 0
           ? `Deleted ${deletedCount} learning activit${deletedCount === 1 ? 'y' : 'ies'}.`
           : 'No learning activities to delete.'
+      );
+      return deletedCount;
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      setError(parsed.message);
+      throw new Error(parsed.message);
+    }
+  };
+
+  const handleBulkDeleteUnits = async () => {
+    try {
+      const deletedCount = await bulkDeleteUnits();
+      showToast(
+        deletedCount > 0
+          ? `Deleted ${deletedCount} learning unit${deletedCount === 1 ? '' : 's'}.`
+          : 'No learning units to delete.'
+      );
+      return deletedCount;
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      setError(parsed.message);
+      throw new Error(parsed.message);
+    }
+  };
+
+  const handleBulkDeleteLessons = async () => {
+    try {
+      const deletedCount = await bulkDeleteLessons();
+      showToast(
+        deletedCount > 0
+          ? `Deleted ${deletedCount} lesson${deletedCount === 1 ? '' : 's'}.`
+          : 'No lessons to delete.'
       );
       return deletedCount;
     } catch (err) {
@@ -786,6 +866,8 @@ export default function App() {
                     }
                     onDelete={(id) => handleDelete('learning_units', id, 'Learning unit')}
                     onOpenUnitLessons={(unitId) => handleNavigate('lessons', unitId)}
+                    onDeleteAll={handleBulkDeleteUnits}
+                    onImportUnits={handleBulkImportUnits}
                   />
                 )}
 
@@ -804,6 +886,8 @@ export default function App() {
                       handleNavigate('learning_activities', lessonId)
                     }
                     onImportFlashcards={handleBulkImportFlashcards}
+                    onDeleteAll={handleBulkDeleteLessons}
+                    onImportLessons={handleBulkImportLessons}
                   />
                 )}
 
