@@ -11,6 +11,7 @@ import {
   LogIn,
   LogOut,
   SlidersHorizontal,
+  Smile,
   Users,
   X,
 } from 'lucide-react';
@@ -132,6 +133,11 @@ export function Sidebar({
                 id: 'system_settings',
                 label: 'Algorithm Settings',
                 icon: SlidersHorizontal,
+              },
+              {
+                id: 'sentiment_dashboard',
+                label: 'Sentiment Dashboard',
+                icon: Smile,
               },
             ],
           },

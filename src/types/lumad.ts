@@ -124,6 +124,33 @@ export interface LumadDatabase {
 
 export type CollectionName = keyof LumadDatabase;
 
+export type SentimentType = 'positive' | 'negative' | 'neutral';
+
+export interface SentimentLog {
+  id?: string;
+  logId?: string;
+  inputText: string;
+  detectedSentiment: SentimentType;
+  confidenceScore: number;
+  languageClassification: string;
+  modelUsed?: string;
+  userEmail?: string;
+  timestamp?: any;
+  createdAt?: string;
+}
+
+export interface SentimentDataset {
+  datasetId: string;
+  name: string;
+  description: string;
+  keywordsPositive: string[];
+  keywordsNegative: string[];
+  keywordsNeutral: string[];
+  isActive: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export type NavSection =
   | 'overview'
   | 'users'
@@ -134,7 +161,8 @@ export type NavSection =
   | 'achievements'
   | 'user_progress'
   | 'classrooms'
-  | 'system_settings';
+  | 'system_settings'
+  | 'sentiment_dashboard';
 
 export type AdminRole = 'admin' | 'educator' | 'learner';
 

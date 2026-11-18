@@ -1,5 +1,6 @@
 import type { User } from 'firebase/auth';
 import {
+  addDoc,
   collection,
   doc,
   getDoc,
@@ -26,6 +27,9 @@ import type {
   LumadDatabase,
   PronunciationAlgorithm,
   SentimentAnalysisModel,
+  SentimentDataset,
+  SentimentLog,
+  SentimentType,
   UserProgress,
   VocabularyEntry,
 } from '../types/lumad';
@@ -1558,6 +1562,136 @@ export async function bulkImportLessons(
     return { created, updated, skipped };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'lessons/bulk_import');
+  }
+}
+
+export async function logSentimentResult(
+  data: Omit<SentimentLog, 'id' | 'timestamp' | 'createdAt'>
+): Promise<string> {
+  try {
+    const colRef = collection(db, 'sentiment_logs');
+    const docRef = await addDoc(colRef, {
+      ...data,
+      timestamp: serverTimestamp(),
+      createdAt: new Date().toISOString(),
+      userEmail: data.userEmail ?? auth.currentUser?.email ?? 'anonymous',
+    });
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'sentiment_logs/create');
+    throw error;
+  }
+}
+
+export async function fetchSentimentLogs(): Promise<SentimentLog[]> {
+  try {
+    const colRef = collection(db, 'sentiment_logs');
+    const snap = await getDocs(colRef);
+    const logs: SentimentLog[] = [];
+    snap.forEach((d) => {
+      const data = d.data();
+      logs.push({
+        id: d.id,
+        logId: d.id,
+        inputText: data.inputText ?? data.input_text ?? '',
+        detectedSentiment: data.detectedSentiment ?? data.detected_sentiment ?? 'neutral',
+        confidenceScore: Number(data.confidenceScore ?? data.confidence_score ?? 0.85),
+        languageClassification: data.languageClassification ?? data.language_classification ?? 'Mansaka',
+        modelUsed: data.modelUsed ?? data.model_used ?? 'ensemble',
+        userEmail: data.userEmail ?? data.user_email ?? 'anonymous',
+        timestamp: data.timestamp,
+        createdAt: data.createdAt ?? data.created_at ?? new Date().toISOString(),
+      });
+    });
+    return logs.sort((a, b) => {
+      const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return timeB - timeA;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'sentiment_logs/list');
+    return [];
+  }
+}
+
+export async function fetchSentimentDatasets(): Promise<SentimentDataset[]> {
+  try {
+    const colRef = collection(db, 'sentiment_datasets');
+    const snap = await getDocs(colRef);
+    const datasets: SentimentDataset[] = [];
+    snap.forEach((d) => {
+      const data = d.data();
+      datasets.push({
+        datasetId: d.id,
+        name: data.name ?? 'Default Dataset',
+        description: data.description ?? '',
+        keywordsPositive: Array.isArray(data.keywordsPositive) ? data.keywordsPositive : [],
+        keywordsNegative: Array.isArray(data.keywordsNegative) ? data.keywordsNegative : [],
+        keywordsNeutral: Array.isArray(data.keywordsNeutral) ? data.keywordsNeutral : [],
+        isActive: Boolean(data.isActive ?? true),
+        updatedAt: data.updatedAt,
+        updatedBy: data.updatedBy,
+      });
+    });
+    if (datasets.length === 0) {
+      await seedDefaultSentimentDatasets();
+      return fetchSentimentDatasets();
+    }
+    return datasets;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'sentiment_datasets/list');
+    return [];
+  }
+}
+
+export async function saveSentimentDataset(dataset: SentimentDataset): Promise<void> {
+  try {
+    const ref = doc(db, 'sentiment_datasets', dataset.datasetId);
+    await setDoc(
+      ref,
+      {
+        name: dataset.name,
+        description: dataset.description,
+        keywordsPositive: dataset.keywordsPositive,
+        keywordsNegative: dataset.keywordsNegative,
+        keywordsNeutral: dataset.keywordsNeutral,
+        isActive: dataset.isActive,
+        updatedAt: new Date().toISOString(),
+        updatedBy: auth.currentUser?.email ?? 'admin',
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `sentiment_datasets/${dataset.datasetId}`);
+  }
+}
+
+export async function seedDefaultSentimentDatasets(): Promise<void> {
+  try {
+    const defaultSet: SentimentDataset = {
+      datasetId: 'mansaka_sentiment_v1',
+      name: 'Mansaka & Bilingual Sentiment Dictionary v1',
+      description: 'Default keyword dictionary and training rules for classifying Mansaka, Cebuano, and English learner sentiment.',
+      keywordsPositive: [
+        'maayad', 'gayed', 'salamat', 'maupay', 'mayad', 'bilib', 'gwapa', 'gwapo', 'galing', 'gihigugma',
+        'good', 'great', 'excellent', 'amazing', 'happy', 'love', 'wonderful', 'thank', 'thanks', 'nice', 'best'
+      ],
+      keywordsNegative: [
+        'lisud', 'pait', 'buwas', 'kapoy', 'masakit', 'way labot', 'gaba', 'demonyo',
+        'bad', 'difficult', 'hard', 'poor', 'terrible', 'awful', 'hate', 'sad', 'wrong', 'frustrating'
+      ],
+      keywordsNeutral: [
+        'oo', 'dii', 'ako', 'ikaw', 'kini', 'kana', 'adto',
+        'the', 'is', 'at', 'which', 'and', 'or', 'to', 'for', 'it', 'ok', 'okay', 'neutral'
+      ],
+      isActive: true,
+      updatedAt: new Date().toISOString(),
+      updatedBy: 'system',
+    };
+    const ref = doc(db, 'sentiment_datasets', defaultSet.datasetId);
+    await setDoc(ref, defaultSet, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'sentiment_datasets/seed');
   }
 }
 

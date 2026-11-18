@@ -8,6 +8,7 @@ import { EducatorClassroomsView } from './components/EducatorClassroomsView';
 import { LessonsView } from './components/LessonsView';
 import { OverviewView } from './components/OverviewView';
 import { ProgressView } from './components/ProgressView';
+import { SentimentDashboardView } from './components/SentimentDashboardView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { UnitsView } from './components/UnitsView';
@@ -97,12 +98,17 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'Algorithm Settings',
     subtitle: 'Configure the Mansaka pronunciation scoring algorithm and sentiment analysis model.',
   },
+  sentiment_dashboard: {
+    title: 'Sentiment Dashboard & Dictionaries',
+    subtitle: 'Real-time learner sentiment logs, metrics, and remote classification keywords.',
+  },
 };
 
 const EDUCATOR_RESTRICTED_SECTIONS = new Set<NavSection>([
   'users',
   'achievements',
   'system_settings',
+  'sentiment_dashboard',
 ]);
 
 function parseErrorMessage(err: unknown): { message: string; isPermissionError: boolean } {
@@ -955,6 +961,10 @@ export default function App() {
 
                 {activeSection === 'system_settings' && activeRole === 'admin' && (
                   <SettingsView settings={appSettings} onSave={handleSaveSettings} />
+                )}
+
+                {activeSection === 'sentiment_dashboard' && activeRole === 'admin' && (
+                  <SentimentDashboardView />
                 )}
               </>
             )
