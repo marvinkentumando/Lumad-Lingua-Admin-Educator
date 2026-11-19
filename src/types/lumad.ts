@@ -181,6 +181,7 @@ export type SentimentAnalysisModel = 'ensemble' | 'naive_bayes' | 'svm' | 'bilst
 export interface AppSettings {
   pronunciationAlgorithm: PronunciationAlgorithm;
   sentimentAnalysisModel: SentimentAnalysisModel;
+  apifyEnabled: boolean;
   updatedAt?: string;
   updatedBy?: string;
   existsInFirestore?: boolean;

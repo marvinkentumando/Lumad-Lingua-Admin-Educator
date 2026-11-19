@@ -1,18 +1,22 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
   BarChart2,
   CheckCircle2,
   Database,
+  ExternalLink,
   Filter,
+  Frown,
   Globe,
+  Meh,
   Plus,
   RefreshCw,
   Save,
   Search,
-   Smile,
+  Smile,
   Sparkles,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { collection, onSnapshot } from 'firebase/firestore';
@@ -23,7 +27,16 @@ import {
   logSentimentResult,
   saveSentimentDataset,
 } from '../lib/firestoreService';
-import { fetchMansakaFacebookPosts, type FacebookPostItem } from '../lib/facebookService';
+import {
+  abortApifyRun,
+  fetchApifyDatasets,
+  fetchCachedApifyPosts,
+  pollApifyRun,
+  startApifyFacebookRun,
+  type ApifyDatasetMeta,
+  type ApifyRunMeta,
+  type FacebookPostItem,
+} from '../lib/facebookService';
 import {
   ResponsiveContainer,
   LineChart,
@@ -35,7 +48,15 @@ import {
   CartesianGrid,
 } from 'recharts';
 
-export function SentimentDashboardView() {
+interface SentimentDashboardViewProps {
+  apifyEnabled?: boolean;
+  onOpenSettings?: () => void;
+}
+
+export function SentimentDashboardView({
+  apifyEnabled = true,
+  onOpenSettings,
+}: SentimentDashboardViewProps) {
   const [activeTab, setActiveTab] = useState<'logs' | 'datasets' | 'simulator' | 'community_feed'>('logs');
   const [logs, setLogs] = useState<SentimentLog[]>([]);
   const [datasets, setDatasets] = useState<SentimentDataset[]>([]);
@@ -63,27 +84,271 @@ export function SentimentDashboardView() {
   const [newNeuKeyword, setNewNeuKeyword] = useState('');
   const [savingDataset, setSavingDataset] = useState(false);
 
-  // Facebook Community Feed state
+  // Apify Community Feed state
   const [facebookPosts, setFacebookPosts] = useState<FacebookPostItem[]>([]);
+  const [apifyDatasets, setApifyDatasets] = useState<ApifyDatasetMeta[]>([]);
+  const [apifyRuns, setApifyRuns] = useState<ApifyRunMeta[]>([]);
+  const [selectedApifyDataset, setSelectedApifyDataset] = useState<string>('all');
   const [loadingFbPosts, setLoadingFbPosts] = useState(false);
+  const [runningApify, setRunningApify] = useState(false);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [activeRunStatus, setActiveRunStatus] = useState<string | null>(null);
+  const [apifyConfigured, setApifyConfigured] = useState<boolean>(true);
+  const [apifyStatusMsg, setApifyStatusMsg] = useState<string | null>(null);
+  const [apifyActorId, setApifyActorId] = useState<string>('apify~facebook-search-scraper');
+  const [apifyMode, setApifyMode] = useState<'search' | 'page'>('search');
+  const [apifySearchTerm, setApifySearchTerm] = useState('Mansaka');
+  const [apifyPageUrl, setApifyPageUrl] = useState('');
+  const [apifyLimit, setApifyLimit] = useState<number | 'all'>(50);
+  const [feedSearchQuery, setFeedSearchQuery] = useState('');
+  const [visibleFeedCount, setVisibleFeedCount] = useState(50);
   const [analyzingPostId, setAnalyzingPostId] = useState<string | null>(null);
 
-  const loadFacebookPosts = async () => {
+  const pollTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const filteredFacebookPosts = useMemo(() => {
+    const q = feedSearchQuery.trim().toLowerCase();
+    if (!q) return facebookPosts;
+    return facebookPosts.filter(
+      (post) =>
+        post.author.toLowerCase().includes(q) ||
+        post.message.toLowerCase().includes(q) ||
+        (post.permalink_url && post.permalink_url.toLowerCase().includes(q))
+    );
+  }, [facebookPosts, feedSearchQuery]);
+
+  const visibleFacebookPosts = useMemo(
+    () => filteredFacebookPosts.slice(0, visibleFeedCount),
+    [filteredFacebookPosts, visibleFeedCount]
+  );
+
+  const datasetSourceOptions = useMemo(() => {
+    const runsByDataset = new Map<string, ApifyRunMeta>();
+    for (const r of apifyRuns) {
+      if (r.defaultDatasetId && !runsByDataset.has(r.defaultDatasetId)) {
+        runsByDataset.set(r.defaultDatasetId, r);
+      }
+    }
+
+    const options: Array<{ id: string; label: string; itemCount: number }> = [];
+    const seen = new Set<string>();
+
+    for (const r of apifyRuns) {
+      if (!r.defaultDatasetId || seen.has(r.defaultDatasetId)) continue;
+      seen.add(r.defaultDatasetId);
+      const count = r.itemCount ?? 0;
+      const dateStr = r.startedAt
+        ? new Date(r.startedAt).toLocaleString([], {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : '';
+      const shortAct = r.actId ? r.actId.split('/').pop()?.split('~').pop() || r.actId : 'Run';
+      options.push({
+        id: r.defaultDatasetId,
+        label: `Run${dateStr ? ` ${dateStr}` : ''} · ${shortAct} · ${r.status} (${count} items)`,
+        itemCount: count,
+      });
+    }
+
+    for (const ds of apifyDatasets) {
+      if (!ds.id || seen.has(ds.id)) continue;
+      seen.add(ds.id);
+      const dateStr = ds.createdAt
+        ? new Date(ds.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })
+        : '';
+      options.push({
+        id: ds.id,
+        label: `${ds.name || ds.id}${dateStr ? ` (${dateStr})` : ''} (${ds.itemCount} items)`,
+        itemCount: ds.itemCount,
+      });
+    }
+
+    return options;
+  }, [apifyDatasets, apifyRuns]);
+
+  const loadCachedApifyFeed = async (
+    modeOverride?: 'search' | 'page',
+    datasetOverride?: string
+  ) => {
+    if (!apifyEnabled) {
+      setFacebookPosts([]);
+      setApifyDatasets([]);
+      setApifyRuns([]);
+      setApifyStatusMsg(null);
+      return;
+    }
+    const mode = modeOverride ?? apifyMode;
+    const datasetId = datasetOverride ?? selectedApifyDataset;
     setLoadingFbPosts(true);
     setError(null);
     try {
-      const posts = await fetchMansakaFacebookPosts();
-      setFacebookPosts(posts);
+      const [feedRes, datasetsRes] = await Promise.all([
+        fetchCachedApifyPosts(mode, datasetId),
+        fetchApifyDatasets().catch(() => ({
+          configured: true,
+          datasets: [] as ApifyDatasetMeta[],
+          runs: [] as ApifyRunMeta[],
+        })),
+      ]);
+      if (!isMountedRef.current) return;
+      setApifyConfigured(feedRes.configured);
+      setApifyActorId(feedRes.actorId);
+      setFacebookPosts(feedRes.posts);
+      setApifyDatasets(datasetsRes.datasets);
+      setApifyRuns(datasetsRes.runs);
+      setVisibleFeedCount(50);
+      setApifyStatusMsg(feedRes.message ?? null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch Facebook posts.');
+      if (!isMountedRef.current) return;
+      setError(err instanceof Error ? err.message : 'Failed to load Apify datasets.');
     } finally {
-      setLoadingFbPosts(false);
+      if (isMountedRef.current) {
+        setLoadingFbPosts(false);
+      }
+    }
+  };
+
+  const handleAbortApifyRun = async () => {
+    if (!activeRunId) return;
+    const runToAbort = activeRunId;
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    try {
+      await abortApifyRun(runToAbort);
+      if (!isMountedRef.current) return;
+      setApifyStatusMsg('Apify actor run aborted.');
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setError(err instanceof Error ? err.message : 'Failed to abort Apify run.');
+    } finally {
+      if (isMountedRef.current) {
+        setRunningApify(false);
+        setActiveRunId(null);
+        setActiveRunStatus(null);
+      }
+    }
+  };
+
+  const handleRunApifyScraper = async () => {
+    if (!apifyEnabled) {
+      setError('Apify scraper integration is currently disabled in System Settings.');
+      return;
+    }
+    if (apifyMode === 'page' && !apifyPageUrl.trim()) {
+      setError('Please enter a public Facebook Page URL to scrape.');
+      return;
+    }
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+
+    setRunningApify(true);
+    setError(null);
+    setApifyStatusMsg(null);
+
+    try {
+      const startRes = await startApifyFacebookRun(
+        apifyMode === 'page'
+          ? { pageUrl: apifyPageUrl.trim(), resultsLimit: apifyLimit }
+          : { searchTerm: apifySearchTerm.trim() || 'Mansaka', resultsLimit: apifyLimit }
+      );
+      if (!isMountedRef.current) return;
+      setApifyConfigured(true);
+      setApifyActorId(startRes.actorId);
+      setActiveRunId(startRes.runId);
+      setActiveRunStatus(startRes.status);
+
+      const pollLoop = async (runId: string) => {
+        pollTimerRef.current = null;
+        try {
+          const statusRes = await pollApifyRun(runId);
+          if (!isMountedRef.current) return;
+          setActiveRunStatus(statusRes.status);
+
+          if (statusRes.status === 'READY' || statusRes.status === 'RUNNING') {
+            pollTimerRef.current = window.setTimeout(() => {
+              void pollLoop(runId);
+            }, 2500);
+            return;
+          }
+
+          if (statusRes.status === 'SUCCEEDED') {
+            const posts = statusRes.posts ?? [];
+            setFacebookPosts(posts);
+            setVisibleFeedCount(50);
+            if (statusRes.datasetId) {
+              setSelectedApifyDataset(statusRes.datasetId);
+            }
+            const dsRes = await fetchApifyDatasets().catch(() => null);
+            if (isMountedRef.current && dsRes) {
+              setApifyDatasets(dsRes.datasets);
+              setApifyRuns(dsRes.runs);
+            }
+            setSuccessMessage(
+              `Apify actor completed with ${posts.length} post${posts.length === 1 ? '' : 's'}.`
+            );
+            setTimeout(() => {
+              if (isMountedRef.current) setSuccessMessage(null);
+            }, 5000);
+          } else if (statusRes.status === 'ABORTED') {
+            setApifyStatusMsg('Apify actor run was aborted.');
+          } else {
+            setError(
+              `Apify actor run ended with status "${statusRes.status}"${statusRes.statusMessage ? `: ${statusRes.statusMessage}` : '.'}`
+            );
+          }
+        } catch (pollErr) {
+          if (!isMountedRef.current) return;
+          setError(pollErr instanceof Error ? pollErr.message : 'Failed while checking Apify run status.');
+        } finally {
+          if (isMountedRef.current && pollTimerRef.current === null) {
+            setRunningApify(false);
+            setActiveRunId(null);
+            setActiveRunStatus(null);
+          }
+        }
+      };
+
+      pollTimerRef.current = window.setTimeout(() => {
+        void pollLoop(startRes.runId);
+      }, 2500);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setError(err instanceof Error ? err.message : 'Failed to start Apify Facebook scraper.');
+      setRunningApify(false);
+      setActiveRunId(null);
+      setActiveRunStatus(null);
     }
   };
 
   useEffect(() => {
-    loadFacebookPosts();
-  }, []);
+    if (apifyEnabled) {
+      void loadCachedApifyFeed('search', selectedApifyDataset);
+    } else {
+      setFacebookPosts([]);
+      setApifyDatasets([]);
+      setApifyRuns([]);
+      setApifyStatusMsg(null);
+    }
+  }, [apifyEnabled]);
 
   const handleAnalyzeFacebookPost = async (post: FacebookPostItem) => {
     setAnalyzingPostId(post.id);
@@ -126,7 +391,7 @@ export function SentimentDashboardView() {
         detectedSentiment: detected,
         confidenceScore: Number(confidence.toFixed(2)),
         languageClassification: 'Mansaka / Facebook',
-        modelUsed: 'facebook-graph-api-ensemble',
+        modelUsed: 'apify-facebook-ensemble',
         userEmail: post.author,
       });
 
@@ -414,7 +679,7 @@ export function SentimentDashboardView() {
                 : 'text-cream-text2 hover:text-cream-text'
             }`}
           >
-            Community Feed ({facebookPosts.length})
+            {apifyEnabled ? `Community Feed (${facebookPosts.length})` : 'Community Feed (Off)'}
           </button>
         </div>
       </div>
@@ -434,7 +699,7 @@ export function SentimentDashboardView() {
       )}
 
       {/* Summary Metric Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="brand-card p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-cream-text2">Total Analyzed</span>
@@ -478,18 +743,28 @@ export function SentimentDashboardView() {
 
         <div className="brand-card p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-cream-text2">Negative / Neutral</span>
+            <span className="text-xs font-bold uppercase tracking-wider text-cream-text2">Negative Sentiment</span>
             <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-semantic-red/10 text-semantic-red-dark">
-              <AlertCircle className="h-5 w-5" />
+              <Frown className="h-5 w-5" />
             </div>
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-display text-2xl font-bold text-semantic-red-dark">{negativePct}%</span>
-            <span className="text-xs text-cream-text2">Neg</span>
-            <span className="font-display text-2xl font-bold text-cream-text ml-2">{neutralPct}%</span>
-            <span className="text-xs text-cream-text2">Neu</span>
+          <p className="mt-3 font-display text-3xl font-extrabold text-semantic-red-dark">
+            {loadingLogs ? '...' : `${negativePct}%`}
+          </p>
+          <p className="mt-1 text-xs text-cream-text2">{sentimentCounts.negative} negative texts</p>
+        </div>
+
+        <div className="brand-card p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-cream-text2">Neutral Sentiment</span>
+            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-gold-500/10 text-gold-700">
+              <Meh className="h-5 w-5" />
+            </div>
           </div>
-          <p className="mt-1 text-xs text-cream-text2">{sentimentCounts.negative} neg / {sentimentCounts.neutral} neu</p>
+          <p className="mt-3 font-display text-3xl font-extrabold text-gold-700">
+            {loadingLogs ? '...' : `${neutralPct}%`}
+          </p>
+          <p className="mt-1 text-xs text-cream-text2">{sentimentCounts.neutral} neutral texts</p>
         </div>
       </div>
 
@@ -1021,72 +1296,328 @@ export function SentimentDashboardView() {
         </div>
       )}
 
-      {/* Tab 4: Community Feed (Facebook Graph API / Mansaka Posts) */}
+      {/* Tab 4: Community Feed (Apify Facebook Scraper) */}
       {activeTab === 'community_feed' && (
         <div className="brand-card space-y-6 p-6">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-cream-border pb-4">
             <div>
               <h3 className="font-display text-lg font-bold text-cream-text flex items-center gap-2">
                 <Globe className="h-5 w-5 text-forest-600" />
-                <span>Mansaka Community Feed (Facebook Graph API)</span>
+                <span>Mansaka Community Feed (Apify Actor)</span>
               </h3>
               <p className="text-xs text-cream-text2">
-                Fetch public posts tagged with Mansaka, evaluate sentiment polarity, and log results in real-time.
+                Load full Apify datasets or run <code className="font-mono">{apifyActorId}</code>, evaluate sentiment polarity, and log results to Firestore.
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => loadFacebookPosts()}
-                disabled={loadingFbPosts}
-                className="brand-btn-secondary inline-flex items-center gap-2 px-4 py-2 text-xs font-bold"
-              >
-                <RefreshCw className={`h-4 w-4 ${loadingFbPosts ? 'animate-spin' : ''}`} />
-                <span>{loadingFbPosts ? 'Fetching Posts...' : 'Refresh Feed'}</span>
-              </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {apifyEnabled ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void loadCachedApifyFeed()}
+                    disabled={loadingFbPosts || runningApify}
+                    className="brand-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingFbPosts ? 'animate-spin' : ''}`} />
+                    <span>{loadingFbPosts ? 'Loading Datasets...' : 'Fetch Datasets'}</span>
+                  </button>
+                  {runningApify && activeRunId && (
+                    <button
+                      type="button"
+                      onClick={() => void handleAbortApifyRun()}
+                      className="inline-flex items-center gap-1.5 rounded-[12px] border border-semantic-red/40 bg-semantic-red-tint px-3.5 py-2 text-xs font-bold text-semantic-red-dark transition hover:bg-semantic-red/15"
+                    >
+                      <Square className="h-3.5 w-3.5" />
+                      <span>Abort Run ({activeRunStatus ?? 'RUNNING'})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleRunApifyScraper()}
+                    disabled={runningApify || !apifyConfigured}
+                    className="brand-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50"
+                  >
+                    <Sparkles className={`h-3.5 w-3.5 text-gold-400 ${runningApify ? 'animate-pulse' : ''}`} />
+                    <span>
+                      {runningApify
+                        ? `Running (${activeRunStatus ?? 'STARTING'})...`
+                        : 'Run Apify Scraper'}
+                    </span>
+                  </button>
+                </>
+              ) : (
+                onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="brand-btn-primary px-4 py-2 text-xs font-bold"
+                  >
+                    Enable in System Settings
+                  </button>
+                )
+              )}
             </div>
           </div>
 
+          {!apifyEnabled ? (
+            <div className="rounded-[16px] border border-cream-border bg-cream-tint/50 p-6 text-center space-y-3">
+              <p className="font-display text-base font-bold text-cream-text">
+                Apify Scraper Integration is Disabled
+              </p>
+              <p className="mx-auto max-w-md text-xs leading-relaxed text-cream-text2">
+                Live Facebook community scraping has been turned off in System Settings. Re-enable the Apify scraper toggle to fetch and analyze community posts.
+              </p>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="brand-btn-secondary px-4 py-2 text-xs font-bold"
+                >
+                  Open System Settings
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {!apifyConfigured && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-gold-400/60 bg-gold-50 p-4 text-xs text-gold-900">
+                  <div className="space-y-1">
+                    <p className="font-bold text-sm">Apify Token Required</p>
+                    <p className="leading-relaxed">
+                      Configure <code className="font-mono font-bold">APIFY_TOKEN</code> in <strong>System Settings</strong> (or server environment secrets) to run live Facebook scraping.
+                    </p>
+                  </div>
+                  {onOpenSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      className="brand-btn-primary shrink-0 px-3.5 py-2 text-xs font-bold"
+                    >
+                      Configure in Settings
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {apifyConfigured && apifyStatusMsg && facebookPosts.length === 0 && (
+                <div className="rounded-[16px] border border-cream-border bg-cream-tint/50 p-4 text-xs text-cream-text2">
+                  {apifyStatusMsg}
+                </div>
+              )}
+
+          {/* Scraper Mode, Dataset Source & Parameters */}
+          <div className="grid grid-cols-1 gap-3 rounded-[16px] border border-cream-border bg-cream-tint/40 p-4 sm:grid-cols-12">
+            <div className="sm:col-span-4">
+              <label htmlFor="apify-dataset-source" className="block text-[11px] font-extrabold uppercase tracking-wider text-cream-text2">
+                Dataset Source
+              </label>
+              <select
+                id="apify-dataset-source"
+                value={selectedApifyDataset}
+                onChange={(e) => {
+                  const nextDataset = e.target.value;
+                  setSelectedApifyDataset(nextDataset);
+                  void loadCachedApifyFeed(apifyMode, nextDataset);
+                }}
+                disabled={loadingFbPosts || runningApify}
+                className="brand-input mt-1 w-full px-3 py-2 text-xs font-semibold"
+              >
+                <option value="all">
+                  All Runs &amp; Datasets ({apifyDatasets.reduce((sum, d) => sum + d.itemCount, 0)} raw items)
+                </option>
+                <option value="last">Latest Actor Run</option>
+                {datasetSourceOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="apify-mode" className="block text-[11px] font-extrabold uppercase tracking-wider text-cream-text2">
+                Scraper Mode
+              </label>
+              <select
+                id="apify-mode"
+                value={apifyMode}
+                onChange={(e) => {
+                  const next = e.target.value as 'search' | 'page';
+                  setApifyMode(next);
+                }}
+                className="brand-input mt-1 w-full px-3 py-2 text-xs font-semibold"
+              >
+                <option value="search">Keyword Search</option>
+                <option value="page">Public Page URL</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-4">
+              {apifyMode === 'search' ? (
+                <>
+                  <label htmlFor="apify-search" className="block text-[11px] font-extrabold uppercase tracking-wider text-cream-text2">
+                    Facebook Search Keyword
+                  </label>
+                  <input
+                    id="apify-search"
+                    type="text"
+                    value={apifySearchTerm}
+                    onChange={(e) => setApifySearchTerm(e.target.value)}
+                    placeholder="e.g., Mansaka"
+                    className="brand-input mt-1 w-full px-3 py-2 text-xs"
+                  />
+                </>
+              ) : (
+                <>
+                  <label htmlFor="apify-page-url" className="block text-[11px] font-extrabold uppercase tracking-wider text-cream-text2">
+                    Public Facebook Page / Group URL
+                  </label>
+                  <input
+                    id="apify-page-url"
+                    type="url"
+                    value={apifyPageUrl}
+                    onChange={(e) => setApifyPageUrl(e.target.value)}
+                    placeholder="https://www.facebook.com/your-community-page"
+                    className="brand-input mt-1 w-full px-3 py-2 text-xs"
+                  />
+                </>
+              )}
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="apify-limit" className="block text-[11px] font-extrabold uppercase tracking-wider text-cream-text2">
+                Scrape Limit
+              </label>
+              <select
+                id="apify-limit"
+                value={apifyLimit}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setApifyLimit(val === 'all' ? 'all' : Number(val));
+                }}
+                className="brand-input mt-1 w-full px-3 py-2 text-xs font-semibold"
+              >
+                <option value={10}>10 posts</option>
+                <option value={25}>25 posts</option>
+                <option value={50}>50 posts</option>
+                <option value={100}>100 posts</option>
+                <option value={250}>250 posts</option>
+                <option value={500}>500 posts</option>
+                <option value="all">All (Max Available)</option>
+              </select>
+            </div>
+          </div>
+
+          {facebookPosts.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-[220px] max-w-md">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" />
+                <input
+                  type="text"
+                  value={feedSearchQuery}
+                  onChange={(e) => {
+                    setFeedSearchQuery(e.target.value);
+                    setVisibleFeedCount(50);
+                  }}
+                  placeholder="Filter loaded posts by author or text..."
+                  className="brand-input w-full py-2 pl-8 pr-3 text-xs"
+                />
+              </div>
+              <p className="text-xs font-semibold text-cream-text2">
+                Showing {visibleFacebookPosts.length} of {filteredFacebookPosts.length} post
+                {filteredFacebookPosts.length === 1 ? '' : 's'}
+                {feedSearchQuery.trim() && filteredFacebookPosts.length !== facebookPosts.length
+                  ? ` (${facebookPosts.length} total loaded)`
+                  : ''}
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-4">
-            {facebookPosts.length === 0 ? (
+            {visibleFacebookPosts.length === 0 ? (
               <div className="p-12 text-center text-sm text-cream-text2">
-                {loadingFbPosts ? 'Connecting to Facebook Graph API...' : 'No public posts found.'}
+                {runningApify
+                  ? `Running Apify Facebook scraper (${activeRunStatus ?? 'STARTING'})... Large scrapes may take 1–3 minutes.`
+                  : loadingFbPosts
+                    ? 'Fetching paginated Apify datasets...'
+                    : facebookPosts.length > 0
+                      ? 'No posts match your filter query.'
+                      : 'No scraped posts loaded yet. Click "Run Apify Scraper" to fetch live public posts.'}
               </div>
             ) : (
-              facebookPosts.map((post) => (
-                <div key={post.id} className="rounded-[18px] border border-cream-border bg-cream-surface p-5 space-y-3 shadow-xs hover:border-forest-500/40 transition-colors">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-forest-500/10 font-bold text-forest-700 text-xs">
-                        {post.author.charAt(0)}
+              <>
+                {visibleFacebookPosts.map((post, idx) => (
+                  <div key={`${post.id}_${post.datasetId ?? 'ds'}_${idx}`} className="rounded-[18px] border border-cream-border bg-cream-surface p-5 space-y-3 shadow-xs hover:border-forest-500/40 transition-colors">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-forest-500/10 font-bold text-forest-700 text-xs">
+                          {post.author.charAt(0).toUpperCase()}
+                        </div>
+                        <div>
+                          <h4 className="text-xs font-bold text-cream-text">{post.author}</h4>
+                          <span className="text-[11px] text-cream-text3">
+                            {new Date(post.created_time).toLocaleString()}
+                          </span>
+                        </div>
                       </div>
-                      <div>
-                        <h4 className="text-xs font-bold text-cream-text">{post.author}</h4>
-                        <span className="text-[11px] text-cream-text3">
-                          {new Date(post.created_time).toLocaleString()}
-                        </span>
+
+                      <div className="flex items-center gap-2">
+                        {post.permalink_url && (
+                          <a
+                            href={post.permalink_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="brand-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 text-xs"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>View Post</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleAnalyzeFacebookPost(post)}
+                          disabled={analyzingPostId === post.id}
+                          className="brand-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs disabled:opacity-50"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 text-gold-400" />
+                          <span>{analyzingPostId === post.id ? 'Analyzing...' : 'Analyze & Log Sentiment'}</span>
+                        </button>
                       </div>
                     </div>
 
+                    <p className="text-sm text-cream-text leading-relaxed bg-cream-tint/40 p-3.5 rounded-[12px]">
+                      "{post.message}"
+                    </p>
+
+                    {(post.likesCount !== undefined ||
+                      post.commentsCount !== undefined ||
+                      post.sharesCount !== undefined) && (
+                      <div className="flex flex-wrap items-center gap-4 text-[11px] font-semibold text-cream-text2">
+                        {post.likesCount !== undefined && <span>{post.likesCount} likes</span>}
+                        {post.commentsCount !== undefined && <span>{post.commentsCount} comments</span>}
+                        {post.sharesCount !== undefined && <span>{post.sharesCount} shares</span>}
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                {visibleFeedCount < filteredFacebookPosts.length && (
+                  <div className="flex justify-center pt-2">
                     <button
                       type="button"
-                      onClick={() => handleAnalyzeFacebookPost(post)}
-                      disabled={analyzingPostId === post.id}
-                      className="brand-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs disabled:opacity-50"
+                      onClick={() => setVisibleFeedCount((prev) => prev + 50)}
+                      className="brand-btn-secondary px-5 py-2 text-xs font-bold"
                     >
-                      <Sparkles className="h-3.5 w-3.5 text-gold-400" />
-                      <span>{analyzingPostId === post.id ? 'Analyzing...' : 'Analyze & Log Sentiment'}</span>
+                      Show 50 More ({filteredFacebookPosts.length - visibleFeedCount} remaining)
                     </button>
                   </div>
-
-                  <p className="text-sm text-cream-text leading-relaxed bg-cream-tint/40 p-3.5 rounded-[12px]">
-                    "{post.message}"
-                  </p>
-                </div>
-              ))
+                )}
+              </>
             )}
           </div>
+            </>
+          )}
         </div>
       )}
     </div>

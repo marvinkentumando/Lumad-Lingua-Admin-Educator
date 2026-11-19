@@ -111,8 +111,8 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     subtitle: 'Read completed lesson histories, star ratings, and mastery telemetry.',
   },
   system_settings: {
-    title: 'Algorithm Settings',
-    subtitle: 'Configure the Mansaka pronunciation scoring algorithm and sentiment analysis model.',
+    title: 'System & Integration Settings',
+    subtitle: 'Configure the Mansaka pronunciation algorithm, sentiment analysis model, and Apify scraper integration.',
   },
   sentiment_dashboard: {
     title: 'Sentiment Dashboard & Dictionaries',
@@ -343,11 +343,11 @@ export default function App() {
   }, [adminRole]);
 
   const handleSaveSettings = async (
-    next: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel'>
+    next: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel' | 'apifyEnabled'>
   ) => {
     try {
       await saveAppSettings(next);
-      showToast('Algorithm settings saved.');
+      showToast('System settings saved.');
     } catch (err) {
       const parsed = parseErrorMessage(err);
       setError(parsed.message);
@@ -1095,7 +1095,10 @@ export default function App() {
                 )}
 
                 {activeSection === 'sentiment_dashboard' && activeRole === 'admin' && (
-                  <SentimentDashboardView />
+                  <SentimentDashboardView
+                    apifyEnabled={appSettings.apifyEnabled}
+                    onOpenSettings={() => handleNavigate('system_settings')}
+                  />
                 )}
               </>
             )

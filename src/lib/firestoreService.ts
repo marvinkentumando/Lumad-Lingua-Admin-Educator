@@ -1307,6 +1307,7 @@ const VALID_SENTIMENT_MODELS = new Set<SentimentAnalysisModel>([
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   pronunciationAlgorithm: 'dtw_hmm',
   sentimentAnalysisModel: 'ensemble',
+  apifyEnabled: true,
   existsInFirestore: false,
 };
 
@@ -1344,6 +1345,7 @@ function mapAppSettingsDoc(data: DocumentData | undefined, exists: boolean): App
     sentimentAnalysisModel: VALID_SENTIMENT_MODELS.has(rawModel as SentimentAnalysisModel)
       ? (rawModel as SentimentAnalysisModel)
       : 'ensemble',
+    apifyEnabled: typeof data.apifyEnabled === 'boolean' ? data.apifyEnabled : true,
     updatedAt,
     updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
     existsInFirestore: true,
@@ -1380,7 +1382,7 @@ export async function fetchAppSettings(): Promise<AppSettings> {
 }
 
 export async function saveAppSettings(
-  settings: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel'>
+  settings: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel' | 'apifyEnabled'>
 ): Promise<void> {
   try {
     const ref = doc(db, 'system_config', 'app_settings');
@@ -1389,6 +1391,7 @@ export async function saveAppSettings(
       {
         pronunciationAlgorithm: settings.pronunciationAlgorithm,
         sentimentAnalysisModel: settings.sentimentAnalysisModel,
+        apifyEnabled: settings.apifyEnabled,
         updatedAt: serverTimestamp(),
         updatedBy: auth.currentUser?.email ?? 'admin',
       },

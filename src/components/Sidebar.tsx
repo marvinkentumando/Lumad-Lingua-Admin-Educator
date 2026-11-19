@@ -133,7 +133,7 @@ export function Sidebar({
             items: [
               {
                 id: 'system_settings',
-                label: 'Algorithm Settings',
+                label: 'System Settings',
                 icon: SlidersHorizontal,
               },
               {
