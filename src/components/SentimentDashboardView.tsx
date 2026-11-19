@@ -5,7 +5,9 @@ import {
   BarChart2,
   CheckCircle2,
   Database,
+  Download,
   ExternalLink,
+  FileText,
   Filter,
   Frown,
   Globe,
@@ -18,10 +20,17 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import type { SentimentDataset, SentimentLog, SentimentType } from '../types/lumad';
+import type {
+  SentimentAnalysisModel,
+  SentimentDataset,
+  SentimentLog,
+  SentimentType,
+} from '../types/lumad';
 import {
   fetchSentimentDatasets,
   logSentimentResult,
@@ -48,13 +57,205 @@ import {
   CartesianGrid,
 } from 'recharts';
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function countKeywordMatches(text: string, keywords: string[] | undefined): number {
+  if (!keywords || keywords.length === 0 || !text.trim()) return 0;
+  let score = 0;
+  for (const rawKw of keywords) {
+    const kw = rawKw.trim();
+    if (!kw) continue;
+    try {
+      const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(kw)}(?![\\p{L}\\p{N}_])`, 'giu');
+      const matches = text.match(pattern);
+      if (matches && matches.length > 0) {
+        score += kw.includes(' ') ? matches.length * 1.5 : matches.length;
+      }
+    } catch {
+      const lower = text.toLowerCase();
+      if (lower.includes(kw.toLowerCase())) score += 1;
+    }
+  }
+  return score;
+}
+
+function classifySentimentText(
+  text: string,
+  dataset: SentimentDataset | undefined,
+  model: SentimentAnalysisModel
+): { detected: SentimentType; confidence: number } {
+  const posScore = countKeywordMatches(text, dataset?.keywordsPositive);
+  const negScore = countKeywordMatches(text, dataset?.keywordsNegative);
+  const neuScore = countKeywordMatches(text, dataset?.keywordsNeutral);
+
+  const margin = Math.abs(posScore - negScore);
+  const totalSignal = posScore + negScore + neuScore;
+
+  let detected: SentimentType = 'neutral';
+  if (posScore > negScore) {
+    detected = 'positive';
+  } else if (negScore > posScore) {
+    detected = 'negative';
+  }
+
+  let confidence = 0.72;
+  if (detected === 'neutral') {
+    const base = model === 'naive_bayes' ? 0.68 : model === 'svm' ? 0.7 : 0.72;
+    confidence = Math.min(0.95, base + Math.min(neuScore, 6) * 0.035);
+  } else if (model === 'naive_bayes') {
+    const ratio = totalSignal > 0 ? margin / totalSignal : 0.5;
+    confidence = Math.min(0.98, 0.68 + ratio * 0.25 + Math.min(margin, 4) * 0.02);
+  } else if (model === 'svm') {
+    confidence = Math.min(0.99, 0.72 + Math.min(margin, 5) * 0.055);
+  } else if (model === 'bilstm') {
+    confidence = Math.min(0.98, 0.74 + Math.min(margin, 4) * 0.05 + Math.min(totalSignal, 6) * 0.01);
+  } else {
+    confidence = Math.min(0.98, 0.73 + Math.min(margin, 5) * 0.05);
+  }
+
+  return {
+    detected,
+    confidence: Number(confidence.toFixed(2)),
+  };
+}
+
+function makePostLogSignature(author: string, message: string): string {
+  return `${author.trim().toLowerCase()}::${message.trim().slice(0, 180).toLowerCase()}`;
+}
+
+function parseKeywordTokens(rawText: string): string[] {
+  const trimmed = rawText.trim();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return Array.from(
+          new Set(
+            parsed
+              .map((item) => String(item ?? '').trim().toLowerCase())
+              .filter(Boolean)
+          )
+        );
+      }
+    } catch {
+      // fallback to delimiter splitting
+    }
+  }
+
+  const tokens = rawText
+    .split(/[\r\n,;\t]+/)
+    .map((t) => t.replace(/["']/g, '').trim().toLowerCase())
+    .filter((t) => t.length > 0 && !t.startsWith('#'));
+
+  return Array.from(new Set(tokens));
+}
+
+interface ParsedFullDictionary {
+  name?: string;
+  description?: string;
+  positive?: string[];
+  negative?: string[];
+  neutral?: string[];
+}
+
+function parseFullDictionaryFile(rawText: string): ParsedFullDictionary | null {
+  const trimmed = rawText.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>;
+      const toArr = (val: unknown): string[] => {
+        if (Array.isArray(val)) {
+          return val.map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+        }
+        if (typeof val === 'string') {
+          return parseKeywordTokens(val);
+        }
+        return [];
+      };
+
+      const pos = toArr(obj.keywordsPositive ?? obj.positive ?? obj.pos);
+      const neg = toArr(obj.keywordsNegative ?? obj.negative ?? obj.neg);
+      const neu = toArr(obj.keywordsNeutral ?? obj.neutral ?? obj.neu);
+
+      if (pos.length > 0 || neg.length > 0 || neu.length > 0) {
+        return {
+          name: typeof obj.name === 'string' ? obj.name.trim() : undefined,
+          description: typeof obj.description === 'string' ? obj.description.trim() : undefined,
+          positive: Array.from(new Set(pos)),
+          negative: Array.from(new Set(neg)),
+          neutral: Array.from(new Set(neu)),
+        };
+      }
+    } catch {
+      // not a JSON dictionary
+    }
+  }
+
+  const lines = trimmed.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length > 1) {
+    const headerLower = lines[0].toLowerCase();
+    if (
+      headerLower.includes('category') ||
+      headerLower.includes('sentiment') ||
+      headerLower.includes('polarity')
+    ) {
+      const pos: string[] = [];
+      const neg: string[] = [];
+      const neu: string[] = [];
+      for (let i = 1; i < lines.length; i += 1) {
+        const parts = lines[i].split(',').map((p) => p.replace(/["']/g, '').trim());
+        if (parts.length >= 2) {
+          const kw = parts[0].toLowerCase();
+          const cat = parts[1].toLowerCase();
+          if (cat.includes('pos')) pos.push(kw);
+          else if (cat.includes('neg')) neg.push(kw);
+          else if (cat.includes('neu')) neu.push(kw);
+        }
+      }
+      if (pos.length > 0 || neg.length > 0 || neu.length > 0) {
+        return {
+          positive: Array.from(new Set(pos)),
+          negative: Array.from(new Set(neg)),
+          neutral: Array.from(new Set(neu)),
+        };
+      }
+    }
+
+    if (
+      headerLower.includes('positive') &&
+      (headerLower.includes('negative') || headerLower.includes('neutral'))
+    ) {
+      const pos: string[] = [];
+      const neg: string[] = [];
+      const neu: string[] = [];
+      for (let i = 1; i < lines.length; i += 1) {
+        const parts = lines[i].split(',').map((p) => p.replace(/["']/g, '').trim().toLowerCase());
+        if (parts[0]) pos.push(parts[0]);
+        if (parts[1]) neg.push(parts[1]);
+        if (parts[2]) neu.push(parts[2]);
+      }
+      return {
+        positive: Array.from(new Set(pos)),
+        negative: Array.from(new Set(neg)),
+        neutral: Array.from(new Set(neu)),
+      };
+    }
+  }
+
+  return null;
+}
+
 interface SentimentDashboardViewProps {
   apifyEnabled?: boolean;
+  sentimentModel?: SentimentAnalysisModel;
   onOpenSettings?: () => void;
 }
 
 export function SentimentDashboardView({
   apifyEnabled = true,
+  sentimentModel = 'ensemble',
   onOpenSettings,
 }: SentimentDashboardViewProps) {
   const [activeTab, setActiveTab] = useState<'logs' | 'datasets' | 'simulator' | 'community_feed'>('logs');
@@ -83,6 +284,12 @@ export function SentimentDashboardView({
   const [newNegKeyword, setNewNegKeyword] = useState('');
   const [newNeuKeyword, setNewNeuKeyword] = useState('');
   const [savingDataset, setSavingDataset] = useState(false);
+
+  // Bulk Upload / Paste Modal state
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkModalCategory, setBulkModalCategory] = useState<'positive' | 'negative' | 'neutral'>('positive');
+  const [bulkModalText, setBulkModalText] = useState('');
+  const [bulkModalMode, setBulkModalMode] = useState<'append' | 'replace'>('append');
 
   // Apify Community Feed state
   const [facebookPosts, setFacebookPosts] = useState<FacebookPostItem[]>([]);
@@ -350,53 +557,52 @@ export function SentimentDashboardView({
     }
   }, [apifyEnabled]);
 
+  const loggedPostSignatures = useMemo(() => {
+    const set = new Set<string>();
+    for (const log of logs) {
+      const txt = log.text ?? log.inputText ?? '';
+      const author = log.userEmail ?? '';
+      if (txt && author) {
+        set.add(makePostLogSignature(author, txt));
+      }
+    }
+    return set;
+  }, [logs]);
+
   const handleAnalyzeFacebookPost = async (post: FacebookPostItem) => {
+    const sig = makePostLogSignature(post.author, post.message);
+    if (loggedPostSignatures.has(sig)) {
+      setSuccessMessage(`Post by "${post.author}" is already logged in Firestore.`);
+      setTimeout(() => {
+        if (isMountedRef.current) setSuccessMessage(null);
+      }, 3000);
+      return;
+    }
+
     setAnalyzingPostId(post.id);
     setError(null);
     try {
-      const textLower = post.message.toLowerCase();
       const dataset = editingDataset ?? datasets[0];
-
-      let posMatches = 0;
-      let negMatches = 0;
-      let neuMatches = 0;
-
-      dataset?.keywordsPositive?.forEach((k) => {
-        if (textLower.includes(k.toLowerCase())) posMatches++;
-      });
-      dataset?.keywordsNegative?.forEach((k) => {
-        if (textLower.includes(k.toLowerCase())) negMatches++;
-      });
-      dataset?.keywordsNeutral?.forEach((k) => {
-        if (textLower.includes(k.toLowerCase())) neuMatches++;
-      });
-
-      let detected: SentimentType = 'neutral';
-      let confidence = 0.8;
-
-      if (posMatches > negMatches && posMatches >= neuMatches) {
-        detected = 'positive';
-        confidence = Math.min(0.98, 0.75 + posMatches * 0.08);
-      } else if (negMatches > posMatches && negMatches >= neuMatches) {
-        detected = 'negative';
-        confidence = Math.min(0.98, 0.75 + negMatches * 0.08);
-      } else {
-        detected = 'neutral';
-        confidence = Math.min(0.95, 0.7 + (posMatches + negMatches + neuMatches) * 0.04);
-      }
+      const { detected, confidence } = classifySentimentText(
+        post.message,
+        dataset,
+        sentimentModel
+      );
 
       await logSentimentResult({
         text: post.message,
         inputText: post.message,
         detectedSentiment: detected,
-        confidenceScore: Number(confidence.toFixed(2)),
+        confidenceScore: confidence,
         languageClassification: 'Mansaka / Facebook',
-        modelUsed: 'apify-facebook-ensemble',
+        modelUsed: `apify-facebook-${sentimentModel}`,
         userEmail: post.author,
       });
 
       setSuccessMessage(`Analyzed post by "${post.author}" as ${detected.toUpperCase()} and logged to Firestore!`);
-      setTimeout(() => setSuccessMessage(null), 4000);
+      setTimeout(() => {
+        if (isMountedRef.current) setSuccessMessage(null);
+      }, 4000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to analyze post.');
     } finally {
@@ -501,7 +707,17 @@ export function SentimentDashboardView({
 
   const positivePct = totalAnalyzed > 0 ? Math.round((sentimentCounts.positive / totalAnalyzed) * 100) : 0;
   const negativePct = totalAnalyzed > 0 ? Math.round((sentimentCounts.negative / totalAnalyzed) * 100) : 0;
-  const neutralPct = totalAnalyzed > 0 ? 100 - positivePct - negativePct : 0;
+  const neutralPct = totalAnalyzed > 0 ? Math.round((sentimentCounts.neutral / totalAnalyzed) * 100) : 0;
+
+  const availableLanguages = useMemo(() => {
+    const langs = new Set<string>(['Mansaka', 'English', 'Cebuano', 'Mansaka / Facebook']);
+    for (const log of logs) {
+      if (log.languageClassification && log.languageClassification.trim()) {
+        langs.add(log.languageClassification.trim());
+      }
+    }
+    return Array.from(langs);
+  }, [logs]);
 
   const trendData = useMemo(() => {
     const map = new Map<string, { date: string; positive: number; negative: number; neutral: number }>();
@@ -548,45 +764,17 @@ export function SentimentDashboardView({
     setSimulating(true);
     setError(null);
     try {
-      const textLower = simText.trim().toLowerCase();
-      const dataset = editingDataset ?? datasets[0];
-
-      let posMatches = 0;
-      let negMatches = 0;
-      let neuMatches = 0;
-
-      dataset?.keywordsPositive?.forEach((k) => {
-        if (textLower.includes(k.toLowerCase())) posMatches++;
-      });
-      dataset?.keywordsNegative?.forEach((k) => {
-        if (textLower.includes(k.toLowerCase())) negMatches++;
-      });
-      dataset?.keywordsNeutral?.forEach((k) => {
-        if (textLower.includes(k.toLowerCase())) neuMatches++;
-      });
-
-      let detected: SentimentType = 'neutral';
-      let confidence = 0.75;
-
-      if (posMatches > negMatches && posMatches >= neuMatches) {
-        detected = 'positive';
-        confidence = Math.min(0.98, 0.7 + posMatches * 0.08);
-      } else if (negMatches > posMatches && negMatches >= neuMatches) {
-        detected = 'negative';
-        confidence = Math.min(0.98, 0.7 + negMatches * 0.08);
-      } else {
-        detected = 'neutral';
-        confidence = Math.min(0.95, 0.65 + (posMatches + negMatches + neuMatches) * 0.04);
-      }
-
       const txt = simText.trim();
+      const dataset = editingDataset ?? datasets[0];
+      const { detected, confidence } = classifySentimentText(txt, dataset, sentimentModel);
+
       const newLog = {
         text: txt,
         inputText: txt,
         detectedSentiment: detected,
-        confidenceScore: Number(confidence.toFixed(2)),
+        confidenceScore: confidence,
         languageClassification: simLang,
-        modelUsed: 'ensemble-live-eval',
+        modelUsed: sentimentModel,
       };
 
       await logSentimentResult(newLog);
@@ -595,7 +783,9 @@ export function SentimentDashboardView({
         createdAt: new Date().toISOString(),
       });
       setSuccessMessage('Sentiment analyzed and logged to Firestore successfully!');
-      setTimeout(() => setSuccessMessage(null), 4000);
+      setTimeout(() => {
+        if (isMountedRef.current) setSuccessMessage(null);
+      }, 4000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Simulation failed.');
     } finally {
@@ -619,6 +809,180 @@ export function SentimentDashboardView({
     } finally {
       setSavingDataset(false);
     }
+  };
+
+  const handleCategoryFileUpload = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    category: 'positive' | 'negative' | 'neutral'
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingDataset) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const text = String(event.target?.result ?? '');
+        const newTokens = parseKeywordTokens(text);
+        if (newTokens.length === 0) {
+          setError(`No valid keywords found in "${file.name}". File should be CSV, TXT, or JSON array.`);
+          return;
+        }
+
+        const categoryKey =
+          category === 'positive'
+            ? 'keywordsPositive'
+            : category === 'negative'
+            ? 'keywordsNegative'
+            : 'keywordsNeutral';
+
+        const currentList = editingDataset[categoryKey] || [];
+        const existingSet = new Set(currentList.map((k) => k.toLowerCase()));
+        const uniqueToAdd = newTokens.filter((k) => !existingSet.has(k));
+        const duplicateCount = newTokens.length - uniqueToAdd.length;
+
+        const updatedList = [...currentList, ...uniqueToAdd];
+
+        setEditingDataset({
+          ...editingDataset,
+          [categoryKey]: updatedList,
+        });
+
+        setError(null);
+        setSuccessMessage(
+          `Imported ${uniqueToAdd.length} ${category} keywords from "${file.name}" (${duplicateCount} duplicates skipped). Click "Save to Firestore" to persist.`
+        );
+        setTimeout(() => setSuccessMessage(null), 6000);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to parse keyword file.');
+      } finally {
+        e.target.value = '';
+      }
+    };
+    reader.onerror = () => {
+      setError(`Failed to read file "${file.name}".`);
+      e.target.value = '';
+    };
+    reader.readAsText(file);
+  };
+
+  const handleFullDictionaryImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingDataset) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const text = String(event.target?.result ?? '');
+        const parsed = parseFullDictionaryFile(text);
+        if (!parsed) {
+          setError(
+            `Unable to parse "${file.name}". Please provide a JSON dataset with keywordsPositive/Negative/Neutral or a CSV with columns (word, sentiment).`
+          );
+          return;
+        }
+
+        const mergeList = (existing: string[] = [], incoming: string[] = []) => {
+          const set = new Set(existing.map((w) => w.toLowerCase()));
+          const added: string[] = [];
+          for (const item of incoming) {
+            const lower = item.toLowerCase();
+            if (!set.has(lower)) {
+              set.add(lower);
+              added.push(lower);
+            }
+          }
+          return { combined: [...existing, ...added], addedCount: added.length };
+        };
+
+        const posRes = mergeList(editingDataset.keywordsPositive, parsed.positive ?? []);
+        const negRes = mergeList(editingDataset.keywordsNegative, parsed.negative ?? []);
+        const neuRes = mergeList(editingDataset.keywordsNeutral, parsed.neutral ?? []);
+
+        setEditingDataset({
+          ...editingDataset,
+          name: parsed.name || editingDataset.name,
+          description: parsed.description || editingDataset.description,
+          keywordsPositive: posRes.combined,
+          keywordsNegative: negRes.combined,
+          keywordsNeutral: neuRes.combined,
+        });
+
+        setError(null);
+        setSuccessMessage(
+          `Imported dictionary from "${file.name}": +${posRes.addedCount} positive, +${negRes.addedCount} negative, +${neuRes.addedCount} neutral. Click "Save to Firestore" to persist.`
+        );
+        setTimeout(() => setSuccessMessage(null), 6000);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to parse dictionary file.');
+      } finally {
+        e.target.value = '';
+      }
+    };
+    reader.onerror = () => {
+      setError(`Failed to read dictionary file "${file.name}".`);
+      e.target.value = '';
+    };
+    reader.readAsText(file);
+  };
+
+  const handleExportDictionary = () => {
+    if (!editingDataset) return;
+    try {
+      const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(editingDataset, null, 2));
+      const downloadAnchor = document.createElement('a');
+      downloadAnchor.setAttribute('href', dataStr);
+      downloadAnchor.setAttribute('download', `${editingDataset.datasetId || 'sentiment-dataset'}-dictionary.json`);
+      document.body.appendChild(downloadAnchor);
+      downloadAnchor.click();
+      downloadAnchor.remove();
+      setSuccessMessage(`Exported ${editingDataset.name} dictionary as JSON.`);
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export dictionary.');
+    }
+  };
+
+  const handleApplyBulkKeywords = () => {
+    if (!editingDataset) return;
+    const tokens = parseKeywordTokens(bulkModalText);
+    if (tokens.length === 0) {
+      setError('Please enter at least one valid keyword.');
+      return;
+    }
+
+    const categoryKey =
+      bulkModalCategory === 'positive'
+        ? 'keywordsPositive'
+        : bulkModalCategory === 'negative'
+        ? 'keywordsNegative'
+        : 'keywordsNeutral';
+
+    let updatedList: string[];
+    let addedCount = 0;
+
+    if (bulkModalMode === 'replace') {
+      updatedList = tokens;
+      addedCount = tokens.length;
+    } else {
+      const currentList = editingDataset[categoryKey] || [];
+      const set = new Set(currentList.map((k) => k.toLowerCase()));
+      const unique = tokens.filter((k) => !set.has(k));
+      updatedList = [...currentList, ...unique];
+      addedCount = unique.length;
+    }
+
+    setEditingDataset({
+      ...editingDataset,
+      [categoryKey]: updatedList,
+    });
+
+    setBulkModalOpen(false);
+    setBulkModalText('');
+    setError(null);
+    setSuccessMessage(
+      `${bulkModalMode === 'replace' ? 'Replaced' : 'Added'} ${addedCount} ${bulkModalCategory} keywords. Click "Save to Firestore" to persist.`
+    );
+    setTimeout(() => setSuccessMessage(null), 5000);
   };
 
   return (
@@ -873,9 +1237,11 @@ export function SentimentDashboardView({
                 className="brand-input px-3.5 py-2 text-sm font-medium"
               >
                 <option value="all">All Languages</option>
-                <option value="Mansaka">Mansaka</option>
-                <option value="English">English</option>
-                <option value="Cebuano">Cebuano</option>
+                {availableLanguages.map((lang) => (
+                  <option key={lang} value={lang}>
+                    {lang}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -1055,7 +1421,7 @@ export function SentimentDashboardView({
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <select
                 value={selectedDatasetId}
                 onChange={(e) => setSelectedDatasetId(e.target.value)}
@@ -1067,6 +1433,31 @@ export function SentimentDashboardView({
                   </option>
                 ))}
               </select>
+
+              <label
+                className="brand-btn-secondary inline-flex cursor-pointer items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
+                title="Import dictionary from JSON file or 2-column CSV (word, sentiment)"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Import Dict</span>
+                <input
+                  type="file"
+                  accept=".json,.csv,.txt"
+                  onChange={handleFullDictionaryImport}
+                  className="hidden"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={handleExportDictionary}
+                disabled={!editingDataset}
+                className="brand-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
+                title="Export current dictionary to JSON"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export JSON</span>
+              </button>
 
               <button
                 type="button"
@@ -1107,11 +1498,40 @@ export function SentimentDashboardView({
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 {/* Positive Keywords */}
                 <div className="rounded-[16px] border border-semantic-green/30 bg-semantic-green/5 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-display text-sm font-bold text-semantic-green flex items-center gap-1.5">
                       <Smile className="h-4 w-4" />
                       <span>Positive Keywords ({editingDataset.keywordsPositive.length})</span>
                     </h4>
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-semantic-green/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-green hover:bg-white transition-colors"
+                        title="Upload positive keywords from CSV, TXT, or JSON file"
+                      >
+                        <Upload className="h-3 w-3" />
+                        <span>Upload</span>
+                        <input
+                          type="file"
+                          accept=".csv,.txt,.json"
+                          onChange={(e) => handleCategoryFileUpload(e, 'positive')}
+                          className="hidden"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBulkModalCategory('positive');
+                          setBulkModalMode('append');
+                          setBulkModalText('');
+                          setBulkModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-[10px] border border-forest-500/30 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-forest-800 hover:bg-white transition-colors"
+                        title="Paste bulk positive keywords"
+                      >
+                        <FileText className="h-3 w-3" />
+                        <span>Paste</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="flex gap-2">
                     <input
@@ -1169,11 +1589,40 @@ export function SentimentDashboardView({
 
                 {/* Negative Keywords */}
                 <div className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/5 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-display text-sm font-bold text-semantic-red-dark flex items-center gap-1.5">
                       <AlertCircle className="h-4 w-4" />
                       <span>Negative Keywords ({editingDataset.keywordsNegative.length})</span>
                     </h4>
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-semantic-red/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-red-dark hover:bg-white transition-colors"
+                        title="Upload negative keywords from CSV, TXT, or JSON file"
+                      >
+                        <Upload className="h-3 w-3" />
+                        <span>Upload</span>
+                        <input
+                          type="file"
+                          accept=".csv,.txt,.json"
+                          onChange={(e) => handleCategoryFileUpload(e, 'negative')}
+                          className="hidden"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBulkModalCategory('negative');
+                          setBulkModalMode('append');
+                          setBulkModalText('');
+                          setBulkModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-[10px] border border-semantic-red/30 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-red-dark hover:bg-white transition-colors"
+                        title="Paste bulk negative keywords"
+                      >
+                        <FileText className="h-3 w-3" />
+                        <span>Paste</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="flex gap-2">
                     <input
@@ -1231,11 +1680,40 @@ export function SentimentDashboardView({
 
                 {/* Neutral Keywords */}
                 <div className="rounded-[16px] border border-gold-500/30 bg-gold-500/5 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-display text-sm font-bold text-gold-700 flex items-center gap-1.5">
                       <BarChart2 className="h-4 w-4" />
                       <span>Neutral Keywords ({editingDataset.keywordsNeutral.length})</span>
                     </h4>
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-gold-500/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-gold-700 hover:bg-white transition-colors"
+                        title="Upload neutral keywords from CSV, TXT, or JSON file"
+                      >
+                        <Upload className="h-3 w-3" />
+                        <span>Upload</span>
+                        <input
+                          type="file"
+                          accept=".csv,.txt,.json"
+                          onChange={(e) => handleCategoryFileUpload(e, 'neutral')}
+                          className="hidden"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBulkModalCategory('neutral');
+                          setBulkModalMode('append');
+                          setBulkModalText('');
+                          setBulkModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-[10px] border border-gold-500/30 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-gold-800 hover:bg-white transition-colors"
+                        title="Paste bulk neutral keywords"
+                      >
+                        <FileText className="h-3 w-3" />
+                        <span>Paste</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="flex gap-2">
                     <input
@@ -1574,15 +2052,37 @@ export function SentimentDashboardView({
                             <span>View Post</span>
                           </a>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleAnalyzeFacebookPost(post)}
-                          disabled={analyzingPostId === post.id}
-                          className="brand-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs disabled:opacity-50"
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-gold-400" />
-                          <span>{analyzingPostId === post.id ? 'Analyzing...' : 'Analyze & Log Sentiment'}</span>
-                        </button>
+                        {(() => {
+                          const isAlreadyLogged = loggedPostSignatures.has(
+                            makePostLogSignature(post.author, post.message)
+                          );
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleAnalyzeFacebookPost(post)}
+                              disabled={analyzingPostId === post.id || isAlreadyLogged}
+                              className={
+                                isAlreadyLogged
+                                  ? 'inline-flex items-center gap-1.5 rounded-[12px] border border-forest-500/30 bg-forest-500/10 px-3.5 py-1.5 text-xs font-bold text-forest-700 cursor-default'
+                                  : 'brand-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs disabled:opacity-50'
+                              }
+                            >
+                              {isAlreadyLogged ? (
+                                <>
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-forest-600" />
+                                  <span>Logged to Firestore</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Sparkles className="h-3.5 w-3.5 text-gold-400" />
+                                  <span>
+                                    {analyzingPostId === post.id ? 'Analyzing...' : 'Analyze & Log Sentiment'}
+                                  </span>
+                                </>
+                              )}
+                            </button>
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -1618,6 +2118,170 @@ export function SentimentDashboardView({
           </div>
             </>
           )}
+        </div>
+      )}
+
+      {/* Bulk Keyword Upload & Paste Modal */}
+      {bulkModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-forest-950/60 p-4 backdrop-blur-xs">
+          <div className="brand-card w-full max-w-xl space-y-4 p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-cream-border pb-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-cream-text flex items-center gap-2">
+                  <FileText className="h-4 w-4 text-forest-700" />
+                  <span>Bulk Keyword Import / Paste</span>
+                </h3>
+                <p className="text-xs text-cream-text2">
+                  Add multiple keywords via text pasting or file upload into the active dictionary.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkModalOpen(false);
+                  setBulkModalText('');
+                }}
+                className="rounded-full p-1 text-cream-text2 hover:bg-cream-tint hover:text-cream-text"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Target Category Selector */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-cream-text">Target Polarity Category</label>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBulkModalCategory('positive')}
+                  className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
+                    bulkModalCategory === 'positive'
+                      ? 'border-semantic-green bg-semantic-green/15 text-semantic-green'
+                      : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
+                  }`}
+                >
+                  <Smile className="h-3.5 w-3.5" />
+                  <span>Positive</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkModalCategory('negative')}
+                  className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
+                    bulkModalCategory === 'negative'
+                      ? 'border-semantic-red bg-semantic-red/15 text-semantic-red-dark'
+                      : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
+                  }`}
+                >
+                  <AlertCircle className="h-3.5 w-3.5" />
+                  <span>Negative</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkModalCategory('neutral')}
+                  className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
+                    bulkModalCategory === 'neutral'
+                      ? 'border-gold-500 bg-gold-500/15 text-gold-700'
+                      : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
+                  }`}
+                >
+                  <BarChart2 className="h-3.5 w-3.5" />
+                  <span>Neutral</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Mode: Append vs Replace */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-cream-text">Import Mode</label>
+              <div className="flex gap-4 text-xs font-medium text-cream-text">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="bulkMode"
+                    value="append"
+                    checked={bulkModalMode === 'append'}
+                    onChange={() => setBulkModalMode('append')}
+                    className="text-forest-600 focus:ring-forest-500"
+                  />
+                  <span>Append to existing (skip duplicates)</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="bulkMode"
+                    value="replace"
+                    checked={bulkModalMode === 'replace'}
+                    onChange={() => setBulkModalMode('replace')}
+                    className="text-semantic-red focus:ring-semantic-red"
+                  />
+                  <span className="text-semantic-red-dark font-semibold">Replace category entirely</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Paste Textarea & File Loader */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-bold text-cream-text">
+                  Paste Keywords or JSON Array
+                </label>
+                <div className="flex items-center gap-2.5">
+                  <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-forest-700 hover:underline">
+                    <Upload className="h-3 w-3" />
+                    <span>Load file</span>
+                    <input
+                      type="file"
+                      accept=".csv,.txt,.json"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          const reader = new FileReader();
+                          reader.onload = (ev) => {
+                            setBulkModalText(String(ev.target?.result ?? ''));
+                          };
+                          reader.readAsText(file);
+                        }
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                  <span className="text-[11px] font-bold text-cream-text2">
+                    Tokens detected: {parseKeywordTokens(bulkModalText).length}
+                  </span>
+                </div>
+              </div>
+              <textarea
+                value={bulkModalText}
+                onChange={(e) => setBulkModalText(e.target.value)}
+                rows={6}
+                placeholder="Example: comma-separated or newline-separated&#10;mabuhay, salamat, maayo, madayaw, pangarap&#10;&#10;Or lines:&#10;malipayon&#10;masadya&#10;&#10;Or JSON array:&#10;[&quot;keyword1&quot;, &quot;keyword2&quot;]"
+                className="brand-input w-full p-2.5 font-mono text-xs leading-relaxed"
+              />
+            </div>
+
+            {/* Modal Actions */}
+            <div className="flex items-center justify-end gap-2.5 border-t border-cream-border pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkModalOpen(false);
+                  setBulkModalText('');
+                }}
+                className="brand-btn-secondary px-4 py-2 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleApplyBulkKeywords}
+                disabled={parseKeywordTokens(bulkModalText).length === 0}
+                className="brand-btn-primary px-4 py-2 text-xs disabled:opacity-50"
+              >
+                Apply to {bulkModalCategory.toUpperCase()} ({parseKeywordTokens(bulkModalText).length} words)
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

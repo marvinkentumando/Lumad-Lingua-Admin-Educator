@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  ArrowUpCircle,
   AudioWaveform,
   BrainCircuit,
   Check,
@@ -7,6 +8,7 @@ import {
   EyeOff,
   Globe,
   KeyRound,
+  Plus,
   RotateCcw,
   Save,
   Trash2,
@@ -14,6 +16,8 @@ import {
 import {
   clearApifyToken,
   fetchApifyConfigStatus,
+  promoteApifyToken,
+  removeApifyToken,
   saveApifyToken,
   type ApifyConfigStatus,
 } from '../lib/facebookService';
@@ -95,9 +99,12 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
   );
   const [apifyEnabled, setApifyEnabled] = useState<boolean>(settings.apifyEnabled);
   const [apifyTokenInput, setApifyTokenInput] = useState('');
+  const [apifyTokenLabelInput, setApifyTokenLabelInput] = useState('');
   const [showApifyToken, setShowApifyToken] = useState(false);
   const [apifyStatus, setApifyStatus] = useState<ApifyConfigStatus | null>(null);
   const [clearingToken, setClearingToken] = useState(false);
+  const [managingTokenId, setManagingTokenId] = useState<string | null>(null);
+  const [addingToken, setAddingToken] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -140,9 +147,60 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
     setSentimentAnalysisModel(settings.sentimentAnalysisModel);
     setApifyEnabled(settings.apifyEnabled);
     setApifyTokenInput('');
+    setApifyTokenLabelInput('');
     setShowApifyToken(false);
     setSaveError(null);
     setSavedNotice(false);
+  };
+
+  const handleAddTokenNow = async () => {
+    const tokenVal = apifyTokenInput.trim();
+    if (!tokenVal) return;
+    setAddingToken(true);
+    setSaveError(null);
+    setSavedNotice(false);
+    try {
+      const nextStatus = await saveApifyToken(tokenVal, apifyTokenLabelInput.trim() || undefined);
+      setApifyStatus(nextStatus);
+      setApifyTokenInput('');
+      setApifyTokenLabelInput('');
+      setShowApifyToken(false);
+      setSavedNotice(true);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to add APIFY_TOKEN.');
+    } finally {
+      setAddingToken(false);
+    }
+  };
+
+  const handleRemoveToken = async (tokenId: string) => {
+    setManagingTokenId(tokenId);
+    setSaveError(null);
+    setSavedNotice(false);
+    try {
+      const nextStatus = await removeApifyToken(tokenId);
+      setApifyStatus(nextStatus);
+      setSavedNotice(true);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to remove APIFY_TOKEN.');
+    } finally {
+      setManagingTokenId(null);
+    }
+  };
+
+  const handlePromoteToken = async (tokenId: string) => {
+    setManagingTokenId(tokenId);
+    setSaveError(null);
+    setSavedNotice(false);
+    try {
+      const nextStatus = await promoteApifyToken(tokenId);
+      setApifyStatus(nextStatus);
+      setSavedNotice(true);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to prioritize APIFY_TOKEN.');
+    } finally {
+      setManagingTokenId(null);
+    }
   };
 
   const handleClearSavedToken = async () => {
@@ -153,9 +211,10 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
       const nextStatus = await clearApifyToken();
       setApifyStatus(nextStatus);
       setApifyTokenInput('');
+      setApifyTokenLabelInput('');
       setSavedNotice(true);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Unable to clear saved APIFY_TOKEN.');
+      setSaveError(err instanceof Error ? err.message : 'Unable to clear saved APIFY_TOKEN entries.');
     } finally {
       setClearingToken(false);
     }
@@ -168,9 +227,13 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
     setSavedNotice(false);
     try {
       if (hasPendingToken) {
-        const nextStatus = await saveApifyToken(apifyTokenInput.trim());
+        const nextStatus = await saveApifyToken(
+          apifyTokenInput.trim(),
+          apifyTokenLabelInput.trim() || undefined
+        );
         setApifyStatus(nextStatus);
         setApifyTokenInput('');
+        setApifyTokenLabelInput('');
         setShowApifyToken(false);
       }
       await onSave({
@@ -339,69 +402,154 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
                     }`}
                   >
                     {apifyStatus?.configured
-                      ? apifyStatus.source === 'settings'
-                        ? `Token Saved (${apifyStatus.maskedToken ?? '••••'})`
-                        : `Env Secret Active (${apifyStatus.maskedToken ?? '••••'})`
+                      ? apifyStatus.tokenCount > 1
+                        ? `${apifyStatus.tokenCount} Tokens Active (Failover Enabled)`
+                        : apifyStatus.source === 'settings'
+                          ? `1 Token Saved (${apifyStatus.maskedToken ?? '••••'})`
+                          : `Env Secret Active (${apifyStatus.maskedToken ?? '••••'})`
                       : 'APIFY_TOKEN Not Configured'}
                   </span>
                 </div>
 
+                {apifyStatus && apifyStatus.tokens.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-cream-text">
+                        Active Server Apify Tokens ({apifyStatus.tokens.length})
+                      </span>
+                      {apifyStatus.tokens.some((t) => t.source === 'settings') && (
+                        <button
+                          type="button"
+                          onClick={() => void handleClearSavedToken()}
+                          disabled={clearingToken || saving}
+                          className="inline-flex items-center gap-1 text-xs font-bold text-semantic-red-dark hover:underline disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          <span>{clearingToken ? 'Clearing...' : 'Clear Saved Tokens'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="divide-y divide-cream-border/70 rounded-[14px] border border-cream-border bg-cream-surface">
+                      {apifyStatus.tokens.map((tok, index) => (
+                        <div
+                          key={tok.id}
+                          className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
+                                index === 0
+                                  ? 'bg-forest-600/15 text-forest-700'
+                                  : 'bg-cream-tint text-cream-text2'
+                              }`}
+                            >
+                              {index === 0 ? 'Primary' : `Failover #${index}`}
+                            </span>
+                            <span className="font-bold text-cream-text">{tok.label}</span>
+                            <code className="rounded bg-cream-tint px-1.5 py-0.5 font-mono text-[11px] text-cream-text2">
+                              {tok.maskedToken}
+                            </code>
+                            <span className="text-[11px] text-cream-text3">
+                              ({tok.source === 'settings' ? 'Saved in Settings' : 'Server Env'})
+                            </span>
+                          </div>
+
+                          {tok.source === 'settings' && (
+                            <div className="flex items-center gap-2">
+                              {index > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePromoteToken(tok.id)}
+                                  disabled={managingTokenId === tok.id || saving}
+                                  className="inline-flex items-center gap-1 rounded-[8px] border border-cream-border px-2 py-1 text-[11px] font-bold text-forest-700 hover:bg-forest-50 disabled:opacity-50"
+                                >
+                                  <ArrowUpCircle className="h-3 w-3" aria-hidden="true" />
+                                  <span>Make Primary</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleRemoveToken(tok.id)}
+                                disabled={managingTokenId === tok.id || saving}
+                                className="inline-flex items-center gap-1 rounded-[8px] border border-semantic-red/25 px-2 py-1 text-[11px] font-bold text-semantic-red-dark hover:bg-semantic-red/10 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                <span>Remove</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="apify-token-input"
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-cream-text"
-                    >
-                      <KeyRound className="h-3.5 w-3.5 text-forest-600" aria-hidden="true" />
-                      <span>APIFY_TOKEN (Write-Only Server Secret)</span>
-                    </label>
-                    {apifyStatus?.source === 'settings' && (
+                  <label
+                    htmlFor="apify-token-input"
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-cream-text"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-forest-600" aria-hidden="true" />
+                    <span>Add Apify Token (Write-Only Server Secret)</span>
+                  </label>
+
+                  <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-12">
+                    <div className="sm:col-span-4">
+                      <input
+                        id="apify-token-label"
+                        type="text"
+                        value={apifyTokenLabelInput}
+                        onChange={(e) => {
+                          setApifyTokenLabelInput(e.target.value);
+                          setSavedNotice(false);
+                        }}
+                        placeholder="Label (e.g., Backup Account)"
+                        className="brand-input w-full px-3 py-2.5 text-xs font-medium"
+                      />
+                    </div>
+                    <div className="relative sm:col-span-6">
+                      <input
+                        id="apify-token-input"
+                        type={showApifyToken ? 'text' : 'password'}
+                        value={apifyTokenInput}
+                        onChange={(e) => {
+                          setApifyTokenInput(e.target.value);
+                          setSavedNotice(false);
+                        }}
+                        autoComplete="new-password"
+                        spellCheck={false}
+                        placeholder="apify_api_xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        className="brand-input w-full py-2.5 pl-3.5 pr-11 font-mono text-xs"
+                      />
                       <button
                         type="button"
-                        onClick={() => void handleClearSavedToken()}
-                        disabled={clearingToken || saving}
-                        className="inline-flex items-center gap-1 text-xs font-bold text-semantic-red-dark hover:underline disabled:opacity-50"
+                        onClick={() => setShowApifyToken((prev) => !prev)}
+                        aria-label={showApifyToken ? 'Hide APIFY_TOKEN' : 'Show APIFY_TOKEN'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-[8px] p-1.5 text-cream-text2 hover:bg-cream-tint hover:text-cream-text"
                       >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
-                        <span>{clearingToken ? 'Clearing...' : 'Clear Saved Token'}</span>
+                        {showApifyToken ? (
+                          <EyeOff className="h-4 w-4" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-4 w-4" aria-hidden="true" />
+                        )}
                       </button>
-                    )}
-                  </div>
-
-                  <div className="relative mt-1.5">
-                    <input
-                      id="apify-token-input"
-                      type={showApifyToken ? 'text' : 'password'}
-                      value={apifyTokenInput}
-                      onChange={(e) => {
-                        setApifyTokenInput(e.target.value);
-                        setSavedNotice(false);
-                      }}
-                      autoComplete="new-password"
-                      spellCheck={false}
-                      placeholder={
-                        apifyStatus?.configured
-                          ? 'Enter a new APIFY_TOKEN to replace the active token...'
-                          : 'apify_api_xxxxxxxxxxxxxxxxxxxxxxxxxxxx'
-                      }
-                      className="brand-input w-full py-2.5 pl-3.5 pr-11 font-mono text-sm"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowApifyToken((prev) => !prev)}
-                      aria-label={showApifyToken ? 'Hide APIFY_TOKEN' : 'Show APIFY_TOKEN'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-[8px] p-1.5 text-cream-text2 hover:bg-cream-tint hover:text-cream-text"
-                    >
-                      {showApifyToken ? (
-                        <EyeOff className="h-4 w-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="h-4 w-4" aria-hidden="true" />
-                      )}
-                    </button>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleAddTokenNow()}
+                        disabled={!hasPendingToken || addingToken || saving}
+                        className="brand-btn-secondary inline-flex w-full items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-bold disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{addingToken ? 'Adding...' : 'Add'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   <p className="mt-2 text-xs leading-relaxed text-cream-text2">
-                    Saved tokens are stored exclusively on the backend server proxy and are never written to Firestore or sent back to browser clients.
+                    Saved tokens are stored exclusively on the backend server proxy (never written to Firestore or exposed back to browsers). When multiple tokens are active, datasets from all configured accounts are merged and actor runs automatically fail over if a key hits quota or rate limits.
                   </p>
                 </div>
               </div>

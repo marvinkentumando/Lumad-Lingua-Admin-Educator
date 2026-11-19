@@ -1097,6 +1097,7 @@ export default function App() {
                 {activeSection === 'sentiment_dashboard' && activeRole === 'admin' && (
                   <SentimentDashboardView
                     apifyEnabled={appSettings.apifyEnabled}
+                    sentimentModel={appSettings.sentimentAnalysisModel}
                     onOpenSettings={() => handleNavigate('system_settings')}
                   />
                 )}

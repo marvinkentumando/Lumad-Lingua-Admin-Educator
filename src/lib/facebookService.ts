@@ -1,3 +1,5 @@
+import { auth } from './firebase';
+
 export interface FacebookPostItem {
   id: string;
   message: string;
@@ -47,13 +49,24 @@ export interface ApifyRunStatus {
   startedAt?: string;
   finishedAt?: string;
   statusMessage?: string;
+  tokenLabel?: string;
   posts?: FacebookPostItem[];
+}
+
+export interface ApifyTokenSummary {
+  id: string;
+  label: string;
+  source: 'settings' | 'env';
+  maskedToken: string;
+  addedAt?: string;
 }
 
 export interface ApifyConfigStatus {
   configured: boolean;
   source: 'settings' | 'env' | 'none';
   maskedToken: string | null;
+  tokenCount: number;
+  tokens: ApifyTokenSummary[];
   updatedAt?: string;
 }
 
@@ -63,27 +76,48 @@ export interface RunApifyScraperParams {
   resultsLimit?: number | 'all';
 }
 
+async function getAuthHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  if (user) {
+    const idToken = await user.getIdToken();
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+  }
+  return headers;
+}
+
+function normalizeConfigResponse(data: Partial<ApifyConfigStatus>): ApifyConfigStatus {
+  const tokens = Array.isArray(data.tokens) ? data.tokens : [];
+  return {
+    configured: Boolean(data.configured),
+    source: data.source ?? 'none',
+    maskedToken: data.maskedToken ?? null,
+    tokenCount: typeof data.tokenCount === 'number' ? data.tokenCount : tokens.length,
+    tokens,
+    updatedAt: data.updatedAt,
+  };
+}
+
 export async function fetchApifyConfigStatus(): Promise<ApifyConfigStatus> {
-  const res = await fetch('/api/apify/config');
+  const res = await fetch('/api/apify/config', {
+    headers: await getAuthHeaders(),
+  });
   const data = (await res.json().catch(() => ({}))) as Partial<ApifyConfigStatus> & {
     error?: string;
   };
   if (!res.ok) {
     throw new Error(data.error || `Failed to load Apify configuration status (HTTP ${res.status}).`);
   }
-  return {
-    configured: Boolean(data.configured),
-    source: data.source ?? 'none',
-    maskedToken: data.maskedToken ?? null,
-    updatedAt: data.updatedAt,
-  };
+  return normalizeConfigResponse(data);
 }
 
-export async function saveApifyToken(apiToken: string): Promise<ApifyConfigStatus> {
+export async function saveApifyToken(apiToken: string, label?: string): Promise<ApifyConfigStatus> {
   const res = await fetch('/api/apify/config', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ apiToken }),
+    headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ apiToken, ...(label?.trim() ? { label: label.trim() } : {}) }),
   });
   const data = (await res.json().catch(() => ({}))) as Partial<ApifyConfigStatus> & {
     error?: string;
@@ -91,18 +125,43 @@ export async function saveApifyToken(apiToken: string): Promise<ApifyConfigStatu
   if (!res.ok) {
     throw new Error(data.error || `Failed to save APIFY_TOKEN (HTTP ${res.status}).`);
   }
-  return {
-    configured: Boolean(data.configured),
-    source: data.source ?? 'settings',
-    maskedToken: data.maskedToken ?? null,
-    updatedAt: data.updatedAt,
+  return normalizeConfigResponse(data);
+}
+
+export async function removeApifyToken(tokenId: string): Promise<ApifyConfigStatus> {
+  const res = await fetch('/api/apify/config', {
+    method: 'POST',
+    headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ removeTokenId: tokenId }),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<ApifyConfigStatus> & {
+    error?: string;
   };
+  if (!res.ok) {
+    throw new Error(data.error || `Failed to remove Apify token (HTTP ${res.status}).`);
+  }
+  return normalizeConfigResponse(data);
+}
+
+export async function promoteApifyToken(tokenId: string): Promise<ApifyConfigStatus> {
+  const res = await fetch('/api/apify/config', {
+    method: 'POST',
+    headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ promoteTokenId: tokenId }),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<ApifyConfigStatus> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || `Failed to set primary Apify token (HTTP ${res.status}).`);
+  }
+  return normalizeConfigResponse(data);
 }
 
 export async function clearApifyToken(): Promise<ApifyConfigStatus> {
   const res = await fetch('/api/apify/config', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ clearToken: true }),
   });
   const data = (await res.json().catch(() => ({}))) as Partial<ApifyConfigStatus> & {
@@ -111,12 +170,7 @@ export async function clearApifyToken(): Promise<ApifyConfigStatus> {
   if (!res.ok) {
     throw new Error(data.error || `Failed to clear saved APIFY_TOKEN (HTTP ${res.status}).`);
   }
-  return {
-    configured: Boolean(data.configured),
-    source: data.source ?? 'none',
-    maskedToken: data.maskedToken ?? null,
-    updatedAt: data.updatedAt,
-  };
+  return normalizeConfigResponse(data);
 }
 
 export async function fetchApifyDatasets(): Promise<{
@@ -124,7 +178,9 @@ export async function fetchApifyDatasets(): Promise<{
   datasets: ApifyDatasetMeta[];
   runs: ApifyRunMeta[];
 }> {
-  const res = await fetch('/api/apify/datasets');
+  const res = await fetch('/api/apify/datasets', {
+    headers: await getAuthHeaders(),
+  });
   const data = (await res.json().catch(() => ({}))) as {
     configured?: boolean;
     datasets?: ApifyDatasetMeta[];
@@ -146,7 +202,8 @@ export async function fetchCachedApifyPosts(
   datasetId = 'all'
 ): Promise<ApifyFeedResponse> {
   const res = await fetch(
-    `/api/apify/facebook-posts?mode=${encodeURIComponent(mode)}&datasetId=${encodeURIComponent(datasetId)}`
+    `/api/apify/facebook-posts?mode=${encodeURIComponent(mode)}&datasetId=${encodeURIComponent(datasetId)}`,
+    { headers: await getAuthHeaders() }
   );
   const data = (await res.json().catch(() => ({}))) as Partial<ApifyFeedResponse> & {
     error?: string;
@@ -170,7 +227,7 @@ export async function startApifyFacebookRun(
 ): Promise<ApifyRunStatus> {
   const res = await fetch('/api/apify/facebook-posts', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
   const data = (await res.json().catch(() => ({}))) as Partial<ApifyRunStatus> & {
@@ -190,7 +247,9 @@ export async function startApifyFacebookRun(
 }
 
 export async function pollApifyRun(runId: string): Promise<ApifyRunStatus> {
-  const res = await fetch(`/api/apify/runs/${encodeURIComponent(runId)}`);
+  const res = await fetch(`/api/apify/runs/${encodeURIComponent(runId)}`, {
+    headers: await getAuthHeaders(),
+  });
   const data = (await res.json().catch(() => ({}))) as Partial<ApifyRunStatus> & {
     error?: string;
   };
@@ -212,6 +271,7 @@ export async function pollApifyRun(runId: string): Promise<ApifyRunStatus> {
 export async function abortApifyRun(runId: string): Promise<void> {
   const res = await fetch(`/api/apify/runs/${encodeURIComponent(runId)}/abort`, {
     method: 'POST',
+    headers: await getAuthHeaders(),
   });
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };

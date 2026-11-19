@@ -45,10 +45,106 @@ interface ApifyRunMeta {
   itemCount?: number;
 }
 
+const FIREBASE_PROJECT_ID = 'lumad-lingua';
+const FIREBASE_WEB_API_KEY =
+  process.env.FIREBASE_WEB_API_KEY?.trim() || 'AIzaSyAEoX3tPYhWij_6g6p8BbfBwlY8fa0DwNk';
+const BOOTSTRAP_ADMIN_EMAILS = new Set(['marvinkentumando@gmail.com']);
+
 function normalizeApifyActorId(raw: string | undefined, fallback: string): string {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return fallback;
   return trimmed.includes('/') ? trimmed.replace('/', '~') : trimmed;
+}
+
+function resolveFacebookActorId(usePageScraper: boolean): string {
+  if (usePageScraper) {
+    return normalizeApifyActorId(
+      process.env.APIFY_FACEBOOK_POSTS_ACTOR_ID ?? process.env.APIFY_FACEBOOK_ACTOR_ID,
+      'apify~facebook-posts-scraper'
+    );
+  }
+  const searchOverride = normalizeApifyActorId(process.env.APIFY_FACEBOOK_SEARCH_ACTOR_ID, '');
+  if (searchOverride) return searchOverride;
+  const legacyActor = normalizeApifyActorId(process.env.APIFY_FACEBOOK_ACTOR_ID, '');
+  if (legacyActor && legacyActor !== 'apify~facebook-posts-scraper') {
+    return legacyActor;
+  }
+  return 'apify~facebook-search-scraper';
+}
+
+async function requireAdminAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): Promise<void> {
+  const authHeader = req.headers.authorization;
+  const idToken =
+    typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+
+  if (!idToken) {
+    res.status(401).json({ error: 'Authentication required. Sign in as an administrator.' });
+    return;
+  }
+
+  try {
+    const lookupRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+
+    if (!lookupRes.ok) {
+      res.status(401).json({ error: 'Invalid or expired Firebase session.' });
+      return;
+    }
+
+    const lookupData = (await lookupRes.json()) as {
+      users?: Array<{ localId?: string; email?: string }>;
+    };
+    const fbUser = lookupData?.users?.[0];
+    const uid = fbUser?.localId;
+    const email = (fbUser?.email ?? '').toLowerCase();
+
+    if (!uid) {
+      res.status(401).json({ error: 'Unable to verify Firebase user identity.' });
+      return;
+    }
+
+    if (BOOTSTRAP_ADMIN_EMAILS.has(email)) {
+      next();
+      return;
+    }
+
+    const adminDocRes = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/admins/${encodeURIComponent(uid)}`,
+      { headers: { Authorization: `Bearer ${idToken}` } }
+    );
+
+    if (!adminDocRes.ok) {
+      res.status(403).json({ error: 'Administrator privileges are required.' });
+      return;
+    }
+
+    const adminDoc = (await adminDocRes.json()) as {
+      fields?: { role?: { stringValue?: string } };
+    };
+    const role = adminDoc?.fields?.role?.stringValue;
+    if (role !== 'admin') {
+      res.status(403).json({ error: 'Administrator privileges are required.' });
+      return;
+    }
+
+    next();
+  } catch (error) {
+    res.status(502).json({
+      error: error instanceof Error ? error.message : 'Failed to verify administrator session.',
+    });
+  }
 }
 
 function normalizeApifyPostItem(
@@ -271,10 +367,29 @@ function deduplicatePosts(posts: ApifyNormalizedPost[]): ApifyNormalizedPost[] {
 
 const APIFY_RUNTIME_CONFIG_PATH = path.resolve(process.cwd(), 'data', 'apify-runtime-config.json');
 
+interface ApifyTokenEntry {
+  id: string;
+  label: string;
+  token: string;
+  addedAt: string;
+}
+
 interface ApifyRuntimeConfig {
+  apiTokens?: ApifyTokenEntry[];
   apiToken?: string;
   updatedAt?: string;
 }
+
+interface ResolvedApifyToken {
+  id: string;
+  label: string;
+  token: string;
+  source: 'settings' | 'env';
+  addedAt?: string;
+}
+
+// Tracks which token started each async runId so polling/aborting hits the owning account.
+const runTokenMap = new Map<string, string>();
 
 function readRuntimeApifyConfig(): ApifyRuntimeConfig {
   try {
@@ -287,18 +402,52 @@ function readRuntimeApifyConfig(): ApifyRuntimeConfig {
   }
 }
 
-function writeRuntimeApifyConfig(config: ApifyRuntimeConfig): void {
+function getNormalizedRuntimeTokens(): ApifyTokenEntry[] {
+  const runtime = readRuntimeApifyConfig();
+  const list: ApifyTokenEntry[] = [];
+  if (Array.isArray(runtime.apiTokens)) {
+    for (const item of runtime.apiTokens) {
+      const tok = typeof item?.token === 'string' ? item.token.trim() : '';
+      if (!tok) continue;
+      list.push({
+        id: typeof item.id === 'string' && item.id ? item.id : `tok_${list.length + 1}`,
+        label:
+          typeof item.label === 'string' && item.label.trim()
+            ? item.label.trim()
+            : `Saved Key ${list.length + 1}`,
+        token: tok,
+        addedAt: typeof item.addedAt === 'string' ? item.addedAt : runtime.updatedAt ?? new Date().toISOString(),
+      });
+    }
+  }
+  const legacyToken = typeof runtime.apiToken === 'string' ? runtime.apiToken.trim() : '';
+  if (legacyToken && !list.some((t) => t.token === legacyToken)) {
+    list.push({
+      id: 'tok_legacy',
+      label: list.length === 0 ? 'Saved Key 1' : `Saved Key ${list.length + 1}`,
+      token: legacyToken,
+      addedAt: runtime.updatedAt ?? new Date().toISOString(),
+    });
+  }
+  return list;
+}
+
+function writeRuntimeApifyConfig(tokens: ApifyTokenEntry[], updatedAt?: string): void {
   const dir = path.dirname(APIFY_RUNTIME_CONFIG_PATH);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  if (!config.apiToken) {
+  if (tokens.length === 0) {
     if (fs.existsSync(APIFY_RUNTIME_CONFIG_PATH)) {
       fs.unlinkSync(APIFY_RUNTIME_CONFIG_PATH);
     }
     return;
   }
-  fs.writeFileSync(APIFY_RUNTIME_CONFIG_PATH, JSON.stringify(config, null, 2), {
+  const payload: ApifyRuntimeConfig = {
+    apiTokens: tokens,
+    updatedAt: updatedAt ?? new Date().toISOString(),
+  };
+  fs.writeFileSync(APIFY_RUNTIME_CONFIG_PATH, JSON.stringify(payload, null, 2), {
     encoding: 'utf8',
     mode: 0o600,
   });
@@ -309,21 +458,67 @@ function maskToken(token: string): string {
   return `${token.slice(0, 6)}••••${token.slice(-4)}`;
 }
 
-function resolveServerApifyConfig(): {
-  token: string;
-  source: 'settings' | 'env' | 'none';
-  updatedAt?: string;
-} {
+function resolveServerApifyTokens(): ResolvedApifyToken[] {
+  const resolved: ResolvedApifyToken[] = [];
+  const seenTokens = new Set<string>();
+
+  for (const entry of getNormalizedRuntimeTokens()) {
+    if (seenTokens.has(entry.token)) continue;
+    seenTokens.add(entry.token);
+    resolved.push({
+      id: entry.id,
+      label: entry.label,
+      token: entry.token,
+      source: 'settings',
+      addedAt: entry.addedAt,
+    });
+  }
+
+  const envCandidates: string[] = [];
+  if (process.env.APIFY_TOKEN?.trim()) {
+    envCandidates.push(process.env.APIFY_TOKEN.trim());
+  }
+  if (process.env.APIFY_TOKENS?.trim()) {
+    for (const part of process.env.APIFY_TOKENS.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) envCandidates.push(trimmed);
+    }
+  }
+
+  let envIdx = 1;
+  for (const envTok of envCandidates) {
+    if (seenTokens.has(envTok)) continue;
+    seenTokens.add(envTok);
+    resolved.push({
+      id: `env_${envIdx}`,
+      label: envIdx === 1 ? 'Environment Secret' : `Environment Secret ${envIdx}`,
+      token: envTok,
+      source: 'env',
+    });
+    envIdx += 1;
+  }
+
+  return resolved;
+}
+
+function buildApifyConfigPayload() {
   const runtime = readRuntimeApifyConfig();
-  const runtimeToken = typeof runtime.apiToken === 'string' ? runtime.apiToken.trim() : '';
-  if (runtimeToken) {
-    return { token: runtimeToken, source: 'settings', updatedAt: runtime.updatedAt };
-  }
-  const envToken = process.env.APIFY_TOKEN?.trim() ?? '';
-  if (envToken) {
-    return { token: envToken, source: 'env' };
-  }
-  return { token: '', source: 'none' };
+  const tokens = resolveServerApifyTokens();
+  const primary = tokens[0];
+  return {
+    configured: tokens.length > 0,
+    source: primary?.source ?? ('none' as const),
+    maskedToken: primary ? maskToken(primary.token) : null,
+    tokenCount: tokens.length,
+    tokens: tokens.map((t) => ({
+      id: t.id,
+      label: t.label,
+      source: t.source,
+      maskedToken: maskToken(t.token),
+      ...(t.addedAt ? { addedAt: t.addedAt } : {}),
+    })),
+    ...(runtime.updatedAt ? { updatedAt: runtime.updatedAt } : {}),
+  };
 }
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -336,26 +531,46 @@ async function startServer() {
     res.json({ status: 'ok', service: 'lumad-lingua-admin' });
   });
 
+  app.use('/api/apify', requireAdminAuth);
+
   app.get('/api/apify/config', (_req, res) => {
-    const { token, source, updatedAt } = resolveServerApifyConfig();
-    res.json({
-      configured: Boolean(token),
-      source,
-      maskedToken: token ? maskToken(token) : null,
-      ...(updatedAt ? { updatedAt } : {}),
-    });
+    res.json(buildApifyConfigPayload());
   });
 
   app.post('/api/apify/config', (req, res) => {
-    const body = (req.body ?? {}) as { apiToken?: unknown; clearToken?: unknown };
+    const body = (req.body ?? {}) as {
+      apiToken?: unknown;
+      label?: unknown;
+      clearToken?: unknown;
+      removeTokenId?: unknown;
+      promoteTokenId?: unknown;
+    };
+
     if (body.clearToken === true) {
-      writeRuntimeApifyConfig({});
-      const next = resolveServerApifyConfig();
-      res.json({
-        configured: Boolean(next.token),
-        source: next.source,
-        maskedToken: next.token ? maskToken(next.token) : null,
-      });
+      writeRuntimeApifyConfig([]);
+      res.json(buildApifyConfigPayload());
+      return;
+    }
+
+    if (typeof body.removeTokenId === 'string' && body.removeTokenId.trim()) {
+      const targetId = body.removeTokenId.trim();
+      const next = getNormalizedRuntimeTokens().filter((t) => t.id !== targetId);
+      writeRuntimeApifyConfig(next, new Date().toISOString());
+      res.json(buildApifyConfigPayload());
+      return;
+    }
+
+    if (typeof body.promoteTokenId === 'string' && body.promoteTokenId.trim()) {
+      const targetId = body.promoteTokenId.trim();
+      const existing = getNormalizedRuntimeTokens();
+      const idx = existing.findIndex((t) => t.id === targetId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Selected saved token was not found.' });
+        return;
+      }
+      const [chosen] = existing.splice(idx, 1);
+      writeRuntimeApifyConfig([chosen, ...existing], new Date().toISOString());
+      res.json(buildApifyConfigPayload());
       return;
     }
 
@@ -365,26 +580,72 @@ async function startServer() {
       return;
     }
 
+    const customLabel = typeof body.label === 'string' ? body.label.trim() : '';
     const updatedAt = new Date().toISOString();
-    writeRuntimeApifyConfig({ apiToken: rawToken, updatedAt });
-    res.json({
-      configured: true,
-      source: 'settings',
-      maskedToken: maskToken(rawToken),
-      updatedAt,
-    });
+    const existing = getNormalizedRuntimeTokens();
+    const existingIdx = existing.findIndex((t) => t.token === rawToken);
+
+    if (existingIdx >= 0) {
+      if (customLabel) {
+        existing[existingIdx] = { ...existing[existingIdx], label: customLabel };
+      }
+      writeRuntimeApifyConfig(existing, updatedAt);
+    } else {
+      const nextEntry: ApifyTokenEntry = {
+        id: `tok_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        label: customLabel || `Saved Key ${existing.length + 1}`,
+        token: rawToken,
+        addedAt: updatedAt,
+      };
+      writeRuntimeApifyConfig([...existing, nextEntry], updatedAt);
+    }
+
+    res.json(buildApifyConfigPayload());
   });
 
   app.get('/api/apify/datasets', async (_req, res) => {
-    const { token } = resolveServerApifyConfig();
-    if (!token) {
+    const tokens = resolveServerApifyTokens();
+    if (tokens.length === 0) {
       res.json({ configured: false, datasets: [], runs: [] });
       return;
     }
     try {
-      const datasets = await fetchApifyDatasetsList(token);
-      const datasetsMap = new Map(datasets.map((d) => [d.id, d]));
-      const runs = await fetchApifyRunsList(token, datasetsMap);
+      const perTokenResults = await Promise.all(
+        tokens.map(async (entry) => {
+          try {
+            const datasets = await fetchApifyDatasetsList(entry.token);
+            const datasetsMap = new Map(datasets.map((d) => [d.id, d]));
+            const runs = await fetchApifyRunsList(entry.token, datasetsMap);
+            return { entry, datasets, runs };
+          } catch {
+            return { entry, datasets: [] as ApifyDatasetMeta[], runs: [] as ApifyRunMeta[] };
+          }
+        })
+      );
+
+      const seenDatasets = new Map<string, ApifyDatasetMeta>();
+      const seenRuns = new Map<string, ApifyRunMeta>();
+
+      for (const { datasets, runs } of perTokenResults) {
+        for (const ds of datasets) {
+          if (ds.id && !seenDatasets.has(ds.id)) {
+            seenDatasets.set(ds.id, ds);
+          }
+        }
+        for (const run of runs) {
+          if (run.id && !seenRuns.has(run.id)) {
+            seenRuns.set(run.id, run);
+          }
+        }
+      }
+
+      const datasets = Array.from(seenDatasets.values()).sort(
+        (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime()
+      );
+      const runs = Array.from(seenRuns.values()).sort(
+        (a, b) => new Date(b.startedAt ?? 0).getTime() - new Date(a.startedAt ?? 0).getTime()
+      );
+
       res.json({ configured: true, datasets, runs });
     } catch (error) {
       res.status(502).json({
@@ -394,15 +655,12 @@ async function startServer() {
   });
 
   app.get('/api/apify/facebook-posts', async (req, res) => {
-    const { token } = resolveServerApifyConfig();
+    const tokens = resolveServerApifyTokens();
     const modeParam = typeof req.query.mode === 'string' ? req.query.mode : 'search';
     const datasetParam = typeof req.query.datasetId === 'string' ? req.query.datasetId.trim() : 'last';
-    const actorId =
-      modeParam === 'page'
-        ? normalizeApifyActorId(process.env.APIFY_FACEBOOK_POSTS_ACTOR_ID, 'apify~facebook-posts-scraper')
-        : normalizeApifyActorId(process.env.APIFY_FACEBOOK_ACTOR_ID, 'apify~facebook-search-scraper');
+    const actorId = resolveFacebookActorId(modeParam === 'page');
 
-    if (!token) {
+    if (tokens.length === 0) {
       res.json({
         configured: false,
         actorId,
@@ -415,36 +673,49 @@ async function startServer() {
 
     try {
       if (datasetParam === 'all') {
-        const datasets = await fetchApifyDatasetsList(token);
-        const datasetsMap = new Map(datasets.map((d) => [d.id, d]));
-        const runs = await fetchApifyRunsList(token, datasetsMap);
+        const datasetTokenMap = new Map<string, string>();
+        await Promise.all(
+          tokens.map(async (entry) => {
+            try {
+              const datasets = await fetchApifyDatasetsList(entry.token);
+              const datasetsMap = new Map(datasets.map((d) => [d.id, d]));
+              const runs = await fetchApifyRunsList(entry.token, datasetsMap);
 
-        const datasetIdsToFetch = new Set<string>();
-        for (const d of datasets) {
-          if (d.itemCount > 0 && d.id) {
-            datasetIdsToFetch.add(d.id);
-          }
-        }
-        for (const r of runs) {
-          if (r.defaultDatasetId && r.status === 'SUCCEEDED' && (r.itemCount ?? 1) > 0) {
-            datasetIdsToFetch.add(r.defaultDatasetId);
-          }
-        }
+              for (const d of datasets) {
+                if (d.itemCount > 0 && d.id && !datasetTokenMap.has(d.id)) {
+                  datasetTokenMap.set(d.id, entry.token);
+                }
+              }
+              for (const r of runs) {
+                if (
+                  r.defaultDatasetId &&
+                  r.status === 'SUCCEEDED' &&
+                  (r.itemCount ?? 1) > 0 &&
+                  !datasetTokenMap.has(r.defaultDatasetId)
+                ) {
+                  datasetTokenMap.set(r.defaultDatasetId, entry.token);
+                }
+              }
+            } catch {
+              // Skip failing/expired token when aggregating across accounts
+            }
+          })
+        );
 
-        const idsList = Array.from(datasetIdsToFetch);
-        if (idsList.length === 0) {
+        const entries = Array.from(datasetTokenMap.entries());
+        if (entries.length === 0) {
           res.json({
             configured: true,
             actorId,
             mode: 'cached',
             posts: [],
             datasetsCount: 0,
-            message: 'No populated Apify datasets or old runs found in your account yet. Click "Run Apify Scraper" to fetch posts.',
+            message: 'No populated Apify datasets or old runs found in your configured accounts yet. Click "Run Apify Scraper" to fetch posts.',
           });
           return;
         }
         const batches = await Promise.all(
-          idsList.map((id) => fetchAllApifyDatasetItems(id, token).catch(() => []))
+          entries.map(([id, tok]) => fetchAllApifyDatasetItems(id, tok).catch(() => []))
         );
         const merged = deduplicatePosts(batches.flat());
         res.json({
@@ -452,66 +723,79 @@ async function startServer() {
           actorId,
           mode: 'cached',
           posts: merged,
-          datasetsCount: idsList.length,
+          datasetsCount: entries.length,
         });
         return;
       }
 
       if (datasetParam && datasetParam !== 'last') {
-        const posts = deduplicatePosts(await fetchAllApifyDatasetItems(datasetParam, token));
-        res.json({
-          configured: true,
-          actorId,
-          mode: 'cached',
-          datasetId: datasetParam,
-          posts,
+        let lastErr: Error | null = null;
+        for (const entry of tokens) {
+          try {
+            const posts = deduplicatePosts(await fetchAllApifyDatasetItems(datasetParam, entry.token));
+            res.json({
+              configured: true,
+              actorId,
+              mode: 'cached',
+              datasetId: datasetParam,
+              posts,
+            });
+            return;
+          } catch (err) {
+            lastErr = err instanceof Error ? err : new Error(String(err));
+          }
+        }
+        res.status(404).json({
+          error: lastErr?.message || `Dataset ${datasetParam} was not accessible with any configured Apify token.`,
         });
         return;
       }
 
-      const runMetaRes = await fetch(
-        `https://api.apify.com/v2/acts/${encodeURIComponent(actorId)}/runs/last?status=SUCCEEDED`,
-        { headers: { Authorization: `Bearer ${token}` } }
+      const lastRuns = await Promise.all(
+        tokens.map(async (entry) => {
+          try {
+            const runMetaRes = await fetch(
+              `https://api.apify.com/v2/acts/${encodeURIComponent(actorId)}/runs/last?status=SUCCEEDED`,
+              { headers: { Authorization: `Bearer ${entry.token}` } }
+            );
+            if (!runMetaRes.ok) return null;
+            const runMeta = (await runMetaRes.json()) as {
+              data?: { defaultDatasetId?: string; startedAt?: string };
+            };
+            const dsId = runMeta?.data?.defaultDatasetId;
+            if (!dsId) return null;
+            return {
+              token: entry.token,
+              datasetId: dsId,
+              startedAt: runMeta?.data?.startedAt ?? '',
+            };
+          } catch {
+            return null;
+          }
+        })
       );
 
-      if (runMetaRes.status === 404) {
+      const newest = lastRuns
+        .filter((x): x is { token: string; datasetId: string; startedAt: string } => Boolean(x))
+        .sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime())[0];
+
+      if (!newest) {
         res.json({
           configured: true,
           actorId,
           mode: 'cached',
           posts: [],
-          message: 'No previous succeeded run found for this actor. Select "All Apify Datasets" or click "Run Apify Scraper".',
+          message: 'No previous succeeded run found for this actor. Select "All Runs & Datasets" or click "Run Apify Scraper".',
         });
         return;
       }
 
-      if (!runMetaRes.ok) {
-        const text = await runMetaRes.text().catch(() => '');
-        res.status(runMetaRes.status).json({
-          error: `Apify API returned ${runMetaRes.status}${text ? `: ${text.slice(0, 200)}` : ''}`,
-        });
-        return;
-      }
-
-      const runMeta = (await runMetaRes.json()) as { data?: { defaultDatasetId?: string } };
-      const lastDatasetId = runMeta?.data?.defaultDatasetId;
-      if (!lastDatasetId) {
-        res.json({
-          configured: true,
-          actorId,
-          mode: 'cached',
-          posts: [],
-          message: 'Latest actor run did not expose a dataset ID.',
-        });
-        return;
-      }
-
-      const posts = deduplicatePosts(await fetchAllApifyDatasetItems(lastDatasetId, token));
+      const posts = deduplicatePosts(await fetchAllApifyDatasetItems(newest.datasetId, newest.token));
       res.json({
         configured: true,
         actorId,
         mode: 'cached',
-        datasetId: lastDatasetId,
+        datasetId: newest.datasetId,
         posts,
       });
     } catch (error) {
@@ -522,7 +806,7 @@ async function startServer() {
   });
 
   app.post('/api/apify/facebook-posts', async (req, res) => {
-    const { token } = resolveServerApifyConfig();
+    const tokens = resolveServerApifyTokens();
     const body = (req.body ?? {}) as {
       searchTerm?: unknown;
       pageUrl?: unknown;
@@ -542,11 +826,9 @@ async function startServer() {
       : 25;
 
     const usePageScraper = Boolean(pageUrl);
-    const actorId = usePageScraper
-      ? normalizeApifyActorId(process.env.APIFY_FACEBOOK_POSTS_ACTOR_ID, 'apify~facebook-posts-scraper')
-      : normalizeApifyActorId(process.env.APIFY_FACEBOOK_ACTOR_ID, 'apify~facebook-search-scraper');
+    const actorId = resolveFacebookActorId(usePageScraper);
 
-    if (!token) {
+    if (tokens.length === 0) {
       res.status(503).json({
         error: 'APIFY_TOKEN is not configured on the server. Configure it in System Settings or Secrets.',
       });
@@ -578,49 +860,64 @@ async function startServer() {
           ...(fetchAll ? {} : { resultsLimit }),
         };
 
+    const FAILOVER_STATUSES = new Set([401, 402, 403, 429]);
+    let lastStatus = 502;
+    let lastError = 'Failed to start Apify Facebook scraper.';
+
     try {
       const url = `https://api.apify.com/v2/acts/${encodeURIComponent(actorId)}/runs`;
-      const apifyRes = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(actorInput),
-      });
+      for (let i = 0; i < tokens.length; i += 1) {
+        const entry = tokens[i];
+        const apifyRes = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${entry.token}`,
+          },
+          body: JSON.stringify(actorInput),
+        });
 
-      if (!apifyRes.ok) {
-        const errText = await apifyRes.text().catch(() => '');
-        res.status(apifyRes.status).json({
-          error: `Apify actor (${actorId}) failed with HTTP ${apifyRes.status}${errText ? `: ${errText.slice(0, 250)}` : ''}`,
+        if (!apifyRes.ok) {
+          const errText = await apifyRes.text().catch(() => '');
+          lastStatus = apifyRes.status;
+          lastError = `Apify actor (${actorId}) failed on ${entry.label} with HTTP ${apifyRes.status}${errText ? `: ${errText.slice(0, 250)}` : ''}`;
+          if (FAILOVER_STATUSES.has(apifyRes.status) && i < tokens.length - 1) {
+            continue;
+          }
+          res.status(lastStatus).json({ error: lastError });
+          return;
+        }
+
+        const payload = (await apifyRes.json()) as {
+          data?: {
+            id?: string;
+            status?: string;
+            defaultDatasetId?: string;
+            startedAt?: string;
+            statusMessage?: string;
+          };
+        };
+
+        const run = payload?.data;
+        if (!run?.id) {
+          res.status(502).json({ error: 'Apify did not return a run ID.' });
+          return;
+        }
+
+        runTokenMap.set(run.id, entry.token);
+        res.status(202).json({
+          runId: run.id,
+          actorId,
+          datasetId: run.defaultDatasetId ?? '',
+          status: run.status ?? 'RUNNING',
+          startedAt: run.startedAt,
+          statusMessage: run.statusMessage,
+          tokenLabel: entry.label,
         });
         return;
       }
 
-      const payload = (await apifyRes.json()) as {
-        data?: {
-          id?: string;
-          status?: string;
-          defaultDatasetId?: string;
-          startedAt?: string;
-          statusMessage?: string;
-        };
-      };
-
-      const run = payload?.data;
-      if (!run?.id) {
-        res.status(502).json({ error: 'Apify did not return a run ID.' });
-        return;
-      }
-
-      res.status(202).json({
-        runId: run.id,
-        actorId,
-        datasetId: run.defaultDatasetId ?? '',
-        status: run.status ?? 'RUNNING',
-        startedAt: run.startedAt,
-        statusMessage: run.statusMessage,
-      });
+      res.status(lastStatus).json({ error: lastError });
     } catch (error) {
       res.status(502).json({
         error: error instanceof Error ? error.message : 'Failed to start Apify Facebook scraper.',
@@ -629,55 +926,69 @@ async function startServer() {
   });
 
   app.get('/api/apify/runs/:runId', async (req, res) => {
-    const { token } = resolveServerApifyConfig();
-    if (!token) {
+    const tokens = resolveServerApifyTokens();
+    if (tokens.length === 0) {
       res.status(503).json({ error: 'APIFY_TOKEN is not configured on the server.' });
       return;
     }
 
     const runId = req.params.runId;
+    const pinnedToken = runTokenMap.get(runId);
+    const orderedTokens = pinnedToken
+      ? [pinnedToken, ...tokens.map((t) => t.token).filter((t) => t !== pinnedToken)]
+      : tokens.map((t) => t.token);
+
     try {
-      const runRes = await fetch(
-        `https://api.apify.com/v2/actor-runs/${encodeURIComponent(runId)}`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      if (!runRes.ok) {
-        const errText = await runRes.text().catch(() => '');
-        res.status(runRes.status).json({
-          error: `Apify run status check failed (${runRes.status})${errText ? `: ${errText.slice(0, 200)}` : ''}`,
+      let lastStatus = 404;
+      let lastErrText = '';
+
+      for (const tok of orderedTokens) {
+        const runRes = await fetch(
+          `https://api.apify.com/v2/actor-runs/${encodeURIComponent(runId)}`,
+          { headers: { Authorization: `Bearer ${tok}` } }
+        );
+        if (!runRes.ok) {
+          lastStatus = runRes.status;
+          lastErrText = await runRes.text().catch(() => '');
+          continue;
+        }
+
+        runTokenMap.set(runId, tok);
+        const payload = (await runRes.json()) as {
+          data?: {
+            id?: string;
+            actId?: string;
+            status?: string;
+            defaultDatasetId?: string;
+            startedAt?: string;
+            finishedAt?: string;
+            statusMessage?: string;
+          };
+        };
+        const run = payload?.data;
+        const status = run?.status ?? 'UNKNOWN';
+        const datasetId = run?.defaultDatasetId ?? '';
+
+        let posts: ApifyNormalizedPost[] | undefined;
+        if (status === 'SUCCEEDED' && datasetId) {
+          posts = deduplicatePosts(await fetchAllApifyDatasetItems(datasetId, tok));
+        }
+
+        res.json({
+          runId: run?.id ?? runId,
+          actorId: run?.actId ?? '',
+          datasetId,
+          status,
+          startedAt: run?.startedAt,
+          finishedAt: run?.finishedAt,
+          statusMessage: run?.statusMessage,
+          ...(posts !== undefined ? { posts } : {}),
         });
         return;
       }
 
-      const payload = (await runRes.json()) as {
-        data?: {
-          id?: string;
-          actId?: string;
-          status?: string;
-          defaultDatasetId?: string;
-          startedAt?: string;
-          finishedAt?: string;
-          statusMessage?: string;
-        };
-      };
-      const run = payload?.data;
-      const status = run?.status ?? 'UNKNOWN';
-      const datasetId = run?.defaultDatasetId ?? '';
-
-      let posts: ApifyNormalizedPost[] | undefined;
-      if (status === 'SUCCEEDED' && datasetId) {
-        posts = deduplicatePosts(await fetchAllApifyDatasetItems(datasetId, token));
-      }
-
-      res.json({
-        runId: run?.id ?? runId,
-        actorId: run?.actId ?? '',
-        datasetId,
-        status,
-        startedAt: run?.startedAt,
-        finishedAt: run?.finishedAt,
-        statusMessage: run?.statusMessage,
-        ...(posts !== undefined ? { posts } : {}),
+      res.status(lastStatus).json({
+        error: `Apify run status check failed (${lastStatus})${lastErrText ? `: ${lastErrText.slice(0, 200)}` : ''}`,
       });
     } catch (error) {
       res.status(502).json({
@@ -687,29 +998,40 @@ async function startServer() {
   });
 
   app.post('/api/apify/runs/:runId/abort', async (req, res) => {
-    const { token } = resolveServerApifyConfig();
-    if (!token) {
+    const tokens = resolveServerApifyTokens();
+    if (tokens.length === 0) {
       res.status(503).json({ error: 'APIFY_TOKEN is not configured on the server.' });
       return;
     }
 
     const runId = req.params.runId;
+    const pinnedToken = runTokenMap.get(runId);
+    const orderedTokens = pinnedToken
+      ? [pinnedToken, ...tokens.map((t) => t.token).filter((t) => t !== pinnedToken)]
+      : tokens.map((t) => t.token);
+
     try {
-      const abortRes = await fetch(
-        `https://api.apify.com/v2/actor-runs/${encodeURIComponent(runId)}/abort`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
+      let lastStatus = 404;
+      let lastErrText = '';
+      for (const tok of orderedTokens) {
+        const abortRes = await fetch(
+          `https://api.apify.com/v2/actor-runs/${encodeURIComponent(runId)}/abort`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tok}` },
+          }
+        );
+        if (!abortRes.ok) {
+          lastStatus = abortRes.status;
+          lastErrText = await abortRes.text().catch(() => '');
+          continue;
         }
-      );
-      if (!abortRes.ok) {
-        const errText = await abortRes.text().catch(() => '');
-        res.status(abortRes.status).json({
-          error: `Failed to abort Apify run (${abortRes.status})${errText ? `: ${errText.slice(0, 200)}` : ''}`,
-        });
+        res.json({ aborted: true, runId });
         return;
       }
-      res.json({ aborted: true, runId });
+      res.status(lastStatus).json({
+        error: `Failed to abort Apify run (${lastStatus})${lastErrText ? `: ${lastErrText.slice(0, 200)}` : ''}`,
+      });
     } catch (error) {
       res.status(502).json({
         error: error instanceof Error ? error.message : 'Failed to abort Apify run.',
