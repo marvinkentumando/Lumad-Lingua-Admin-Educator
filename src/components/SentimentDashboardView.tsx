@@ -125,7 +125,10 @@ function makePostLogSignature(author: string, message: string): string {
   return `${author.trim().toLowerCase()}::${message.trim().slice(0, 180).toLowerCase()}`;
 }
 
-function parseKeywordTokens(rawText: string): string[] {
+function parseKeywordTokens(
+  rawText: string,
+  targetCategory?: 'positive' | 'negative' | 'neutral'
+): string[] {
   const trimmed = rawText.trim();
   if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
     try {
@@ -144,12 +147,46 @@ function parseKeywordTokens(rawText: string): string[] {
     }
   }
 
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>;
+      let candidateArray: unknown = null;
+      if (targetCategory === 'positive') candidateArray = obj.keywordsPositive ?? obj.positive ?? obj.pos;
+      else if (targetCategory === 'negative') candidateArray = obj.keywordsNegative ?? obj.negative ?? obj.neg;
+      else if (targetCategory === 'neutral') candidateArray = obj.keywordsNeutral ?? obj.neutral ?? obj.neu;
+
+      if (!candidateArray) {
+        candidateArray = obj.keywords ?? obj.words ?? obj.tokens ?? obj.items ?? obj.list;
+      }
+      if (Array.isArray(candidateArray)) {
+        return Array.from(
+          new Set(
+            candidateArray
+              .map((x) => String(x ?? '').trim().toLowerCase())
+              .filter(Boolean)
+          )
+        );
+      }
+    } catch {
+      // fallback to delimiter splitting
+    }
+  }
+
   const tokens = rawText
     .split(/[\r\n,;\t]+/)
-    .map((t) => t.replace(/["']/g, '').trim().toLowerCase())
+    .map((t) =>
+      t
+        .replace(/["']/g, '')
+        .trim()
+        .replace(/^[\s•\-\*\d+\.\)]+\s*/, '')
+        .toLowerCase()
+    )
     .filter((t) => t.length > 0 && !t.startsWith('#'));
 
-  return Array.from(new Set(tokens));
+  const headerLabels = new Set(['keyword', 'keywords', 'word', 'words', 'token', 'tokens', 'term', 'terms', 'phrase', 'phrases']);
+  const sanitizedTokens = tokens.length > 1 && headerLabels.has(tokens[0]) ? tokens.slice(1) : tokens;
+
+  return Array.from(new Set(sanitizedTokens));
 }
 
 interface ParsedFullDictionary {
@@ -195,7 +232,10 @@ function parseFullDictionaryFile(rawText: string): ParsedFullDictionary | null {
 
   const lines = trimmed.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
   if (lines.length > 1) {
+    const headerCols = lines[0].split(',').map((p) => p.replace(/["']/g, '').trim().toLowerCase());
     const headerLower = lines[0].toLowerCase();
+
+    // Check for 2-column format: (word, sentiment) or (sentiment, word)
     if (
       headerLower.includes('category') ||
       headerLower.includes('sentiment') ||
@@ -204,14 +244,21 @@ function parseFullDictionaryFile(rawText: string): ParsedFullDictionary | null {
       const pos: string[] = [];
       const neg: string[] = [];
       const neu: string[] = [];
+      const catColIdx = headerCols.findIndex(
+        (c) => c.includes('sentiment') || c.includes('category') || c.includes('polarity')
+      );
+      const kwColIdx = catColIdx === 0 ? 1 : 0;
+
       for (let i = 1; i < lines.length; i += 1) {
         const parts = lines[i].split(',').map((p) => p.replace(/["']/g, '').trim());
         if (parts.length >= 2) {
-          const kw = parts[0].toLowerCase();
-          const cat = parts[1].toLowerCase();
-          if (cat.includes('pos')) pos.push(kw);
-          else if (cat.includes('neg')) neg.push(kw);
-          else if (cat.includes('neu')) neu.push(kw);
+          const kw = (parts[kwColIdx] ?? '').toLowerCase();
+          const cat = (parts[catColIdx] ?? '').toLowerCase();
+          if (kw) {
+            if (cat.includes('pos')) pos.push(kw);
+            else if (cat.includes('neg')) neg.push(kw);
+            else if (cat.includes('neu')) neu.push(kw);
+          }
         }
       }
       if (pos.length > 0 || neg.length > 0 || neu.length > 0) {
@@ -223,18 +270,23 @@ function parseFullDictionaryFile(rawText: string): ParsedFullDictionary | null {
       }
     }
 
+    // Check for multi-column format with headers (positive, negative, neutral) in any column order
     if (
-      headerLower.includes('positive') &&
-      (headerLower.includes('negative') || headerLower.includes('neutral'))
+      headerCols.some((c) => c.includes('pos')) &&
+      (headerCols.some((c) => c.includes('neg')) || headerCols.some((c) => c.includes('neu')))
     ) {
       const pos: string[] = [];
       const neg: string[] = [];
       const neu: string[] = [];
+      const posIdx = headerCols.findIndex((c) => c.includes('pos'));
+      const negIdx = headerCols.findIndex((c) => c.includes('neg'));
+      const neuIdx = headerCols.findIndex((c) => c.includes('neu'));
+
       for (let i = 1; i < lines.length; i += 1) {
         const parts = lines[i].split(',').map((p) => p.replace(/["']/g, '').trim().toLowerCase());
-        if (parts[0]) pos.push(parts[0]);
-        if (parts[1]) neg.push(parts[1]);
-        if (parts[2]) neu.push(parts[2]);
+        if (posIdx >= 0 && parts[posIdx]) pos.push(parts[posIdx]);
+        if (negIdx >= 0 && parts[negIdx]) neg.push(parts[negIdx]);
+        if (neuIdx >= 0 && parts[neuIdx]) neu.push(parts[neuIdx]);
       }
       return {
         positive: Array.from(new Set(pos)),
@@ -822,9 +874,9 @@ export function SentimentDashboardView({
     reader.onload = (event) => {
       try {
         const text = String(event.target?.result ?? '');
-        const newTokens = parseKeywordTokens(text);
+        const newTokens = parseKeywordTokens(text, category);
         if (newTokens.length === 0) {
-          setError(`No valid keywords found in "${file.name}". File should be CSV, TXT, or JSON array.`);
+          setError(`No valid keywords found in "${file.name}". File should be CSV, TXT, or JSON.`);
           return;
         }
 
@@ -928,13 +980,17 @@ export function SentimentDashboardView({
   const handleExportDictionary = () => {
     if (!editingDataset) return;
     try {
-      const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(editingDataset, null, 2));
+      const blob = new Blob([JSON.stringify(editingDataset, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
       const downloadAnchor = document.createElement('a');
-      downloadAnchor.setAttribute('href', dataStr);
-      downloadAnchor.setAttribute('download', `${editingDataset.datasetId || 'sentiment-dataset'}-dictionary.json`);
+      downloadAnchor.href = url;
+      downloadAnchor.download = `${editingDataset.datasetId || 'sentiment-dataset'}-dictionary.json`;
       document.body.appendChild(downloadAnchor);
       downloadAnchor.click();
       downloadAnchor.remove();
+      URL.revokeObjectURL(url);
       setSuccessMessage(`Exported ${editingDataset.name} dictionary as JSON.`);
       setTimeout(() => setSuccessMessage(null), 3000);
     } catch (err) {
@@ -944,7 +1000,7 @@ export function SentimentDashboardView({
 
   const handleApplyBulkKeywords = () => {
     if (!editingDataset) return;
-    const tokens = parseKeywordTokens(bulkModalText);
+    const tokens = parseKeywordTokens(bulkModalText, bulkModalCategory);
     if (tokens.length === 0) {
       setError('Please enter at least one valid keyword.');
       return;
@@ -1501,7 +1557,7 @@ export function SentimentDashboardView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-display text-sm font-bold text-semantic-green flex items-center gap-1.5">
                       <Smile className="h-4 w-4" />
-                      <span>Positive Keywords ({editingDataset.keywordsPositive.length})</span>
+                      <span>Positive Keywords ({editingDataset.keywordsPositive?.length ?? 0})</span>
                     </h4>
                     <div className="flex items-center gap-1.5">
                       <label
@@ -1545,7 +1601,7 @@ export function SentimentDashboardView({
                           e.preventDefault();
                           setEditingDataset({
                             ...editingDataset,
-                            keywordsPositive: [...editingDataset.keywordsPositive, newPosKeyword.trim().toLowerCase()],
+                            keywordsPositive: [...(editingDataset.keywordsPositive || []), newPosKeyword.trim().toLowerCase()],
                           });
                           setNewPosKeyword('');
                         }
@@ -1557,7 +1613,7 @@ export function SentimentDashboardView({
                         if (!newPosKeyword.trim()) return;
                         setEditingDataset({
                           ...editingDataset,
-                          keywordsPositive: [...editingDataset.keywordsPositive, newPosKeyword.trim().toLowerCase()],
+                          keywordsPositive: [...(editingDataset.keywordsPositive || []), newPosKeyword.trim().toLowerCase()],
                         });
                         setNewPosKeyword('');
                       }}
@@ -1567,7 +1623,7 @@ export function SentimentDashboardView({
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-1">
-                    {editingDataset.keywordsPositive.map((kw, idx) => (
+                    {(editingDataset.keywordsPositive || []).map((kw, idx) => (
                       <span key={idx} className="inline-flex items-center gap-1 rounded-full bg-semantic-green/20 px-2.5 py-1 text-xs font-medium text-forest-900">
                         {kw}
                         <button
@@ -1575,7 +1631,7 @@ export function SentimentDashboardView({
                           onClick={() => {
                             setEditingDataset({
                               ...editingDataset,
-                              keywordsPositive: editingDataset.keywordsPositive.filter((_, i) => i !== idx),
+                              keywordsPositive: (editingDataset.keywordsPositive || []).filter((_, i) => i !== idx),
                             });
                           }}
                           className="hover:text-semantic-red-dark"
@@ -1592,7 +1648,7 @@ export function SentimentDashboardView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-display text-sm font-bold text-semantic-red-dark flex items-center gap-1.5">
                       <AlertCircle className="h-4 w-4" />
-                      <span>Negative Keywords ({editingDataset.keywordsNegative.length})</span>
+                      <span>Negative Keywords ({editingDataset.keywordsNegative?.length ?? 0})</span>
                     </h4>
                     <div className="flex items-center gap-1.5">
                       <label
@@ -1636,7 +1692,7 @@ export function SentimentDashboardView({
                           e.preventDefault();
                           setEditingDataset({
                             ...editingDataset,
-                            keywordsNegative: [...editingDataset.keywordsNegative, newNegKeyword.trim().toLowerCase()],
+                            keywordsNegative: [...(editingDataset.keywordsNegative || []), newNegKeyword.trim().toLowerCase()],
                           });
                           setNewNegKeyword('');
                         }
@@ -1648,7 +1704,7 @@ export function SentimentDashboardView({
                         if (!newNegKeyword.trim()) return;
                         setEditingDataset({
                           ...editingDataset,
-                          keywordsNegative: [...editingDataset.keywordsNegative, newNegKeyword.trim().toLowerCase()],
+                          keywordsNegative: [...(editingDataset.keywordsNegative || []), newNegKeyword.trim().toLowerCase()],
                         });
                         setNewNegKeyword('');
                       }}
@@ -1658,7 +1714,7 @@ export function SentimentDashboardView({
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-1">
-                    {editingDataset.keywordsNegative.map((kw, idx) => (
+                    {(editingDataset.keywordsNegative || []).map((kw, idx) => (
                       <span key={idx} className="inline-flex items-center gap-1 rounded-full bg-semantic-red/20 px-2.5 py-1 text-xs font-medium text-semantic-red-dark">
                         {kw}
                         <button
@@ -1666,7 +1722,7 @@ export function SentimentDashboardView({
                           onClick={() => {
                             setEditingDataset({
                               ...editingDataset,
-                              keywordsNegative: editingDataset.keywordsNegative.filter((_, i) => i !== idx),
+                              keywordsNegative: (editingDataset.keywordsNegative || []).filter((_, i) => i !== idx),
                             });
                           }}
                           className="hover:text-forest-900"
@@ -1683,7 +1739,7 @@ export function SentimentDashboardView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-display text-sm font-bold text-gold-700 flex items-center gap-1.5">
                       <BarChart2 className="h-4 w-4" />
-                      <span>Neutral Keywords ({editingDataset.keywordsNeutral.length})</span>
+                      <span>Neutral Keywords ({editingDataset.keywordsNeutral?.length ?? 0})</span>
                     </h4>
                     <div className="flex items-center gap-1.5">
                       <label
@@ -1727,7 +1783,7 @@ export function SentimentDashboardView({
                           e.preventDefault();
                           setEditingDataset({
                             ...editingDataset,
-                            keywordsNeutral: [...editingDataset.keywordsNeutral, newNeuKeyword.trim().toLowerCase()],
+                            keywordsNeutral: [...(editingDataset.keywordsNeutral || []), newNeuKeyword.trim().toLowerCase()],
                           });
                           setNewNeuKeyword('');
                         }
@@ -1739,7 +1795,7 @@ export function SentimentDashboardView({
                         if (!newNeuKeyword.trim()) return;
                         setEditingDataset({
                           ...editingDataset,
-                          keywordsNeutral: [...editingDataset.keywordsNeutral, newNeuKeyword.trim().toLowerCase()],
+                          keywordsNeutral: [...(editingDataset.keywordsNeutral || []), newNeuKeyword.trim().toLowerCase()],
                         });
                         setNewNeuKeyword('');
                       }}
@@ -1749,7 +1805,7 @@ export function SentimentDashboardView({
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-1">
-                    {editingDataset.keywordsNeutral.map((kw, idx) => (
+                    {(editingDataset.keywordsNeutral || []).map((kw, idx) => (
                       <span key={idx} className="inline-flex items-center gap-1 rounded-full bg-gold-500/20 px-2.5 py-1 text-xs font-medium text-gold-900">
                         {kw}
                         <button
@@ -1757,7 +1813,7 @@ export function SentimentDashboardView({
                           onClick={() => {
                             setEditingDataset({
                               ...editingDataset,
-                              keywordsNeutral: editingDataset.keywordsNeutral.filter((_, i) => i !== idx),
+                              keywordsNeutral: (editingDataset.keywordsNeutral || []).filter((_, i) => i !== idx),
                             });
                           }}
                           className="hover:text-semantic-red-dark"
@@ -2247,7 +2303,7 @@ export function SentimentDashboardView({
                     />
                   </label>
                   <span className="text-[11px] font-bold text-cream-text2">
-                    Tokens detected: {parseKeywordTokens(bulkModalText).length}
+                    Tokens detected: {parseKeywordTokens(bulkModalText, bulkModalCategory).length}
                   </span>
                 </div>
               </div>
@@ -2275,10 +2331,10 @@ export function SentimentDashboardView({
               <button
                 type="button"
                 onClick={handleApplyBulkKeywords}
-                disabled={parseKeywordTokens(bulkModalText).length === 0}
+                disabled={parseKeywordTokens(bulkModalText, bulkModalCategory).length === 0}
                 className="brand-btn-primary px-4 py-2 text-xs disabled:opacity-50"
               >
-                Apply to {bulkModalCategory.toUpperCase()} ({parseKeywordTokens(bulkModalText).length} words)
+                Apply to {bulkModalCategory.toUpperCase()} ({parseKeywordTokens(bulkModalText, bulkModalCategory).length} words)
               </button>
             </div>
           </div>
