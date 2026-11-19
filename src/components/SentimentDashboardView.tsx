@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Database,
   Filter,
+  Globe,
   Plus,
   RefreshCw,
   Save,
@@ -22,9 +23,20 @@ import {
   logSentimentResult,
   saveSentimentDataset,
 } from '../lib/firestoreService';
+import { fetchMansakaFacebookPosts, type FacebookPostItem } from '../lib/facebookService';
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  Tooltip,
+  Legend,
+  CartesianGrid,
+} from 'recharts';
 
 export function SentimentDashboardView() {
-  const [activeTab, setActiveTab] = useState<'logs' | 'datasets' | 'simulator'>('logs');
+  const [activeTab, setActiveTab] = useState<'logs' | 'datasets' | 'simulator' | 'community_feed'>('logs');
   const [logs, setLogs] = useState<SentimentLog[]>([]);
   const [datasets, setDatasets] = useState<SentimentDataset[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(true);
@@ -51,6 +63,82 @@ export function SentimentDashboardView() {
   const [newNeuKeyword, setNewNeuKeyword] = useState('');
   const [savingDataset, setSavingDataset] = useState(false);
 
+  // Facebook Community Feed state
+  const [facebookPosts, setFacebookPosts] = useState<FacebookPostItem[]>([]);
+  const [loadingFbPosts, setLoadingFbPosts] = useState(false);
+  const [analyzingPostId, setAnalyzingPostId] = useState<string | null>(null);
+
+  const loadFacebookPosts = async () => {
+    setLoadingFbPosts(true);
+    setError(null);
+    try {
+      const posts = await fetchMansakaFacebookPosts();
+      setFacebookPosts(posts);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to fetch Facebook posts.');
+    } finally {
+      setLoadingFbPosts(false);
+    }
+  };
+
+  useEffect(() => {
+    loadFacebookPosts();
+  }, []);
+
+  const handleAnalyzeFacebookPost = async (post: FacebookPostItem) => {
+    setAnalyzingPostId(post.id);
+    setError(null);
+    try {
+      const textLower = post.message.toLowerCase();
+      const dataset = editingDataset ?? datasets[0];
+
+      let posMatches = 0;
+      let negMatches = 0;
+      let neuMatches = 0;
+
+      dataset?.keywordsPositive?.forEach((k) => {
+        if (textLower.includes(k.toLowerCase())) posMatches++;
+      });
+      dataset?.keywordsNegative?.forEach((k) => {
+        if (textLower.includes(k.toLowerCase())) negMatches++;
+      });
+      dataset?.keywordsNeutral?.forEach((k) => {
+        if (textLower.includes(k.toLowerCase())) neuMatches++;
+      });
+
+      let detected: SentimentType = 'neutral';
+      let confidence = 0.8;
+
+      if (posMatches > negMatches && posMatches >= neuMatches) {
+        detected = 'positive';
+        confidence = Math.min(0.98, 0.75 + posMatches * 0.08);
+      } else if (negMatches > posMatches && negMatches >= neuMatches) {
+        detected = 'negative';
+        confidence = Math.min(0.98, 0.75 + negMatches * 0.08);
+      } else {
+        detected = 'neutral';
+        confidence = Math.min(0.95, 0.7 + (posMatches + negMatches + neuMatches) * 0.04);
+      }
+
+      await logSentimentResult({
+        text: post.message,
+        inputText: post.message,
+        detectedSentiment: detected,
+        confidenceScore: Number(confidence.toFixed(2)),
+        languageClassification: 'Mansaka / Facebook',
+        modelUsed: 'facebook-graph-api-ensemble',
+        userEmail: post.author,
+      });
+
+      setSuccessMessage(`Analyzed post by "${post.author}" as ${detected.toUpperCase()} and logged to Firestore!`);
+      setTimeout(() => setSuccessMessage(null), 4000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to analyze post.');
+    } finally {
+      setAnalyzingPostId(null);
+    }
+  };
+
   // Real-time listener for sentiment_logs
   useEffect(() => {
     setLoadingLogs(true);
@@ -61,10 +149,12 @@ export function SentimentDashboardView() {
         const list: SentimentLog[] = [];
         snapshot.forEach((d) => {
           const data = d.data();
+          const txt = data.text ?? data.inputText ?? data.input_text ?? '';
           list.push({
             id: d.id,
             logId: d.id,
-            inputText: data.inputText ?? data.input_text ?? '',
+            text: txt,
+            inputText: txt,
             detectedSentiment: data.detectedSentiment ?? data.detected_sentiment ?? 'neutral',
             confidenceScore: Number(data.confidenceScore ?? data.confidence_score ?? 0.85),
             languageClassification: data.languageClassification ?? data.language_classification ?? 'Mansaka',
@@ -148,6 +238,30 @@ export function SentimentDashboardView() {
   const negativePct = totalAnalyzed > 0 ? Math.round((sentimentCounts.negative / totalAnalyzed) * 100) : 0;
   const neutralPct = totalAnalyzed > 0 ? 100 - positivePct - negativePct : 0;
 
+  const trendData = useMemo(() => {
+    const map = new Map<string, { date: string; positive: number; negative: number; neutral: number }>();
+    const sorted = [...logs].sort((a, b) => {
+      const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return timeA - timeB;
+    });
+
+    for (const log of sorted) {
+      if (!log.createdAt) continue;
+      const dateKey = new Date(log.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' });
+      let entry = map.get(dateKey);
+      if (!entry) {
+        entry = { date: dateKey, positive: 0, negative: 0, neutral: 0 };
+        map.set(dateKey, entry);
+      }
+      if (log.detectedSentiment === 'positive') entry.positive++;
+      else if (log.detectedSentiment === 'negative') entry.negative++;
+      else entry.neutral++;
+    }
+
+    return Array.from(map.values());
+  }, [logs]);
+
   // Filtered logs
   const filteredLogs = useMemo(() => {
     return logs.filter((log) => {
@@ -155,7 +269,7 @@ export function SentimentDashboardView() {
       if (languageFilter !== 'all' && log.languageClassification !== languageFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        const textMatch = log.inputText.toLowerCase().includes(q);
+        const textMatch = (log.text ?? log.inputText ?? '').toLowerCase().includes(q);
         const emailMatch = (log.userEmail ?? '').toLowerCase().includes(q);
         if (!textMatch && !emailMatch) return false;
       }
@@ -200,8 +314,10 @@ export function SentimentDashboardView() {
         confidence = Math.min(0.95, 0.65 + (posMatches + negMatches + neuMatches) * 0.04);
       }
 
+      const txt = simText.trim();
       const newLog = {
-        inputText: simText.trim(),
+        text: txt,
+        inputText: txt,
         detectedSentiment: detected,
         confidenceScore: Number(confidence.toFixed(2)),
         languageClassification: simLang,
@@ -289,6 +405,17 @@ export function SentimentDashboardView() {
           >
             Remote Dictionaries ({datasets.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('community_feed')}
+            className={`rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
+              activeTab === 'community_feed'
+                ? 'bg-cream-surface text-cream-text shadow-xs'
+                : 'text-cream-text2 hover:text-cream-text'
+            }`}
+          >
+            Community Feed ({facebookPosts.length})
+          </button>
         </div>
       </div>
 
@@ -366,6 +493,78 @@ export function SentimentDashboardView() {
         </div>
       </div>
 
+      {/* Sentiment Trends Over Time Chart */}
+      <div className="brand-card p-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="font-display text-base font-bold text-cream-text flex items-center gap-2">
+              <BarChart2 className="h-5 w-5 text-forest-700" />
+              <span>Community Sentiment Trends Over Time</span>
+            </h3>
+            <p className="text-xs text-cream-text2">
+              Chronological tracking of positive, negative, and neutral sentiment polarity from sentiment logs.
+            </p>
+          </div>
+          <span className="text-xs font-bold font-mono text-cream-text2 bg-cream-tint px-2.5 py-1 rounded-[10px]">
+            {trendData.length} timeline points
+          </span>
+        </div>
+
+        <div className="h-72 w-full pt-2">
+          {trendData.length === 0 ? (
+            <div className="flex h-full items-center justify-center text-xs text-cream-text2">
+              No timestamped logs available for trend visualization.
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={trendData} margin={{ top: 10, right: 20, left: -20, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.4} />
+                <XAxis dataKey="date" stroke="#3D5A42" tick={{ fontSize: 11 }} />
+                <YAxis stroke="#3D5A42" tick={{ fontSize: 11 }} allowDecimals={false} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#FAF7F0',
+                    borderColor: '#E0CFA8',
+                    borderRadius: '12px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    color: '#1B3B2B',
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: '12px', fontWeight: 'bold' }} />
+                <Line
+                  type="monotone"
+                  dataKey="positive"
+                  name="Positive"
+                  stroke="#2E7D32"
+                  strokeWidth={3}
+                  dot={{ r: 4, fill: '#2E7D32' }}
+                  activeDot={{ r: 6 }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="neutral"
+                  name="Neutral"
+                  stroke="#D4A373"
+                  strokeWidth={3}
+                  dot={{ r: 4, fill: '#D4A373' }}
+                  activeDot={{ r: 6 }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="negative"
+                  name="Negative"
+                  stroke="#C62828"
+                  strokeWidth={3}
+                  dot={{ r: 4, fill: '#C62828' }}
+                  activeDot={{ r: 6 }}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+      </div>
+
       {/* Tab 1: Live Logs */}
       {activeTab === 'logs' && (
         <div className="brand-card space-y-4 p-5">
@@ -440,8 +639,8 @@ export function SentimentDashboardView() {
                           : 'bg-gold-500/10 text-gold-700 border-gold-500/30';
                     return (
                       <tr key={log.id ?? index} className="hover:bg-cream-tint/40 transition-colors">
-                        <td className="max-w-xs px-4 py-3.5 font-medium text-cream-text truncate" title={log.inputText}>
-                          "{log.inputText}"
+                        <td className="max-w-xs px-4 py-3.5 font-medium text-cream-text truncate" title={log.text ?? log.inputText}>
+                          "{log.text ?? log.inputText}"
                         </td>
                         <td className="px-4 py-3.5">
                           <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold capitalize ${badgeClass}`}>
@@ -819,6 +1018,75 @@ export function SentimentDashboardView() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Tab 4: Community Feed (Facebook Graph API / Mansaka Posts) */}
+      {activeTab === 'community_feed' && (
+        <div className="brand-card space-y-6 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-cream-border pb-4">
+            <div>
+              <h3 className="font-display text-lg font-bold text-cream-text flex items-center gap-2">
+                <Globe className="h-5 w-5 text-forest-600" />
+                <span>Mansaka Community Feed (Facebook Graph API)</span>
+              </h3>
+              <p className="text-xs text-cream-text2">
+                Fetch public posts tagged with Mansaka, evaluate sentiment polarity, and log results in real-time.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => loadFacebookPosts()}
+                disabled={loadingFbPosts}
+                className="brand-btn-secondary inline-flex items-center gap-2 px-4 py-2 text-xs font-bold"
+              >
+                <RefreshCw className={`h-4 w-4 ${loadingFbPosts ? 'animate-spin' : ''}`} />
+                <span>{loadingFbPosts ? 'Fetching Posts...' : 'Refresh Feed'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4">
+            {facebookPosts.length === 0 ? (
+              <div className="p-12 text-center text-sm text-cream-text2">
+                {loadingFbPosts ? 'Connecting to Facebook Graph API...' : 'No public posts found.'}
+              </div>
+            ) : (
+              facebookPosts.map((post) => (
+                <div key={post.id} className="rounded-[18px] border border-cream-border bg-cream-surface p-5 space-y-3 shadow-xs hover:border-forest-500/40 transition-colors">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-forest-500/10 font-bold text-forest-700 text-xs">
+                        {post.author.charAt(0)}
+                      </div>
+                      <div>
+                        <h4 className="text-xs font-bold text-cream-text">{post.author}</h4>
+                        <span className="text-[11px] text-cream-text3">
+                          {new Date(post.created_time).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleAnalyzeFacebookPost(post)}
+                      disabled={analyzingPostId === post.id}
+                      className="brand-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-gold-400" />
+                      <span>{analyzingPostId === post.id ? 'Analyzing...' : 'Analyze & Log Sentiment'}</span>
+                    </button>
+                  </div>
+
+                  <p className="text-sm text-cream-text leading-relaxed bg-cream-tint/40 p-3.5 rounded-[12px]">
+                    "{post.message}"
+                  </p>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
     </div>

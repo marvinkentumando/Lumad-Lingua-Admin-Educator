@@ -129,7 +129,8 @@ export type SentimentType = 'positive' | 'negative' | 'neutral';
 export interface SentimentLog {
   id?: string;
   logId?: string;
-  inputText: string;
+  text?: string;
+  inputText?: string;
   detectedSentiment: SentimentType;
   confidenceScore: number;
   languageClassification: string;

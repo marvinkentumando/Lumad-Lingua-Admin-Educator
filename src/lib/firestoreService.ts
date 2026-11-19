@@ -1569,9 +1569,12 @@ export async function logSentimentResult(
   data: Omit<SentimentLog, 'id' | 'timestamp' | 'createdAt'>
 ): Promise<string> {
   try {
+    const textVal = data.text ?? data.inputText ?? '';
     const colRef = collection(db, 'sentiment_logs');
     const docRef = await addDoc(colRef, {
       ...data,
+      text: textVal,
+      inputText: textVal,
       timestamp: serverTimestamp(),
       createdAt: new Date().toISOString(),
       userEmail: data.userEmail ?? auth.currentUser?.email ?? 'anonymous',
@@ -1590,10 +1593,12 @@ export async function fetchSentimentLogs(): Promise<SentimentLog[]> {
     const logs: SentimentLog[] = [];
     snap.forEach((d) => {
       const data = d.data();
+      const txt = data.text ?? data.inputText ?? data.input_text ?? '';
       logs.push({
         id: d.id,
         logId: d.id,
-        inputText: data.inputText ?? data.input_text ?? '',
+        text: txt,
+        inputText: txt,
         detectedSentiment: data.detectedSentiment ?? data.detected_sentiment ?? 'neutral',
         confidenceScore: Number(data.confidenceScore ?? data.confidence_score ?? 0.85),
         languageClassification: data.languageClassification ?? data.language_classification ?? 'Mansaka',
