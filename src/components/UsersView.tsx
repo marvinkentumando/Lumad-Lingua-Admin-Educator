@@ -1,6 +1,25 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { BarChart3, Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import type { AdminRole, LearnerUser, LearningUnit, Lesson } from '../types/lumad';
+import {
+  BarChart3,
+  Check,
+  Copy,
+  Download,
+  GraduationCap,
+  Pencil,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  Users as UsersIcon,
+} from 'lucide-react';
+import type {
+  AdminRecord,
+  AdminRole,
+  LearnerUser,
+  LearningUnit,
+  Lesson,
+} from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
@@ -9,11 +28,29 @@ interface UsersViewProps {
   units: LearningUnit[];
   lessons: Lesson[];
   userRoles: Record<string, AdminRole>;
+  adminRecords?: AdminRecord[];
+  currentUserId?: string | null;
+  currentUserEmail?: string | null;
   onCreate: (user: LearnerUser) => Promise<void>;
   onUpdate: (userId: string, patch: Partial<LearnerUser>) => Promise<void>;
   onUpdateRole: (userId: string, role: AdminRole, email: string) => Promise<void>;
   onDelete: (userId: string) => Promise<void>;
+  onDeleteAdminOnly?: (userId: string) => Promise<void>;
   onInspectProgress: (userId: string) => void;
+}
+
+interface UnifiedUserRow extends LearnerUser {
+  role: AdminRole;
+  hasLearnerProfile: boolean;
+}
+
+function getInitials(name: string, email: string): string {
+  const source = name.trim() || email.trim() || 'U';
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
 }
 
 export function UsersView({
@@ -21,21 +58,26 @@ export function UsersView({
   units,
   lessons,
   userRoles,
+  adminRecords = [],
+  currentUserId = null,
+  currentUserEmail = null,
   onCreate,
   onUpdate,
   onUpdateRole,
   onDelete,
+  onDeleteAdminOnly,
   onInspectProgress,
 }: UsersViewProps) {
   const [search, setSearch] = useState('');
   const [unitFilter, setUnitFilter] = useState<string>('all');
-  const [roleFilter, setRoleFilter] = useState<string>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | AdminRole>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [editingUser, setEditingUser] = useState<LearnerUser | null>(null);
-  const [deletingUser, setDeletingUser] = useState<LearnerUser | null>(null);
+  const [editingUser, setEditingUser] = useState<UnifiedUserRow | null>(null);
+  const [deletingUser, setDeletingUser] = useState<UnifiedUserRow | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [selectedRoleState, setSelectedRoleState] = useState<AdminRole>('learner');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [formState, setFormState] = useState<LearnerUser>({
     userId: '',
@@ -51,12 +93,76 @@ export function UsersView({
   const unitMap = useMemo(() => new Map(units.map((u) => [u.unitId, u])), [units]);
   const lessonMap = useMemo(() => new Map(lessons.map((l) => [l.lessonId, l])), [lessons]);
 
+  // Merge Firestore `users` with `admins` collection records so every registered user appears
+  const unifiedUsers = useMemo<UnifiedUserRow[]>(() => {
+    const byId = new Map<string, UnifiedUserRow>();
+
+    for (const u of users) {
+      const role = userRoles[u.userId] ?? 'learner';
+      byId.set(u.userId, {
+        ...u,
+        role,
+        hasLearnerProfile: true,
+      });
+    }
+
+    for (const rec of adminRecords) {
+      if (!byId.has(rec.userId)) {
+        const displayName = rec.email
+          ? rec.email.split('@')[0]
+          : `Account (${rec.userId.slice(0, 6)})`;
+        byId.set(rec.userId, {
+          userId: rec.userId,
+          name: displayName,
+          email: rec.email,
+          totalXp: 0,
+          level: 1,
+          streakDays: 0,
+          currentUnitId: '',
+          currentLessonId: '',
+          role: rec.role,
+          hasLearnerProfile: false,
+        });
+      }
+    }
+
+    if (currentUserId && !byId.has(currentUserId)) {
+      const email = currentUserEmail ?? '';
+      byId.set(currentUserId, {
+        userId: currentUserId,
+        name: email ? email.split('@')[0] : 'Current Administrator',
+        email,
+        totalXp: 0,
+        level: 1,
+        streakDays: 0,
+        currentUnitId: '',
+        currentLessonId: '',
+        role: userRoles[currentUserId] ?? 'admin',
+        hasLearnerProfile: false,
+      });
+    }
+
+    const roleOrder: Record<AdminRole, number> = { admin: 0, educator: 1, learner: 2 };
+    return Array.from(byId.values()).sort((a, b) => {
+      const roleDiff = roleOrder[a.role] - roleOrder[b.role];
+      if (roleDiff !== 0) return roleDiff;
+      return a.name.localeCompare(b.name);
+    });
+  }, [users, adminRecords, userRoles, currentUserId, currentUserEmail]);
+
+  const roleCounts = useMemo(() => {
+    const counts = { total: unifiedUsers.length, admin: 0, educator: 0, learner: 0 };
+    for (const u of unifiedUsers) {
+      counts[u.role] += 1;
+    }
+    return counts;
+  }, [unifiedUsers]);
+
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return users.filter((u) => {
-      const role = userRoles[u.userId] ?? 'learner';
+    return unifiedUsers.filter((u) => {
       if (unitFilter !== 'all' && u.currentUnitId !== unitFilter) return false;
-      if (roleFilter !== 'all' && role !== roleFilter) return false;
+      if (roleFilter !== 'all' && u.role !== roleFilter) return false;
       if (!q) return true;
       return (
         u.name.toLowerCase().includes(q) ||
@@ -64,7 +170,7 @@ export function UsersView({
         u.userId.toLowerCase().includes(q)
       );
     });
-  }, [users, userRoles, search, unitFilter, roleFilter]);
+  }, [unifiedUsers, search, unitFilter, roleFilter]);
 
   const openCreate = () => {
     const defaultUnitId = units[0]?.unitId ?? '';
@@ -86,11 +192,20 @@ export function UsersView({
     setDrawerOpen(true);
   };
 
-  const openEdit = (user: LearnerUser) => {
+  const openEdit = (user: UnifiedUserRow) => {
     setEditingUser(user);
     setFormError(null);
-    setSelectedRoleState(userRoles[user.userId] ?? 'learner');
-    setFormState({ ...user });
+    setSelectedRoleState(user.role);
+    setFormState({
+      userId: user.userId,
+      name: user.name,
+      email: user.email,
+      totalXp: user.totalXp,
+      level: user.level,
+      streakDays: user.streakDays,
+      currentUnitId: user.currentUnitId,
+      currentLessonId: user.currentLessonId,
+    });
     setDrawerOpen(true);
   };
 
@@ -122,7 +237,7 @@ export function UsersView({
         level: Math.max(1, Number(formState.level) || 1),
         streakDays: Math.max(0, Number(formState.streakDays) || 0),
       };
-      if (editingUser) {
+      if (editingUser && editingUser.hasLearnerProfile) {
         await onUpdate(editingUser.userId, payload);
       } else {
         await onCreate(payload);
@@ -130,7 +245,7 @@ export function UsersView({
       await onUpdateRole(payload.userId, selectedRoleState, payload.email);
       setDrawerOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to save learner record.');
+      setFormError(err instanceof Error ? err.message : 'Unable to save user record.');
     } finally {
       setSaving(false);
     }
@@ -140,17 +255,152 @@ export function UsersView({
     if (!deletingUser) return;
     setSaving(true);
     try {
-      await onDelete(deletingUser.userId);
+      if (deletingUser.hasLearnerProfile) {
+        await onDelete(deletingUser.userId);
+      } else if (onDeleteAdminOnly) {
+        await onDeleteAdminOnly(deletingUser.userId);
+      }
       setDeletingUser(null);
     } finally {
       setSaving(false);
     }
   };
 
+  const handleCopyUid = async (uid: string) => {
+    try {
+      await navigator.clipboard.writeText(uid);
+      setCopiedId(uid);
+      setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      // Clipboard unsupported
+    }
+  };
+
+  const handleExportCsv = () => {
+    const header = ['userId', 'name', 'email', 'role', 'totalXp', 'level', 'streakDays', 'currentUnitId', 'currentLessonId'];
+    const escapeCell = (val: unknown) => {
+      const str = String(val ?? '');
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+    const rows = filteredUsers.map((u) =>
+      [
+        u.userId,
+        u.name,
+        u.email,
+        u.role,
+        u.totalXp,
+        u.level,
+        u.streakDays,
+        u.currentUnitId,
+        u.currentLessonId,
+      ]
+        .map(escapeCell)
+        .join(',')
+    );
+    const csv = [header.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `lumad-lingua-users-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const lessonsForSelectedUnit = lessons.filter((l) => l.unitId === formState.currentUnitId);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
+      {/* Role Summary Cards */}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => setRoleFilter('all')}
+          className={`brand-card p-4 text-left transition-all hover:border-forest-400 ${
+            roleFilter === 'all' ? 'ring-2 ring-forest-500/30 border-forest-500' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">
+              All Users
+            </span>
+            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-forest-500/10 text-forest-700">
+              <UsersIcon className="h-4 w-4" aria-hidden="true" />
+            </div>
+          </div>
+          <p className="mt-2 font-display text-3xl font-extrabold text-cream-text tabular-nums">
+            {roleCounts.total}
+          </p>
+          <p className="mt-0.5 text-xs text-cream-text2">Total registered accounts</p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setRoleFilter(roleFilter === 'admin' ? 'all' : 'admin')}
+          className={`brand-card p-4 text-left transition-all hover:border-gold-500 ${
+            roleFilter === 'admin' ? 'ring-2 ring-gold-500/40 border-gold-500' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">
+              Admins
+            </span>
+            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-gold-500/15 text-gold-800">
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            </div>
+          </div>
+          <p className="mt-2 font-display text-3xl font-extrabold text-gold-800 tabular-nums">
+            {roleCounts.admin}
+          </p>
+          <p className="mt-0.5 text-xs text-cream-text2">Full console privileges</p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setRoleFilter(roleFilter === 'educator' ? 'all' : 'educator')}
+          className={`brand-card p-4 text-left transition-all hover:border-forest-400 ${
+            roleFilter === 'educator' ? 'ring-2 ring-forest-500/30 border-forest-500' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">
+              Educators
+            </span>
+            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-forest-100/70 text-forest-700">
+              <GraduationCap className="h-4 w-4" aria-hidden="true" />
+            </div>
+          </div>
+          <p className="mt-2 font-display text-3xl font-extrabold text-forest-600 tabular-nums">
+            {roleCounts.educator}
+          </p>
+          <p className="mt-0.5 text-xs text-cream-text2">Classroom &amp; progress access</p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setRoleFilter(roleFilter === 'learner' ? 'all' : 'learner')}
+          className={`brand-card p-4 text-left transition-all hover:border-semantic-green ${
+            roleFilter === 'learner' ? 'ring-2 ring-semantic-green/30 border-semantic-green' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">
+              Learners
+            </span>
+            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-semantic-green/10 text-semantic-green-dark">
+              <UserCheck className="h-4 w-4" aria-hidden="true" />
+            </div>
+          </div>
+          <p className="mt-2 font-display text-3xl font-extrabold text-semantic-green-dark tabular-nums">
+            {roleCounts.learner}
+          </p>
+          <p className="mt-0.5 text-xs text-cream-text2">Mobile app students</p>
+        </button>
+      </div>
+
+      {/* Filters & Actions Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
           <div className="relative flex-1 max-w-sm min-w-[220px]">
@@ -162,31 +412,31 @@ export function UsersView({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name or email..."
+              placeholder="Search by name, email, or UID..."
               className="brand-input w-full py-2 pl-10 pr-3 text-sm"
-              aria-label="Search learner accounts"
+              aria-label="Search user accounts"
             />
           </div>
 
           <select
             value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value)}
+            onChange={(e) => setRoleFilter(e.target.value as 'all' | AdminRole)}
             aria-label="Filter users by system role"
             className="brand-input px-3.5 py-2 text-sm font-medium"
           >
-            <option value="all">All Roles</option>
-            <option value="admin">Administrators</option>
-            <option value="educator">Educators</option>
-            <option value="learner">Learners</option>
+            <option value="all">All Roles ({roleCounts.total})</option>
+            <option value="admin">Administrators ({roleCounts.admin})</option>
+            <option value="educator">Educators ({roleCounts.educator})</option>
+            <option value="learner">Learners ({roleCounts.learner})</option>
           </select>
 
           <select
             value={unitFilter}
             onChange={(e) => setUnitFilter(e.target.value)}
-            aria-label="Filter learners by current unit"
+            aria-label="Filter users by current unit"
             className="brand-input px-3.5 py-2 text-sm font-medium"
           >
-            <option value="all">All Units ({users.length})</option>
+            <option value="all">All Units ({unifiedUsers.length})</option>
             {units.map((u) => (
               <option key={u.unitId} value={u.unitId}>
                 Unit {u.unitNumber}: {u.title}
@@ -195,23 +445,57 @@ export function UsersView({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
-        >
-          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-          <span>Add User / Account</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {filteredUsers.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap px-3.5 py-2 text-sm text-forest-600"
+              title="Export filtered users list to CSV"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              <span>Export CSV</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openCreate}
+            className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm"
+          >
+            <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+            <span>Add User</span>
+          </button>
+        </div>
       </div>
 
+      {/* Users Table */}
       <div className="brand-card overflow-hidden">
+        <div className="flex items-center justify-between border-b border-cream-border bg-cream-tint/40 px-4 py-2.5 text-xs font-bold text-cream-text2">
+          <span>
+            Showing {filteredUsers.length} of {unifiedUsers.length} user
+            {unifiedUsers.length === 1 ? '' : 's'}
+          </span>
+          {(search || roleFilter !== 'all' || unitFilter !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setRoleFilter('all');
+                setUnitFilter('all');
+              }}
+              className="text-forest-600 hover:underline"
+            >
+              Reset Filters
+            </button>
+          )}
+        </div>
+
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
-                <th className="px-4 py-3">User Account</th>
-                <th className="px-4 py-3">System Role</th>
+                <th className="px-4 py-3">User</th>
+                <th className="px-4 py-3">Role</th>
                 <th className="px-4 py-3 text-right">Total XP</th>
                 <th className="px-4 py-3 text-right">Level / Streak</th>
                 <th className="px-4 py-3">Current Placement</th>
@@ -222,7 +506,7 @@ export function UsersView({
               {filteredUsers.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
-                    {users.length === 0 ? (
+                    {unifiedUsers.length === 0 ? (
                       <div className="space-y-3">
                         <p>No user accounts found yet.</p>
                         <button
@@ -242,25 +526,68 @@ export function UsersView({
                 filteredUsers.map((user) => {
                   const unit = unitMap.get(user.currentUnitId);
                   const lesson = lessonMap.get(user.currentLessonId);
-                  const currentRole = userRoles[user.userId] ?? 'learner';
+                  const isCurrentUser = currentUserId !== null && user.userId === currentUserId;
 
                   return (
                     <tr key={user.userId} className="transition-colors hover:bg-gold-50">
                       <td className="px-4 py-3">
-                        <div className="font-semibold text-cream-text">{user.name}</div>
-                        <div className="text-xs text-cream-text2">{user.email}</div>
+                        <div className="flex items-center gap-3">
+                          <div
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-extrabold ${
+                              user.role === 'admin'
+                                ? 'border border-gold-400 bg-gold-100 text-gold-900'
+                                : user.role === 'educator'
+                                  ? 'border border-forest-300 bg-forest-50 text-forest-700'
+                                  : 'border border-cream-border bg-cream-tint text-cream-text2'
+                            }`}
+                          >
+                            {getInitials(user.name, user.email)}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-cream-text">{user.name}</span>
+                              {isCurrentUser && (
+                                <span className="rounded-full border border-forest-400/50 bg-forest-50 px-2 py-0.5 text-[10px] font-bold text-forest-700">
+                                  You
+                                </span>
+                              )}
+                              {!user.hasLearnerProfile && (
+                                <span
+                                  className="rounded-full border border-gold-400/60 bg-gold-100 px-2 py-0.5 text-[10px] font-bold text-gold-900"
+                                  title="Account exists in admins role directory without a learner profile document yet"
+                                >
+                                  Role Only
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-cream-text2">{user.email || 'No email'}</div>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyUid(user.userId)}
+                              className="mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] text-cream-text3 hover:text-forest-600"
+                              title="Copy User ID"
+                            >
+                              <span>{user.userId}</span>
+                              {copiedId === user.userId ? (
+                                <Check className="h-3 w-3 text-semantic-green" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3 w-3" aria-hidden="true" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
                       </td>
                       <td className="px-4 py-3">
                         <select
-                          value={currentRole}
+                          value={user.role}
                           onChange={(e) =>
                             void onUpdateRole(user.userId, e.target.value as AdminRole, user.email)
                           }
                           aria-label={`Change role for ${user.name}`}
                           className={`rounded-[12px] px-3 py-1 text-xs font-bold transition-colors ${
-                            currentRole === 'admin'
+                            user.role === 'admin'
                               ? 'bg-gold-100 text-gold-900 border border-gold-300'
-                              : currentRole === 'educator'
+                              : user.role === 'educator'
                                 ? 'bg-forest-50 text-forest-700 border border-forest-300'
                                 : 'bg-cream-tint text-cream-text2 border border-cream-border'
                           }`}
@@ -271,50 +598,66 @@ export function UsersView({
                         </select>
                       </td>
                       <td className="px-4 py-3 text-right font-mono font-bold text-gold-800 tabular-nums">
-                        {user.totalXp.toLocaleString()}
+                        {user.hasLearnerProfile ? user.totalXp.toLocaleString() : '—'}
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
-                        <span className="font-bold text-cream-text">Lvl {user.level}</span>
-                        <span className="text-cream-text2"> · </span>
-                        <span className="font-semibold text-terracotta">{user.streakDays}d</span>
+                        {user.hasLearnerProfile ? (
+                          <>
+                            <span className="font-bold text-cream-text">Lvl {user.level}</span>
+                            <span className="text-cream-text2"> · </span>
+                            <span className="font-semibold text-terracotta">{user.streakDays}d</span>
+                          </>
+                        ) : (
+                          <span className="text-cream-text3">—</span>
+                        )}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="text-xs font-bold text-cream-text">
-                          {unit ? `Unit ${unit.unitNumber}: ${unit.title}` : 'Unassigned'}
-                        </div>
-                        <div className="text-xs text-cream-text2">
-                          {lesson ? lesson.title : 'Not started'}
-                        </div>
+                        {user.hasLearnerProfile ? (
+                          <>
+                            <div className="text-xs font-bold text-cream-text">
+                              {unit ? `Unit ${unit.unitNumber}: ${unit.title}` : 'Unassigned'}
+                            </div>
+                            <div className="text-xs text-cream-text2">
+                              {lesson ? lesson.title : 'Not started'}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-xs text-cream-text3">Admin / Educator Portal</span>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => onInspectProgress(user.userId)}
-                            className="rounded-[12px] p-2 text-cream-text2 transition-colors hover:bg-forest-50 hover:text-forest-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-500"
-                            title="Inspect learner mastery telemetry"
-                            aria-label={`Inspect progress for ${user.name}`}
-                          >
-                            <BarChart3 className="h-4 w-4" />
-                          </button>
+                          {user.hasLearnerProfile && (
+                            <button
+                              type="button"
+                              onClick={() => onInspectProgress(user.userId)}
+                              className="rounded-[12px] p-2 text-cream-text2 transition-colors hover:bg-forest-50 hover:text-forest-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-500"
+                              title="Inspect learner mastery telemetry"
+                              aria-label={`Inspect progress for ${user.name}`}
+                            >
+                              <BarChart3 className="h-4 w-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openEdit(user)}
                             className="rounded-[12px] p-2 text-cream-text2 transition-colors hover:bg-gold-100 hover:text-cream-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-500"
-                            title="Update learner progress"
+                            title="Edit user account & role"
                             aria-label={`Edit ${user.name}`}
                           >
                             <Pencil className="h-4 w-4" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingUser(user)}
-                            className="rounded-[12px] p-2 text-cream-text2 transition-colors hover:bg-semantic-red/10 hover:text-semantic-red-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-semantic-red"
-                            title="Delete learner account"
-                            aria-label={`Delete ${user.name}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          {!isCurrentUser && (user.hasLearnerProfile || onDeleteAdminOnly) && (
+                            <button
+                              type="button"
+                              onClick={() => setDeletingUser(user)}
+                              className="rounded-[12px] p-2 text-cream-text2 transition-colors hover:bg-semantic-red/10 hover:text-semantic-red-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-semantic-red"
+                              title="Delete user account"
+                              aria-label={`Delete ${user.name}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -520,7 +863,9 @@ export function UsersView({
         title="Delete User Account"
         description={
           deletingUser
-            ? `Permanently delete ${deletingUser.name} (${deletingUser.email}) and their linked progress telemetry record?`
+            ? deletingUser.hasLearnerProfile
+              ? `Permanently delete ${deletingUser.name} (${deletingUser.email}) and their linked progress telemetry and role records?`
+              : `Remove role entry for ${deletingUser.name} (${deletingUser.email}) from the admins directory?`
             : ''
         }
         confirmLabel="Delete Account"

@@ -167,6 +167,13 @@ export type NavSection =
 
 export type AdminRole = 'admin' | 'educator' | 'learner';
 
+export interface AdminRecord {
+  userId: string;
+  role: AdminRole;
+  email: string;
+  updatedAt?: string;
+}
+
 export type PronunciationAlgorithm = 'dtw_hmm' | 'dtw_only' | 'hmm_only';
 
 export type SentimentAnalysisModel = 'ensemble' | 'naive_bayes' | 'svm' | 'bilstm';

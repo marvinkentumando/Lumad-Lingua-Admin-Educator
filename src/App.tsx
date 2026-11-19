@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { Database, LogIn, Menu, RefreshCw } from 'lucide-react';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
+import { Database, Menu, RefreshCw } from 'lucide-react';
 import { AchievementsView } from './components/AchievementsView';
 import { ActivitiesView } from './components/ActivitiesView';
 import { DataPortabilityModal } from './components/DataPortabilityModal';
@@ -11,6 +20,7 @@ import { ProgressView } from './components/ProgressView';
 import { SentimentDashboardView } from './components/SentimentDashboardView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
+import { SignInView } from './components/SignInView';
 import { UnitsView } from './components/UnitsView';
 import { UsersView } from './components/UsersView';
 import { VocabularyView } from './components/VocabularyView';
@@ -26,8 +36,10 @@ import {
   bulkImportVocabulary,
   createFirestoreDocument,
   DEFAULT_APP_SETTINGS,
+  deleteAdminRecord,
   deleteFirestoreDocument,
-  fetchAdminRoles,
+  ensureUserDocument,
+  fetchAdminRecords,
   fetchAppSettings,
   fetchLumadSnapshot,
   importDatasetToFirestore,
@@ -43,6 +55,7 @@ import {
 import { createSeedDatabase } from './shared/seedData';
 import type {
   Achievement,
+  AdminRecord,
   AdminRole,
   AppSettings,
   Classroom,
@@ -87,8 +100,9 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     subtitle: 'Configure gamification badges, icons, and XP unlock thresholds.',
   },
   users: {
-    title: 'Learner Accounts',
-    subtitle: 'Inspect learner statistics, update progress placement, or remove accounts.',
+    title: 'User Management',
+    subtitle:
+      'View all registered users, assign Administrator, Educator, or Learner roles, inspect progress, or manage accounts.',
   },
   user_progress: {
     title: 'Progress & Mastery',
@@ -129,6 +143,35 @@ function parseErrorMessage(err: unknown): { message: string; isPermissionError: 
   }
 }
 
+function formatAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email or password.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in instead.';
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a moment and try again.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not enabled in Firebase Authentication Console.';
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in popup was closed before completing.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized in Firebase Authentication -> Settings -> Authorized domains.';
+    default:
+      return err instanceof Error ? err.message : 'Authentication failed.';
+  }
+}
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -137,6 +180,7 @@ export default function App() {
   const [db, setDb] = useState<LumadDatabase | null>(null);
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [adminRoles, setAdminRoles] = useState<Record<string, AdminRole>>({});
+  const [adminRecords, setAdminRecords] = useState<AdminRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [permissionBlocked, setPermissionBlocked] = useState(false);
@@ -178,6 +222,9 @@ export default function App() {
     let cancelled = false;
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       const role = await resolveAdminRole(user);
+      if (user) {
+        void ensureUserDocument(user);
+      }
       if (cancelled) return;
       setCurrentUser(user);
       setAdminRole(role);
@@ -192,7 +239,16 @@ export default function App() {
 
   useEffect(() => {
     if (db) {
-      fetchAdminRoles().then(setAdminRoles).catch(() => {});
+      fetchAdminRecords()
+        .then((records) => {
+          setAdminRecords(records);
+          const rolesMap: Record<string, AdminRole> = {};
+          for (const rec of records) {
+            rolesMap[rec.userId] = rec.role;
+          }
+          setAdminRoles(rolesMap);
+        })
+        .catch(() => {});
     }
   }, [db]);
 
@@ -284,7 +340,46 @@ export default function App() {
       await signInWithPopup(auth, googleProvider);
       showToast('Signed in to Firebase.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      const msg = formatAuthError(err);
+      setError(msg);
+      throw new Error(msg);
+    }
+  };
+
+  const handleEmailSignIn = async (email: string, password: string) => {
+    setError(null);
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+      showToast('Signed in to Firebase.');
+    } catch (err) {
+      const msg = formatAuthError(err);
+      throw new Error(msg);
+    }
+  };
+
+  const handleEmailSignUp = async (name: string, email: string, password: string) => {
+    setError(null);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      if (name.trim()) {
+        await updateProfile(cred.user, { displayName: name.trim() });
+      }
+      await ensureUserDocument(cred.user, name.trim());
+      showToast('Account created and signed in.');
+    } catch (err) {
+      const msg = formatAuthError(err);
+      throw new Error(msg);
+    }
+  };
+
+  const handlePasswordReset = async (email: string) => {
+    setError(null);
+    try {
+      await sendPasswordResetEmail(auth, email);
+      showToast('Password reset email sent.');
+    } catch (err) {
+      const msg = formatAuthError(err);
+      throw new Error(msg);
     }
   };
 
@@ -345,7 +440,22 @@ export default function App() {
     try {
       await setUserRole(userId, role, email);
       setAdminRoles((prev) => ({ ...prev, [userId]: role }));
-      showToast(`Role for ${email} updated to ${role}.`);
+      setAdminRecords((prev) => {
+        const idx = prev.findIndex((r) => r.userId === userId);
+        const updated: AdminRecord = {
+          userId,
+          role,
+          email,
+          updatedAt: new Date().toISOString(),
+        };
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = updated;
+          return next;
+        }
+        return [...prev, updated];
+      });
+      showToast(`Role for ${email || userId} updated to ${role}.`);
     } catch (err) {
       const parsed = parseErrorMessage(err);
       setError(parsed.message);
@@ -353,10 +463,34 @@ export default function App() {
     }
   };
 
+  const handleDeleteAdminOnly = async (userId: string) => {
+    try {
+      await deleteAdminRecord(userId);
+      setAdminRecords((prev) => prev.filter((r) => r.userId !== userId));
+      setAdminRoles((prev) => {
+        const next = { ...prev };
+        delete next[userId];
+        return next;
+      });
+      showToast('Role entry deleted.');
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      setError(parsed.message);
+    }
+  };
+
   const handleDelete = async (collection: CollectionName, id: string, label: string) => {
     if (!db) return;
     try {
       const cascaded = await deleteFirestoreDocument(collection, id, db);
+      if (collection === 'users') {
+        setAdminRecords((prev) => prev.filter((r) => r.userId !== id));
+        setAdminRoles((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }
       const suffix = cascaded > 0 ? ` (${cascaded} linked record(s) removed)` : '';
       showToast(`${label} deleted${suffix}.`);
     } catch (err) {
@@ -636,61 +770,29 @@ export default function App() {
     );
   }
 
-  if (permissionBlocked && !currentUser) {
+  if ((authReady || permissionBlocked) && !currentUser) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-cream-bg p-4">
-        <div className="brand-modal w-full max-w-md p-8">
-          <div className="flex items-center gap-3.5">
-            <svg
-              viewBox="0 0 32 32"
-              className="h-11 w-11 shrink-0 text-gold-500"
-              fill="none"
-              aria-hidden="true"
-            >
-              <rect width="32" height="32" rx="10" fill="#1E3A22" />
-              <path
-                d="M16 6L24 16L16 26L8 16L16 6Z"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinejoin="round"
-              />
-              <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
-            </svg>
-            <div>
-              <h1 className="font-display text-2xl font-bold text-cream-text">Lumad Lingua</h1>
-              <p className="text-xs font-semibold text-cream-text2">
-                Admin &amp; Educator Console
-              </p>
-            </div>
-          </div>
-
-          <p className="mt-5 text-sm leading-relaxed text-cream-text2">
-            Access to Lumad Lingua requires an authenticated administrator or educator session. Sign
-            in with Google to manage classrooms, curriculum, dictionary entries, and student
-            progress.
-          </p>
-
-          {error && (
-            <p
-              className="mt-4 rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-xs font-medium text-semantic-red-dark"
-              role="alert"
-            >
-              {error}
-            </p>
-          )}
-
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            className="brand-btn-primary mt-6 flex w-full items-center justify-center gap-2 px-4 py-3 text-sm"
-          >
-            <LogIn className="h-4 w-4 text-gold-400" aria-hidden="true" />
-            <span>Sign in with Google</span>
-          </button>
-        </div>
-      </div>
+      <SignInView
+        onGoogleSignIn={handleGoogleSignIn}
+        onEmailSignIn={handleEmailSignIn}
+        onEmailSignUp={handleEmailSignUp}
+        onPasswordReset={handlePasswordReset}
+        initialNotice={
+          permissionBlocked
+            ? 'Please sign in with an authorized Administrator or Educator account to access the console.'
+            : null
+        }
+      />
     );
   }
+
+  const totalUnifiedUsersCount = db
+    ? new Set([
+        ...db.users.map((u) => u.userId),
+        ...adminRecords.map((r) => r.userId),
+        ...(currentUser?.uid ? [currentUser.uid] : []),
+      ]).size
+    : 0;
 
   return (
     <div className="flex min-h-screen bg-cream-bg text-cream-text">
@@ -706,6 +808,7 @@ export default function App() {
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
           userEmail={currentUser?.email}
+          totalUsersCount={totalUnifiedUsersCount}
           onSignIn={handleGoogleSignIn}
           onSignOut={handleSignOut}
         />
@@ -846,14 +949,18 @@ export default function App() {
                     units={db.learning_units}
                     lessons={db.lessons}
                     userRoles={adminRoles}
+                    adminRecords={adminRecords}
+                    currentUserId={currentUser?.uid ?? null}
+                    currentUserEmail={currentUser?.email ?? null}
                     onCreate={(user: LearnerUser) =>
-                      handleCreate('users', user, 'Learner account')
+                      handleCreate('users', user, 'User account')
                     }
                     onUpdate={(id, patch) =>
-                      handleUpdate('users', id, patch, 'Learner progress')
+                      handleUpdate('users', id, patch, 'User account')
                     }
                     onUpdateRole={handleUpdateUserRole}
-                    onDelete={(id) => handleDelete('users', id, 'Learner account')}
+                    onDelete={(id) => handleDelete('users', id, 'User account')}
+                    onDeleteAdminOnly={handleDeleteAdminOnly}
                     onInspectProgress={(userId) => handleNavigate('user_progress', userId)}
                   />
                 )}

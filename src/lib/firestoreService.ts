@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -15,6 +16,7 @@ import {
 import type {
   Achievement,
   ActivityType,
+  AdminRecord,
   AdminRole,
   AppSettings,
   Classroom,
@@ -734,6 +736,7 @@ export async function deleteFirestoreDocument(
     batch.delete(doc(db, collectionName, id));
 
     if (collectionName === 'users') {
+      batch.delete(doc(db, 'admins', id));
       if (currentDb.user_progress.some((p) => p.userId === id)) {
         batch.delete(doc(db, 'user_progress', id));
         cascaded += 1;
@@ -1371,25 +1374,46 @@ export async function saveAppSettings(
   }
 }
 
-export async function fetchAdminRoles(): Promise<Record<string, AdminRole>> {
+export async function fetchAdminRecords(): Promise<AdminRecord[]> {
   try {
     const snap = await getDocs(collection(db, 'admins'));
-    const roles: Record<string, AdminRole> = {};
+    const records: AdminRecord[] = [];
     snap.forEach((d) => {
       const data = d.data();
       const r = data.role;
+      let normalizedRole: AdminRole = 'learner';
       if (r === 'admin' || r === 'superAdmin' || r === 'contentAdmin') {
-        roles[d.id] = 'admin';
+        normalizedRole = 'admin';
       } else if (r === 'educator') {
-        roles[d.id] = 'educator';
-      } else {
-        roles[d.id] = 'learner';
+        normalizedRole = 'educator';
       }
+      const updatedRaw = data.updatedAt;
+      const updatedAt =
+        updatedRaw && typeof updatedRaw === 'object' && 'toDate' in updatedRaw
+          ? (updatedRaw as { toDate: () => Date }).toDate().toISOString()
+          : typeof updatedRaw === 'string'
+            ? updatedRaw
+            : undefined;
+      records.push({
+        userId: d.id,
+        role: normalizedRole,
+        email: typeof data.email === 'string' ? data.email : '',
+        updatedAt,
+      });
     });
-    return roles;
+    return records;
   } catch {
-    return {};
+    return [];
   }
+}
+
+export async function fetchAdminRoles(): Promise<Record<string, AdminRole>> {
+  const records = await fetchAdminRecords();
+  const roles: Record<string, AdminRole> = {};
+  for (const rec of records) {
+    roles[rec.userId] = rec.role;
+  }
+  return roles;
 }
 
 export async function setUserRole(
@@ -1414,6 +1438,42 @@ export async function setUserRole(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `admins/${userId}`);
+  }
+}
+
+export async function deleteAdminRecord(userId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'admins', userId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `admins/${userId}`);
+  }
+}
+
+export async function ensureUserDocument(
+  user: User,
+  fallbackName?: string
+): Promise<void> {
+  try {
+    const ref = doc(db, 'users', user.uid);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      const displayName =
+        fallbackName?.trim() ||
+        user.displayName?.trim() ||
+        user.email?.split('@')[0] ||
+        'Lumad Lingua User';
+      await setDoc(ref, {
+        name: displayName,
+        email: user.email ?? '',
+        totalXp: 0,
+        level: 1,
+        streakDays: 0,
+        currentUnitId: '',
+        currentLessonId: '',
+      });
+    }
+  } catch {
+    // Non-blocking: ignore if Firestore rules restrict self-registration on users collection
   }
 }
 

@@ -28,6 +28,7 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   userEmail?: string | null;
+  totalUsersCount?: number;
   onSignIn: () => void;
   onSignOut: () => void;
 }
@@ -53,6 +54,7 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
   userEmail,
+  totalUsersCount,
   onSignIn,
   onSignOut,
 }: SidebarProps) {
@@ -114,9 +116,9 @@ export function Sidebar({
               },
               {
                 id: 'users',
-                label: 'Learner Accounts',
+                label: 'User Management',
                 icon: Users,
-                count: db.users.length,
+                count: totalUsersCount ?? db.users.length,
               },
               {
                 id: 'user_progress',
