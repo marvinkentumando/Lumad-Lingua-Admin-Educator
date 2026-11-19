@@ -116,6 +116,27 @@ export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
   return 'learner';
 }
 
+export async function ensureAdminBootstrap(user: User | null): Promise<void> {
+  if (!user || !user.email || !ADMIN_EMAILS.has(user.email.toLowerCase())) return;
+  try {
+    const ref = doc(db, 'admins', user.uid);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(
+        ref,
+        {
+          role: 'admin',
+          email: user.email,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+  } catch {
+    // Non-blocking if Firestore rules restrict creating admins/{uid}
+  }
+}
+
 const VALID_ACTIVITY_TYPES = new Set<ActivityType>([
   'multipleChoice',
   'listeningExercise',
@@ -138,13 +159,17 @@ function normalizeStringArray(val: unknown): string[] {
 }
 
 function mapUserDoc(id: string, data: DocumentData): LearnerUser {
+  const nameCandidate = [data.name, data.displayName, data.fullName, data.username]
+    .find((v) => typeof v === 'string' && v.trim().length > 0);
+  const emailCandidate = [data.email, data.userEmail]
+    .find((v) => typeof v === 'string' && v.trim().length > 0);
   return {
     userId: id,
-    name: normalizeString(data.name, 'Unnamed Learner'),
-    email: normalizeString(data.email),
-    totalXp: normalizeNumber(data.totalXp, 0),
+    name: typeof nameCandidate === 'string' ? nameCandidate.trim() : 'Unnamed User',
+    email: typeof emailCandidate === 'string' ? emailCandidate.trim() : '',
+    totalXp: normalizeNumber(data.totalXp ?? data.xp, 0),
     level: normalizeNumber(data.level, 1),
-    streakDays: normalizeNumber(data.streakDays, 0),
+    streakDays: normalizeNumber(data.streakDays ?? data.streak, 0),
     currentUnitId: normalizeString(data.currentUnitId),
     currentLessonId: normalizeString(data.currentLessonId),
   };
@@ -1374,46 +1399,68 @@ export async function saveAppSettings(
   }
 }
 
+function mapAdminDoc(id: string, data: DocumentData): AdminRecord {
+  const r = data.role;
+  let normalizedRole: AdminRole = 'learner';
+  if (r === 'admin' || r === 'superAdmin' || r === 'contentAdmin') {
+    normalizedRole = 'admin';
+  } else if (r === 'educator') {
+    normalizedRole = 'educator';
+  }
+  const updatedRaw = data.updatedAt;
+  const updatedAt =
+    updatedRaw && typeof updatedRaw === 'object' && 'toDate' in updatedRaw
+      ? (updatedRaw as { toDate: () => Date }).toDate().toISOString()
+      : typeof updatedRaw === 'string'
+        ? updatedRaw
+        : undefined;
+  return {
+    userId: id,
+    role: normalizedRole,
+    email: typeof data.email === 'string' ? data.email : '',
+    updatedAt,
+  };
+}
+
+export function subscribeToAdminRecords(
+  onUpdate: (records: AdminRecord[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  return onSnapshot(
+    collection(db, 'admins'),
+    (snap) => {
+      onUpdate(snap.docs.map((d) => mapAdminDoc(d.id, d.data())));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'admins');
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
 export async function fetchAdminRecords(): Promise<AdminRecord[]> {
   try {
     const snap = await getDocs(collection(db, 'admins'));
-    const records: AdminRecord[] = [];
-    snap.forEach((d) => {
-      const data = d.data();
-      const r = data.role;
-      let normalizedRole: AdminRole = 'learner';
-      if (r === 'admin' || r === 'superAdmin' || r === 'contentAdmin') {
-        normalizedRole = 'admin';
-      } else if (r === 'educator') {
-        normalizedRole = 'educator';
-      }
-      const updatedRaw = data.updatedAt;
-      const updatedAt =
-        updatedRaw && typeof updatedRaw === 'object' && 'toDate' in updatedRaw
-          ? (updatedRaw as { toDate: () => Date }).toDate().toISOString()
-          : typeof updatedRaw === 'string'
-            ? updatedRaw
-            : undefined;
-      records.push({
-        userId: d.id,
-        role: normalizedRole,
-        email: typeof data.email === 'string' ? data.email : '',
-        updatedAt,
-      });
-    });
-    return records;
-  } catch {
-    return [];
+    return snap.docs.map((d) => mapAdminDoc(d.id, d.data()));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'admins');
   }
 }
 
 export async function fetchAdminRoles(): Promise<Record<string, AdminRole>> {
-  const records = await fetchAdminRecords();
-  const roles: Record<string, AdminRole> = {};
-  for (const rec of records) {
-    roles[rec.userId] = rec.role;
+  try {
+    const records = await fetchAdminRecords();
+    const roles: Record<string, AdminRole> = {};
+    for (const rec of records) {
+      roles[rec.userId] = rec.role;
+    }
+    return roles;
+  } catch {
+    return {};
   }
-  return roles;
 }
 
 export async function setUserRole(
@@ -1423,19 +1470,15 @@ export async function setUserRole(
 ): Promise<void> {
   try {
     const ref = doc(db, 'admins', userId);
-    if (role === 'learner') {
-      await setDoc(ref, { role: 'learner', email: email ?? '' }, { merge: true });
-    } else {
-      await setDoc(
-        ref,
-        {
-          role,
-          email: email ?? '',
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
+    await setDoc(
+      ref,
+      {
+        role,
+        email: email ?? '',
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `admins/${userId}`);
   }

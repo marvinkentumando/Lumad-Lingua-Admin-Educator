@@ -38,6 +38,7 @@ import {
   DEFAULT_APP_SETTINGS,
   deleteAdminRecord,
   deleteFirestoreDocument,
+  ensureAdminBootstrap,
   ensureUserDocument,
   fetchAdminRecords,
   fetchAppSettings,
@@ -48,6 +49,7 @@ import {
   seedMissingFirestoreData,
   seedStarterAchievements,
   setUserRole,
+  subscribeToAdminRecords,
   subscribeToAppSettings,
   subscribeToLumadDatabase,
   updateFirestoreDocument,
@@ -181,6 +183,7 @@ export default function App() {
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [adminRoles, setAdminRoles] = useState<Record<string, AdminRole>>({});
   const [adminRecords, setAdminRecords] = useState<AdminRecord[]>([]);
+  const [adminSyncError, setAdminSyncError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [permissionBlocked, setPermissionBlocked] = useState(false);
@@ -223,7 +226,10 @@ export default function App() {
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       const role = await resolveAdminRole(user);
       if (user) {
-        void ensureUserDocument(user);
+        await Promise.all([
+          ensureUserDocument(user),
+          role === 'admin' ? ensureAdminBootstrap(user) : Promise.resolve(),
+        ]);
       }
       if (cancelled) return;
       setCurrentUser(user);
@@ -236,21 +242,6 @@ export default function App() {
       unsubAuth();
     };
   }, []);
-
-  useEffect(() => {
-    if (db) {
-      fetchAdminRecords()
-        .then((records) => {
-          setAdminRecords(records);
-          const rolesMap: Record<string, AdminRole> = {};
-          for (const rec of records) {
-            rolesMap[rec.userId] = rec.role;
-          }
-          setAdminRoles(rolesMap);
-        })
-        .catch(() => {});
-    }
-  }, [db]);
 
   useEffect(() => {
     if (activeRole === 'educator' && EDUCATOR_RESTRICTED_SECTIONS.has(activeSection)) {
@@ -284,6 +275,22 @@ export default function App() {
       }
     );
 
+    const unsubAdmins = subscribeToAdminRecords(
+      (records) => {
+        setAdminRecords(records);
+        const rolesMap: Record<string, AdminRole> = {};
+        for (const rec of records) {
+          rolesMap[rec.userId] = rec.role;
+        }
+        setAdminRoles(rolesMap);
+        setAdminSyncError(null);
+      },
+      (err) => {
+        const parsed = parseErrorMessage(err);
+        setAdminSyncError(parsed.message);
+      }
+    );
+
     const unsubSettings = subscribeToAppSettings(
       (nextSettings) => {
         setAppSettings(nextSettings);
@@ -298,6 +305,7 @@ export default function App() {
 
     return () => {
       unsubscribe();
+      unsubAdmins();
       unsubSettings();
     };
   }, [authReady, currentUser, adminRole]);
@@ -313,6 +321,19 @@ export default function App() {
       setDb(snapshot);
       setAppSettings(nextSettings);
       setPermissionBlocked(false);
+      try {
+        const records = await fetchAdminRecords();
+        setAdminRecords(records);
+        const rolesMap: Record<string, AdminRole> = {};
+        for (const rec of records) {
+          rolesMap[rec.userId] = rec.role;
+        }
+        setAdminRoles(rolesMap);
+        setAdminSyncError(null);
+      } catch (adminErr) {
+        const parsed = parseErrorMessage(adminErr);
+        setAdminSyncError(parsed.message);
+      }
     } catch (err) {
       const parsed = parseErrorMessage(err);
       setError(parsed.message);
@@ -790,6 +811,7 @@ export default function App() {
     ? new Set([
         ...db.users.map((u) => u.userId),
         ...adminRecords.map((r) => r.userId),
+        ...db.user_progress.map((p) => p.userId),
         ...(currentUser?.uid ? [currentUser.uid] : []),
       ]).size
     : 0;
@@ -950,6 +972,8 @@ export default function App() {
                     lessons={db.lessons}
                     userRoles={adminRoles}
                     adminRecords={adminRecords}
+                    userProgress={db.user_progress}
+                    adminSyncError={adminSyncError}
                     currentUserId={currentUser?.uid ?? null}
                     currentUserEmail={currentUser?.email ?? null}
                     onCreate={(user: LearnerUser) =>

@@ -1,10 +1,12 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Check,
   Copy,
   Download,
   GraduationCap,
+  Info,
   Pencil,
   Plus,
   Search,
@@ -19,6 +21,7 @@ import type {
   LearnerUser,
   LearningUnit,
   Lesson,
+  UserProgress,
 } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
@@ -29,6 +32,8 @@ interface UsersViewProps {
   lessons: Lesson[];
   userRoles: Record<string, AdminRole>;
   adminRecords?: AdminRecord[];
+  userProgress?: UserProgress[];
+  adminSyncError?: string | null;
   currentUserId?: string | null;
   currentUserEmail?: string | null;
   onCreate: (user: LearnerUser) => Promise<void>;
@@ -42,6 +47,7 @@ interface UsersViewProps {
 interface UnifiedUserRow extends LearnerUser {
   role: AdminRole;
   hasLearnerProfile: boolean;
+  hasProgressOnly?: boolean;
 }
 
 function getInitials(name: string, email: string): string {
@@ -59,6 +65,8 @@ export function UsersView({
   lessons,
   userRoles,
   adminRecords = [],
+  userProgress = [],
+  adminSyncError = null,
   currentUserId = null,
   currentUserEmail = null,
   onCreate,
@@ -75,6 +83,8 @@ export function UsersView({
   const [editingUser, setEditingUser] = useState<UnifiedUserRow | null>(null);
   const [deletingUser, setDeletingUser] = useState<UnifiedUserRow | null>(null);
   const [saving, setSaving] = useState(false);
+  const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [selectedRoleState, setSelectedRoleState] = useState<AdminRole>('learner');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -126,6 +136,24 @@ export function UsersView({
       }
     }
 
+    for (const prog of userProgress) {
+      if (!byId.has(prog.userId)) {
+        byId.set(prog.userId, {
+          userId: prog.userId,
+          name: `Learner (${prog.userId.slice(0, 6)})`,
+          email: '',
+          totalXp: 0,
+          level: 1,
+          streakDays: 0,
+          currentUnitId: '',
+          currentLessonId: '',
+          role: userRoles[prog.userId] ?? 'learner',
+          hasLearnerProfile: false,
+          hasProgressOnly: true,
+        });
+      }
+    }
+
     if (currentUserId && !byId.has(currentUserId)) {
       const email = currentUserEmail ?? '';
       byId.set(currentUserId, {
@@ -148,7 +176,7 @@ export function UsersView({
       if (roleDiff !== 0) return roleDiff;
       return a.name.localeCompare(b.name);
     });
-  }, [users, adminRecords, userRoles, currentUserId, currentUserEmail]);
+  }, [users, adminRecords, userProgress, userRoles, currentUserId, currentUserEmail]);
 
   const roleCounts = useMemo(() => {
     const counts = { total: unifiedUsers.length, admin: 0, educator: 0, learner: 0 };
@@ -251,9 +279,27 @@ export function UsersView({
     }
   };
 
+  const handleInlineRoleChange = async (user: UnifiedUserRow, nextRole: AdminRole) => {
+    if (nextRole === user.role) return;
+    setActionError(null);
+    setUpdatingRoleId(user.userId);
+    try {
+      await onUpdateRole(user.userId, nextRole, user.email);
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : `Unable to change role for ${user.email || user.userId}.`
+      );
+    } finally {
+      setUpdatingRoleId(null);
+    }
+  };
+
   const handleConfirmDelete = async () => {
     if (!deletingUser) return;
     setSaving(true);
+    setActionError(null);
     try {
       if (deletingUser.hasLearnerProfile) {
         await onDelete(deletingUser.userId);
@@ -261,6 +307,10 @@ export function UsersView({
         await onDeleteAdminOnly(deletingUser.userId);
       }
       setDeletingUser(null);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Unable to delete user account.'
+      );
     } finally {
       setSaving(false);
     }
@@ -468,6 +518,39 @@ export function UsersView({
         </div>
       </div>
 
+      {(actionError || adminSyncError) && (
+        <div
+          className="rounded-[18px] border border-semantic-red/35 bg-semantic-red/10 px-4 py-3 text-sm text-semantic-red-dark"
+          role="alert"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="font-bold">
+                  {actionError ? 'Unable to update user role' : 'Unable to load admins role directory'}
+                </p>
+                <p className="text-xs leading-relaxed">{actionError ?? adminSyncError}</p>
+                {(actionError ?? adminSyncError ?? '').toLowerCase().includes('permission') && (
+                  <p className="text-xs leading-relaxed text-cream-text">
+                    Check your Firebase Console → Firestore Rules for the <code className="font-mono font-bold">admins</code> collection so your administrator account has read/write access to <code className="font-mono">admins/{'{userId}'}</code>.
+                  </p>
+                )}
+              </div>
+            </div>
+            {actionError && (
+              <button
+                type="button"
+                onClick={() => setActionError(null)}
+                className="shrink-0 text-xs font-bold underline"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Users Table */}
       <div className="brand-card overflow-hidden">
         <div className="flex items-center justify-between border-b border-cream-border bg-cream-tint/40 px-4 py-2.5 text-xs font-bold text-cream-text2">
@@ -551,12 +634,20 @@ export function UsersView({
                                   You
                                 </span>
                               )}
-                              {!user.hasLearnerProfile && (
+                              {!user.hasLearnerProfile && !user.hasProgressOnly && (
                                 <span
                                   className="rounded-full border border-gold-400/60 bg-gold-100 px-2 py-0.5 text-[10px] font-bold text-gold-900"
                                   title="Account exists in admins role directory without a learner profile document yet"
                                 >
                                   Role Only
+                                </span>
+                              )}
+                              {user.hasProgressOnly && (
+                                <span
+                                  className="rounded-full border border-cream-border bg-cream-tint px-2 py-0.5 text-[10px] font-bold text-cream-text2"
+                                  title="Account exists in user_progress without a users profile document yet"
+                                >
+                                  Progress Only
                                 </span>
                               )}
                             </div>
@@ -578,24 +669,32 @@ export function UsersView({
                         </div>
                       </td>
                       <td className="px-4 py-3">
-                        <select
-                          value={user.role}
-                          onChange={(e) =>
-                            void onUpdateRole(user.userId, e.target.value as AdminRole, user.email)
-                          }
-                          aria-label={`Change role for ${user.name}`}
-                          className={`rounded-[12px] px-3 py-1 text-xs font-bold transition-colors ${
-                            user.role === 'admin'
-                              ? 'bg-gold-100 text-gold-900 border border-gold-300'
-                              : user.role === 'educator'
-                                ? 'bg-forest-50 text-forest-700 border border-forest-300'
-                                : 'bg-cream-tint text-cream-text2 border border-cream-border'
-                          }`}
-                        >
-                          <option value="admin">Administrator</option>
-                          <option value="educator">Educator</option>
-                          <option value="learner">Learner</option>
-                        </select>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={user.role}
+                            disabled={updatingRoleId === user.userId}
+                            onChange={(e) =>
+                              void handleInlineRoleChange(user, e.target.value as AdminRole)
+                            }
+                            aria-label={`Change role for ${user.name}`}
+                            className={`rounded-[12px] px-3 py-1 text-xs font-bold transition-colors disabled:opacity-50 ${
+                              user.role === 'admin'
+                                ? 'bg-gold-100 text-gold-900 border border-gold-300'
+                                : user.role === 'educator'
+                                  ? 'bg-forest-50 text-forest-700 border border-forest-300'
+                                  : 'bg-cream-tint text-cream-text2 border border-cream-border'
+                            }`}
+                          >
+                            <option value="admin">Administrator</option>
+                            <option value="educator">Educator</option>
+                            <option value="learner">Learner</option>
+                          </select>
+                          {updatingRoleId === user.userId && (
+                            <span className="text-[11px] font-semibold text-cream-text2">
+                              Saving...
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right font-mono font-bold text-gold-800 tabular-nums">
                         {user.hasLearnerProfile ? user.totalXp.toLocaleString() : '—'}
@@ -667,6 +766,17 @@ export function UsersView({
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div className="flex items-start gap-2.5 rounded-[16px] border border-cream-border bg-cream-surface px-4 py-3 text-xs text-cream-text2">
+        <Info className="mt-0.5 h-4 w-4 shrink-0 text-forest-600" aria-hidden="true" />
+        <p className="leading-relaxed">
+          This directory loads all profiles stored in Firestore (<code className="font-mono">users</code>,{' '}
+          <code className="font-mono">admins</code>, and <code className="font-mono">user_progress</code>).
+          Accounts that only exist in Firebase Authentication without a Firestore profile document yet
+          cannot be listed by the browser SDK—they appear automatically after signing in, or you can
+          add and assign a role using their Firebase Auth UID via <strong>Add User</strong>.
+        </p>
       </div>
 
       <SlideOverDrawer
