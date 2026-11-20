@@ -1046,10 +1046,6 @@ export function SentimentDashboardView({
       {/* Header & Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-cream-border pb-5">
         <div>
-          <div className="inline-flex items-center gap-2 rounded-full border border-forest-500/30 bg-forest-500/10 px-3 py-1 text-xs font-bold text-forest-700 mb-2">
-            <Sparkles className="h-3.5 w-3.5 text-gold-600" />
-            <span>NLP Sentiment &amp; Remote Dictionary Engine</span>
-          </div>
           <h1 className="font-display text-2xl font-bold text-cream-text">Admin Sentiment Dashboard</h1>
           <p className="text-sm text-cream-text2">
             Real-time analytics of learner sentiment, confidence scores, and live-configurable classification dictionaries.
