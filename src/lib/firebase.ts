@@ -1,7 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import { getAnalytics, isSupported, type Analytics } from 'firebase/analytics';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDoc, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 
 export const firebaseConfig = {
   apiKey: 'AIzaSyAEoX3tPYhWij_6g6p8BbfBwlY8fa0DwNk',
@@ -14,7 +20,19 @@ export const firebaseConfig = {
 };
 
 export const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app);
+
+function createFirestoreDb(): Firestore {
+  try {
+    // Force HTTP long-polling so proxy/iframe/browser environments don't stall on WebChannel streaming
+    return initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+    });
+  } catch {
+    return getFirestore(app);
+  }
+}
+
+export const db = createFirestoreDb();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
@@ -31,14 +49,18 @@ if (typeof window !== 'undefined') {
     });
 }
 
-export async function testFirestoreConnection(): Promise<void> {
+export async function testFirestoreConnection(): Promise<boolean> {
   try {
     const ref = doc(db, 'system_config', 'app_settings');
     await Promise.race([
-      getDoc(ref),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000)),
+      getDocFromServer(ref),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
     ]);
-  } catch {
-    // Gracefully handle offline mode or connection latency in sandbox/preview environments
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.warn('Firestore connection check: client is currently offline.');
+    }
+    return false;
   }
 }

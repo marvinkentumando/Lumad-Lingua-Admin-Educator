@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { AlertCircle, Pencil, Plus, Search, Trash2, Upload, Volume2 } from 'lucide-react';
+import { AlertCircle, ChevronLeft, ChevronRight, Pencil, Plus, Search, Trash2, Upload, Volume2 } from 'lucide-react';
 import type { BulkVocabularyImportResult } from '../lib/firestoreService';
 import type { VocabularyEntry, VocabularyExample } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -14,10 +14,34 @@ interface VocabularyViewProps {
   onCreate: (word: VocabularyEntry) => Promise<void>;
   onUpdate: (wordId: string, patch: Partial<VocabularyEntry>) => Promise<void>;
   onDelete: (wordId: string) => Promise<void>;
+  onDeleteAll?: () => Promise<number>;
   onBulkImport: (
     entries: VocabularyEntry[],
     mode: 'skipExisting' | 'overwriteExisting'
   ) => Promise<BulkVocabularyImportResult>;
+}
+
+const PAGE_SIZE_OPTIONS = [10, 15, 25, 50, 100] as const;
+
+function getVisiblePageNumbers(currentPage: number, totalPages: number): Array<number | 'ellipsis'> {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, idx) => idx + 1);
+  }
+  const pages: Array<number | 'ellipsis'> = [1];
+  const windowStart = Math.max(2, currentPage - 1);
+  const windowEnd = Math.min(totalPages - 1, currentPage + 1);
+
+  if (windowStart > 2) {
+    pages.push('ellipsis');
+  }
+  for (let page = windowStart; page <= windowEnd; page += 1) {
+    pages.push(page);
+  }
+  if (windowEnd < totalPages - 1) {
+    pages.push('ellipsis');
+  }
+  pages.push(totalPages);
+  return pages;
 }
 
 const PARTS_OF_SPEECH = ['Noun', 'Verb', 'Adjective', 'Adverb', 'Phrase', 'Interjection', 'Pronoun'];
@@ -38,14 +62,18 @@ export function VocabularyView({
   onCreate,
   onUpdate,
   onDelete,
+  onDeleteAll,
   onBulkImport,
 }: VocabularyViewProps) {
   const [search, setSearch] = useState('');
   const [posFilter, setPosFilter] = useState<string>('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(15);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingWord, setEditingWord] = useState<VocabularyEntry | null>(null);
   const [deletingWord, setDeletingWord] = useState<VocabularyEntry | null>(null);
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
@@ -106,6 +134,26 @@ export function VocabularyView({
       );
     });
   }, [vocabulary, search, posFilter]);
+
+  const totalItems = filteredVocabulary.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const startIndex = (safePage - 1) * pageSize;
+  const paginatedVocabulary = useMemo(
+    () => filteredVocabulary.slice(startIndex, startIndex + pageSize),
+    [filteredVocabulary, startIndex, pageSize]
+  );
+  const visiblePages = useMemo(
+    () => getVisiblePageNumbers(safePage, totalPages),
+    [safePage, totalPages]
+  );
 
   const openCreate = () => {
     setEditingWord(null);
@@ -233,6 +281,18 @@ export function VocabularyView({
     }
   };
 
+  const handleConfirmDeleteAll = async () => {
+    if (!onDeleteAll) return;
+    setSaving(true);
+    try {
+      await onDeleteAll();
+      setDeleteAllOpen(false);
+      setCurrentPage(1);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -245,7 +305,10 @@ export function VocabularyView({
             <input
               type="search"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setCurrentPage(1);
+              }}
               placeholder="Search Mansaka or English..."
               className="brand-input w-full py-2 pl-10 pr-3 text-sm"
               aria-label="Search vocabulary dictionary"
@@ -254,7 +317,10 @@ export function VocabularyView({
 
           <select
             value={posFilter}
-            onChange={(e) => setPosFilter(e.target.value)}
+            onChange={(e) => {
+              setPosFilter(e.target.value);
+              setCurrentPage(1);
+            }}
             aria-label="Filter vocabulary by part of speech"
             className="brand-input px-3.5 py-2 text-sm font-medium"
           >
@@ -269,6 +335,18 @@ export function VocabularyView({
 
         {!readOnly && (
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onDeleteAll && vocabulary.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setDeleteAllOpen(true)}
+                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 border-semantic-red/35 px-4 py-2 text-sm text-semantic-red-dark hover:bg-semantic-red/10"
+                title="Delete all dictionary entries"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                <span>Delete All ({vocabulary.length})</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setImportModalOpen(true)}
@@ -336,7 +414,7 @@ export function VocabularyView({
                   </td>
                 </tr>
               ) : (
-                filteredVocabulary.map((entry) => {
+                paginatedVocabulary.map((entry) => {
                   const hasAudio = entry.audioUrl.trim().length > 0;
                   return (
                     <tr key={entry.wordId} className="transition-colors hover:bg-gold-50">
@@ -450,6 +528,98 @@ export function VocabularyView({
             </tbody>
           </table>
         </div>
+
+        {totalItems > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-cream-border/70 bg-cream-tint/35 px-4 py-3 text-xs text-cream-text2">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-medium tabular-nums">
+                Showing{' '}
+                <strong className="font-bold text-cream-text">{startIndex + 1}</strong>
+                –
+                <strong className="font-bold text-cream-text">
+                  {Math.min(startIndex + pageSize, totalItems)}
+                </strong>{' '}
+                of <strong className="font-bold text-cream-text">{totalItems}</strong>{' '}
+                {totalItems === 1 ? 'entry' : 'entries'}
+              </span>
+
+              <label className="inline-flex items-center gap-2">
+                <span>Rows per page:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setCurrentPage(1);
+                  }}
+                  aria-label="Dictionary rows per page"
+                  className="brand-input px-2.5 py-1 text-xs font-semibold text-cream-text"
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {size}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-1.5" role="navigation" aria-label="Dictionary pagination">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={safePage <= 1}
+                className="inline-flex items-center gap-1 rounded-[10px] border border-cream-border bg-cream-surface px-2.5 py-1.5 font-semibold text-cream-text transition-colors hover:bg-gold-50 disabled:cursor-not-allowed disabled:opacity-45"
+                aria-label="Previous page"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Prev</span>
+              </button>
+
+              <div className="hidden items-center gap-1 sm:flex">
+                {visiblePages.map((item, idx) =>
+                  item === 'ellipsis' ? (
+                    <span
+                      key={`ellipsis_${idx}`}
+                      className="px-2 py-1 font-semibold text-cream-text3"
+                      aria-hidden="true"
+                    >
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setCurrentPage(item)}
+                      aria-current={item === safePage ? 'page' : undefined}
+                      className={`min-w-[32px] rounded-[10px] border px-2.5 py-1.5 text-center font-bold tabular-nums transition-colors ${
+                        item === safePage
+                          ? 'border-forest-600 bg-forest-600 text-white'
+                          : 'border-cream-border bg-cream-surface text-cream-text hover:bg-gold-50'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  )
+                )}
+              </div>
+
+              <span className="px-2 font-semibold text-cream-text sm:hidden tabular-nums">
+                Page {safePage} of {totalPages}
+              </span>
+
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safePage >= totalPages}
+                className="inline-flex items-center gap-1 rounded-[10px] border border-cream-border bg-cream-surface px-2.5 py-1.5 font-semibold text-cream-text transition-colors hover:bg-gold-50 disabled:cursor-not-allowed disabled:opacity-45"
+                aria-label="Next page"
+              >
+                <span>Next</span>
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <SlideOverDrawer
@@ -726,6 +896,16 @@ export function VocabularyView({
         isLoading={saving}
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeletingWord(null)}
+      />
+
+      <ConfirmDialog
+        open={deleteAllOpen}
+        title="Delete All Dictionary Entries"
+        description={`Permanently delete all ${vocabulary.length} word(s) from the Mansaka-English dictionary? This action cannot be undone.`}
+        confirmLabel="Delete All Words"
+        isLoading={saving}
+        onConfirm={handleConfirmDeleteAll}
+        onCancel={() => setDeleteAllOpen(false)}
       />
 
       <VocabularyCsvImportModal

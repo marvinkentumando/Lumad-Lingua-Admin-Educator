@@ -1353,6 +1353,23 @@ export async function bulkDeleteActivities(activityIds?: string[]): Promise<numb
   }
 }
 
+export async function bulkDeleteVocabulary(): Promise<number> {
+  try {
+    const snap = await getDocs(collection(db, 'vocabulary'));
+    const targetIds = snap.docs.map((d) => d.id);
+    if (targetIds.length === 0) return 0;
+
+    const ops: BatchWriteOp[] = targetIds.map((id) => ({
+      type: 'delete',
+      ref: doc(db, 'vocabulary', id),
+    }));
+    await commitBatchedOps(ops);
+    return targetIds.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'vocabulary/bulk_delete');
+  }
+}
+
 export async function bulkDeleteUnits(): Promise<number> {
   try {
     const [unitsSnap, lessonsSnap, activitiesSnap, usersSnap, progressSnap, classroomsSnap] =

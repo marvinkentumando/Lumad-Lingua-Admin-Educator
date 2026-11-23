@@ -29,6 +29,7 @@ import {
   bulkDeleteActivities,
   bulkDeleteLessons,
   bulkDeleteUnits,
+  bulkDeleteVocabulary,
   bulkImportActivities,
   bulkImportLessonFlashcards,
   bulkImportLessons,
@@ -221,12 +222,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    testFirestoreConnection();
     let cancelled = false;
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
-      const role = await resolveAdminRole(user);
+      let role: AdminRole = 'learner';
       if (user) {
-        await Promise.all([
+        try {
+          role = await Promise.race([
+            resolveAdminRole(user),
+            new Promise<AdminRole>((resolve) =>
+              setTimeout(() => {
+                resolve(
+                  user.email && user.email.toLowerCase() === 'marvinkentumando@gmail.com'
+                    ? 'admin'
+                    : 'learner'
+                );
+              }, 5000)
+            ),
+          ]);
+        } catch {
+          role =
+            user.email && user.email.toLowerCase() === 'marvinkentumando@gmail.com'
+              ? 'admin'
+              : 'learner';
+        }
+        void Promise.all([
           ensureUserDocument(user),
           role === 'admin' ? ensureAdminBootstrap(user) : Promise.resolve(),
         ]);
@@ -251,9 +270,17 @@ export default function App() {
 
   useEffect(() => {
     if (!authReady) return;
+    if (!currentUser || adminRole === 'learner') {
+      setLoading(false);
+      setError(null);
+      setPermissionBlocked(false);
+      return;
+    }
+
     setLoading(true);
     setError(null);
     setPermissionBlocked(false);
+    void testFirestoreConnection();
 
     const unsubscribe = subscribeToLumadDatabase(
       adminRole,
@@ -666,6 +693,22 @@ export default function App() {
     }
   };
 
+  const handleBulkDeleteVocabulary = async () => {
+    try {
+      const deletedCount = await bulkDeleteVocabulary();
+      showToast(
+        deletedCount > 0
+          ? `Deleted ${deletedCount} dictionary entr${deletedCount === 1 ? 'y' : 'ies'}.`
+          : 'No dictionary entries to delete.'
+      );
+      return deletedCount;
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      setError(parsed.message);
+      throw new Error(parsed.message);
+    }
+  };
+
   const handleBulkImportFlashcards = async (
     entries: { lessonId: string; card: LessonFlashcard }[],
     mode: 'appendSkipDuplicates' | 'replaceDeck'
@@ -1062,6 +1105,7 @@ export default function App() {
                     }
                     onDelete={(id) => handleDelete('vocabulary', id, 'Vocabulary entry')}
                     onBulkImport={handleBulkImportVocabulary}
+                    onDeleteAll={handleBulkDeleteVocabulary}
                   />
                 )}
 
