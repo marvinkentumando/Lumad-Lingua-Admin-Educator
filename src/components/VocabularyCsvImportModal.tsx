@@ -178,10 +178,12 @@ export function VocabularyCsvImportModal({
                 <span className="font-mono font-bold text-forest-500">translation</span> (or{' '}
                 <span className="font-mono">englishTranslation</span>). Optional:{' '}
                 <span className="font-mono">
-                  wordId, pronunciation, partOfSpeech, category, exampleSentenceMansaka,
-                  exampleSentenceEnglish, audioUrl, notes
+                  wordId, partOfSpeech, exampleSentenceMansaka, exampleSentenceEnglish, audioUrl,
+                  notes
                 </span>
-                .
+                . Separate multiple examples in a cell with <span className="font-mono font-bold">|</span>{' '}
+                or add numbered columns (<span className="font-mono">exampleSentenceMansaka2</span>,{' '}
+                <span className="font-mono">exampleSentenceEnglish2</span>).
               </p>
             </div>
             <button
@@ -342,7 +344,7 @@ export function VocabularyCsvImportModal({
                           <th className="px-3 py-2">ID</th>
                           <th className="px-3 py-2">Headword</th>
                           <th className="px-3 py-2">Translation</th>
-                          <th className="px-3 py-2">POS · Category</th>
+                          <th className="px-3 py-2">Part of Speech</th>
                           <th className="px-3 py-2 text-right">Status</th>
                         </tr>
                       </thead>
@@ -365,13 +367,18 @@ export function VocabularyCsvImportModal({
                                 {row.entry.wordId}
                               </td>
                               <td className="px-3 py-2 font-semibold text-cream-text">
-                                {row.entry.mansakaWord || '—'}
+                                <div>{row.entry.mansakaWord || '—'}</div>
+                                {row.entry.examples && row.entry.examples.length > 1 && (
+                                  <div className="mt-0.5 text-[11px] font-medium text-forest-700">
+                                    {row.entry.examples.length} examples
+                                  </div>
+                                )}
                               </td>
                               <td className="px-3 py-2 text-cream-text">
                                 {row.entry.englishTranslation || '—'}
                               </td>
                               <td className="px-3 py-2 text-cream-text2">
-                                {row.entry.partOfSpeech} · {row.entry.category}
+                                {row.entry.partOfSpeech}
                               </td>
                               <td className="px-3 py-2 text-right font-bold whitespace-nowrap">
                                 {hasErrors ? (

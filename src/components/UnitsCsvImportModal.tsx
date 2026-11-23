@@ -9,12 +9,32 @@ import {
 } from 'lucide-react';
 import type { LearningUnit } from '../types/lumad';
 import type { BulkUnitsImportResult } from '../lib/firestoreService';
+import { parseCsvMatrix } from '../lib/csvVocabulary';
 
 export const UNITS_CSV_TEMPLATE = `unitId,unitNumber,title,category,description,isUnlocked
 unit_01,1,Foundations and Greetings,Foundations,Basic greetings and introductions,true
 unit_02,2,Family and Community,Family,Family members and daily interactions,true`;
 
+type UnitColumnKey = 'unitId' | 'unitNumber' | 'title' | 'category' | 'description' | 'isUnlocked';
+
+const UNIT_HEADER_ALIASES: Record<string, UnitColumnKey> = {
+  unitid: 'unitId',
+  id: 'unitId',
+  unitnumber: 'unitNumber',
+  number: 'unitNumber',
+  order: 'unitNumber',
+  title: 'title',
+  name: 'title',
+  category: 'category',
+  topic: 'category',
+  description: 'description',
+  desc: 'description',
+  isunlocked: 'isUnlocked',
+  unlocked: 'isUnlocked',
+};
+
 interface ParsedUnitRow {
+  rowNumber: number;
   unitId: string;
   unitNumber: number;
   title: string;
@@ -46,47 +66,92 @@ export function UnitsCsvImportModal({
 
   const parsedRows = useMemo(() => {
     if (!csvText) return [];
-    const lines = csvText.split(/\r?\n/);
+    const matrix = parseCsvMatrix(csvText);
+    if (matrix.length <= 1) return [];
+
+    const mappedHeaders = matrix[0].map(
+      (h) => UNIT_HEADER_ALIASES[h.trim().toLowerCase().replace(/[\s_-]+/g, '')] ?? null
+    );
+    const useHeaderMap = mappedHeaders.includes('unitId') || mappedHeaders.includes('title');
+
+    const seenIds = new Set<string>();
     const rows: ParsedUnitRow[] = [];
 
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
+    for (let i = 1; i < matrix.length; i += 1) {
+      const cols = matrix[i];
+      let unitId = '';
+      let numStr = '';
+      let title = '';
+      let category = '';
+      let description = '';
+      let unlockStr = '';
 
-      // Simple CSV parser respecting quoted commas
-      const cols: string[] = [];
-      let current = '';
-      let inQuotes = false;
-      for (let c = 0; c < line.length; c++) {
-        const char = line[c];
-        if (char === '"') {
-          inQuotes = !inQuotes;
-        } else if (char === ',' && !inQuotes) {
-          cols.push(current.trim());
-          current = '';
+      if (useHeaderMap) {
+        for (let c = 0; c < mappedHeaders.length; c += 1) {
+          const field = mappedHeaders[c];
+          const val = (cols[c] ?? '').trim();
+          if (!field || !val) continue;
+          if (field === 'unitId' && !unitId) unitId = val;
+          else if (field === 'unitNumber' && !numStr) numStr = val;
+          else if (field === 'title' && !title) title = val;
+          else if (field === 'category' && !category) category = val;
+          else if (field === 'description' && !description) description = val;
+          else if (field === 'isUnlocked' && !unlockStr) unlockStr = val;
+        }
+      } else {
+        unitId = (cols[0] ?? '').trim();
+        numStr = (cols[1] ?? '').trim();
+        title = (cols[2] ?? '').trim();
+        category = (cols[3] ?? '').trim();
+        description = (cols[4] ?? '').trim();
+        unlockStr = (cols[5] ?? '').trim();
+      }
+
+      const errors: string[] = [];
+      if (!unitId) {
+        errors.push('Missing unitId');
+      } else {
+        if (seenIds.has(unitId)) {
+          errors.push(`Duplicate unitId "${unitId}" in CSV`);
+        }
+        seenIds.add(unitId);
+      }
+      if (!title) {
+        errors.push('Missing title');
+      }
+
+      let unitNumber = 1;
+      if (numStr !== '') {
+        const parsedNum = Number(numStr);
+        if (!Number.isInteger(parsedNum) || parsedNum < 1) {
+          errors.push(`Invalid unitNumber "${numStr}"`);
         } else {
-          current += char;
+          unitNumber = parsedNum;
         }
       }
-      cols.push(current.trim());
 
-      const [unitId = '', numStr = '1', title = '', category = 'Foundations', description = '', unlockStr = 'true'] = cols;
-
-      const unitNumber = Number(numStr) || 1;
-      const isUnlocked = unlockStr.toLowerCase() !== 'false';
-      let rowError: string | undefined;
-
-      if (!unitId) rowError = 'Missing unitId';
-      if (!title) rowError = 'Missing title';
+      const unlockNorm = unlockStr.toLowerCase();
+      let isUnlocked = true;
+      if (unlockNorm === 'false' || unlockNorm === '0' || unlockNorm === 'no') {
+        isUnlocked = false;
+      } else if (
+        unlockNorm !== '' &&
+        unlockNorm !== 'true' &&
+        unlockNorm !== '1' &&
+        unlockNorm !== 'yes'
+      ) {
+        errors.push(`Invalid isUnlocked "${unlockStr}"`);
+      }
 
       rows.push({
+        rowNumber: i + 1,
         unitId,
         unitNumber,
         title,
         category: category || 'Foundations',
         description,
         isUnlocked,
-        error: rowError,
+        error: errors.length > 0 ? errors.join('; ') : undefined,
       });
     }
 
@@ -324,7 +389,7 @@ export function UnitsCsvImportModal({
                   <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-medium text-cream-text2">
                     <span>
                       Ready to import: <strong className="font-bold text-forest-700">{validRows.length}</strong> valid unit(s)
-                      {invalidCount > 0 && <span className="text-semantic-red-dark ml-1">({invalidCount} invalid rows skipped)</span>}
+                      {invalidCount > 0 && <span className="text-semantic-red-dark ml-1">({invalidCount} invalid row{invalidCount === 1 ? '' : 's'} skipped)</span>}
                     </span>
                     <button
                       type="button"
@@ -334,6 +399,19 @@ export function UnitsCsvImportModal({
                       Clear File
                     </button>
                   </div>
+
+                  {invalidCount > 0 && (
+                    <div className="max-h-36 overflow-y-auto rounded-[12px] border border-semantic-red/25 bg-semantic-red/5 p-3 text-xs text-semantic-red-dark space-y-1">
+                      {parsedRows
+                        .filter((r) => r.error)
+                        .slice(0, 15)
+                        .map((r) => (
+                          <div key={`err_${r.rowNumber}`}>
+                            <span className="font-bold">Row {r.rowNumber}:</span> {r.error}
+                          </div>
+                        ))}
+                    </div>
+                  )}
                 </div>
               )}
             </>

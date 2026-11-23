@@ -1,4 +1,4 @@
-import type { VocabularyEntry } from '../types/lumad';
+import type { VocabularyEntry, VocabularyExample } from '../types/lumad';
 
 export interface ParsedCsvRow {
   rowNumber: number;
@@ -168,6 +168,58 @@ function slugifyHeadword(headword: string): string {
   return slug || 'entry';
 }
 
+function parseExtraExampleColumn(rawHeader: string): { index: number; side: 'mansaka' | 'english' } | null {
+  const norm = normalizeHeaderKey(rawHeader);
+  const mansakaMatch = norm.match(
+    /^(?:examplesentencemansaka|examplemansaka|examplesentence|example|samplesentence)(\d+)$/
+  );
+  if (mansakaMatch) {
+    const idx = Number(mansakaMatch[1]);
+    if (Number.isInteger(idx) && idx >= 2 && idx <= 50) {
+      return { index: idx, side: 'mansaka' };
+    }
+  }
+  const englishMatch = norm.match(
+    /^(?:examplesentenceenglish|exampleenglish|exampletranslation|sampletranslation)(\d+)$/
+  );
+  if (englishMatch) {
+    const idx = Number(englishMatch[1]);
+    if (Number.isInteger(idx) && idx >= 2 && idx <= 50) {
+      return { index: idx, side: 'english' };
+    }
+  }
+  return null;
+}
+
+function splitMultiExamples(rawMansaka: string, rawEnglish: string): VocabularyExample[] {
+  const hasDelimiter =
+    rawMansaka.includes('|') ||
+    rawMansaka.includes('\n') ||
+    rawEnglish.includes('|') ||
+    rawEnglish.includes('\n');
+  if (!hasDelimiter) {
+    const m = rawMansaka.trim();
+    const e = rawEnglish.trim();
+    return m || e ? [{ mansaka: m, english: e }] : [];
+  }
+  const mParts = rawMansaka
+    .split(/\s*\|\s*|\r?\n+/)
+    .map((s) => s.trim());
+  const eParts = rawEnglish
+    .split(/\s*\|\s*|\r?\n+/)
+    .map((s) => s.trim());
+  const count = Math.max(mParts.length, eParts.length);
+  const pairs: VocabularyExample[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const m = mParts[i] ?? '';
+    const e = eParts[i] ?? '';
+    if (m || e) {
+      pairs.push({ mansaka: m, english: e });
+    }
+  }
+  return pairs;
+}
+
 export function parseVocabularyCsv(
   csvText: string,
   existingIds: Set<string>
@@ -187,6 +239,7 @@ export function parseVocabularyCsv(
   const mappedHeaders: (CanonicalField | null)[] = rawHeaders.map(
     (h) => HEADER_ALIAS_MAP[normalizeHeaderKey(h)] ?? null
   );
+  const extraExampleCols = rawHeaders.map((h) => parseExtraExampleColumn(h));
 
   const hasHeadwordCol = mappedHeaders.includes('mansakaWord');
   const hasTranslationCol = mappedHeaders.includes('englishTranslation');
@@ -253,6 +306,42 @@ export function parseVocabularyCsv(
     if (!englishTranslation) errors.push('Missing translation');
     if (isDuplicateIdInFile) errors.push(`Duplicate wordId "${explicitId}" in CSV`);
 
+    const extraByIndex = new Map<number, { mansaka?: string; english?: string }>();
+    for (let c = 0; c < extraExampleCols.length; c += 1) {
+      const extraCol = extraExampleCols[c];
+      if (!extraCol) continue;
+      const cellVal = (rawCells[c] ?? '').trim();
+      if (!cellVal) continue;
+      const existingPair = extraByIndex.get(extraCol.index) ?? {};
+      if (extraCol.side === 'mansaka' && !existingPair.mansaka) {
+        existingPair.mansaka = cellVal;
+      } else if (extraCol.side === 'english' && !existingPair.english) {
+        existingPair.english = cellVal;
+      }
+      extraByIndex.set(extraCol.index, existingPair);
+    }
+
+    const primaryExamples = splitMultiExamples(
+      record.exampleSentenceMansaka ?? '',
+      record.exampleSentenceEnglish ?? ''
+    );
+    const extraIndices = Array.from(extraByIndex.keys()).sort((a, b) => a - b);
+    const combinedExamples: VocabularyExample[] = [...primaryExamples];
+    const seenExampleKeys = new Set(
+      combinedExamples.map((ex) => `${ex.mansaka.toLowerCase()}:::${ex.english.toLowerCase()}`)
+    );
+    for (const idx of extraIndices) {
+      const pair = extraByIndex.get(idx);
+      const m = (pair?.mansaka ?? '').trim();
+      const e = (pair?.english ?? '').trim();
+      if (!m && !e) continue;
+      const key = `${m.toLowerCase()}:::${e.toLowerCase()}`;
+      if (!seenExampleKeys.has(key)) {
+        seenExampleKeys.add(key);
+        combinedExamples.push({ mansaka: m, english: e });
+      }
+    }
+
     const entry: VocabularyEntry = {
       wordId,
       mansakaWord,
@@ -260,8 +349,9 @@ export function parseVocabularyCsv(
       ...(record.pronunciation ? { pronunciation: record.pronunciation } : {}),
       partOfSpeech: record.partOfSpeech || 'Noun',
       category: record.category || 'General',
-      exampleSentenceMansaka: record.exampleSentenceMansaka ?? '',
-      exampleSentenceEnglish: record.exampleSentenceEnglish ?? '',
+      exampleSentenceMansaka: combinedExamples[0]?.mansaka ?? '',
+      exampleSentenceEnglish: combinedExamples[0]?.english ?? '',
+      ...(combinedExamples.length > 0 ? { examples: combinedExamples } : {}),
       audioUrl: record.audioUrl ?? '',
       ...(record.notes ? { notes: record.notes } : {}),
     };
@@ -286,7 +376,7 @@ export function parseVocabularyCsv(
 }
 
 export const VOCABULARY_CSV_TEMPLATE = [
-  'wordId,headword,translation,pronunciation,partOfSpeech,category,exampleSentenceMansaka,exampleSentenceEnglish,audioUrl,notes',
-  'word_sample_01,"Saramat","Thank you","sa-ra-mat",Interjection,Greetings,"Madakel na salamat sa tabang mo.","Thank you very much for your help.",audio/dataset/saramat/saramat_1__RUN-2026-0003.wav,"Common courtesy phrase"',
-  ',Ama,Father,a-ma,Noun,Family,"Si ama yagapanaw pa bukid.","Father is walking toward the mountain.",audio/dataset/ama/ama_1__RUN-2026-0003.wav,',
+  'wordId,headword,translation,partOfSpeech,exampleSentenceMansaka,exampleSentenceEnglish,audioUrl,notes',
+  'word_sample_01,"Saramat","Thank you",Interjection,"Madakel na salamat sa tabang mo. | Saramat kanmo.","Thank you very much for your help. | Thank you.",audio/dataset/saramat/saramat_1__RUN-2026-0003.wav,"Separate multiple examples with | or add exampleSentenceMansaka2, exampleSentenceEnglish2 columns"',
+  ',Ama,Father,Noun,"Si ama yagapanaw pa bukid.","Father is walking toward the mountain.",audio/dataset/ama/ama_1__RUN-2026-0003.wav,',
 ].join('\n');

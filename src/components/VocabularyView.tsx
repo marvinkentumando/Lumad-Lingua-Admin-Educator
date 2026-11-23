@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AlertCircle, Pencil, Plus, Search, Trash2, Upload, Volume2 } from 'lucide-react';
 import type { BulkVocabularyImportResult } from '../lib/firestoreService';
-import type { VocabularyEntry } from '../types/lumad';
+import type { VocabularyEntry, VocabularyExample } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { VocabularyCsvImportModal } from './VocabularyCsvImportModal';
@@ -22,6 +22,16 @@ interface VocabularyViewProps {
 
 const PARTS_OF_SPEECH = ['Noun', 'Verb', 'Adjective', 'Adverb', 'Phrase', 'Interjection', 'Pronoun'];
 
+function getVocabularyExamples(entry: VocabularyEntry): VocabularyExample[] {
+  if (Array.isArray(entry.examples) && entry.examples.length > 0) {
+    const nonEmpty = entry.examples.filter((ex) => ex.mansaka.trim() || ex.english.trim());
+    if (nonEmpty.length > 0) return nonEmpty;
+  }
+  const m = entry.exampleSentenceMansaka.trim();
+  const e = entry.exampleSentenceEnglish.trim();
+  return m || e ? [{ mansaka: m, english: e }] : [];
+}
+
 export function VocabularyView({
   vocabulary,
   readOnly = false,
@@ -31,7 +41,6 @@ export function VocabularyView({
   onBulkImport,
 }: VocabularyViewProps) {
   const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [posFilter, setPosFilter] = useState<string>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -55,19 +64,14 @@ export function VocabularyView({
     wordId: '',
     mansakaWord: '',
     englishTranslation: '',
-    pronunciation: '',
     partOfSpeech: 'Noun',
-    category: '',
+    category: 'General',
     exampleSentenceMansaka: '',
     exampleSentenceEnglish: '',
+    examples: [{ mansaka: '', english: '' }],
     audioUrl: '',
     notes: '',
   });
-
-  const categories = useMemo(
-    () => Array.from(new Set(vocabulary.map((v) => v.category).filter(Boolean))).sort(),
-    [vocabulary]
-  );
 
   const partOfSpeechOptions = useMemo(
     () =>
@@ -84,20 +88,24 @@ export function VocabularyView({
   const filteredVocabulary = useMemo(() => {
     const q = search.trim().toLowerCase();
     return vocabulary.filter((v) => {
-      if (categoryFilter !== 'all' && v.category !== categoryFilter) return false;
       if (posFilter !== 'all' && v.partOfSpeech !== posFilter) return false;
       if (!q) return true;
+      const examples = getVocabularyExamples(v);
       return (
         v.mansakaWord.toLowerCase().includes(q) ||
         v.englishTranslation.toLowerCase().includes(q) ||
-        (v.pronunciation ?? '').toLowerCase().includes(q) ||
         (v.notes ?? '').toLowerCase().includes(q) ||
         v.exampleSentenceMansaka.toLowerCase().includes(q) ||
         v.exampleSentenceEnglish.toLowerCase().includes(q) ||
+        examples.some(
+          (ex) =>
+            ex.mansaka.toLowerCase().includes(q) ||
+            ex.english.toLowerCase().includes(q)
+        ) ||
         v.wordId.toLowerCase().includes(q)
       );
     });
-  }, [vocabulary, search, categoryFilter, posFilter]);
+  }, [vocabulary, search, posFilter]);
 
   const openCreate = () => {
     setEditingWord(null);
@@ -106,11 +114,11 @@ export function VocabularyView({
       wordId: `word_${String(vocabulary.length + 1).padStart(3, '0')}`,
       mansakaWord: '',
       englishTranslation: '',
-      pronunciation: '',
       partOfSpeech: 'Noun',
-      category: '',
+      category: 'General',
       exampleSentenceMansaka: '',
       exampleSentenceEnglish: '',
+      examples: [{ mansaka: '', english: '' }],
       audioUrl: '',
       notes: '',
     });
@@ -120,9 +128,13 @@ export function VocabularyView({
   const openEdit = (entry: VocabularyEntry) => {
     setEditingWord(entry);
     setFormError(null);
+    const existingExamples = getVocabularyExamples(entry);
     setFormState({
       ...entry,
-      pronunciation: entry.pronunciation ?? '',
+      examples:
+        existingExamples.length > 0
+          ? existingExamples.map((ex) => ({ ...ex }))
+          : [{ mansaka: '', english: '' }],
       notes: entry.notes ?? '',
     });
     setDrawerOpen(true);
@@ -178,15 +190,22 @@ export function VocabularyView({
     setSaving(true);
     setFormError(null);
     try {
+      const cleanedExamples = (formState.examples ?? [])
+        .map((ex) => ({
+          mansaka: ex.mansaka.trim(),
+          english: ex.english.trim(),
+        }))
+        .filter((ex) => ex.mansaka.length > 0 || ex.english.length > 0);
+
       const payload: VocabularyEntry = {
         wordId: formState.wordId.trim(),
         mansakaWord: formState.mansakaWord.trim(),
         englishTranslation: formState.englishTranslation.trim(),
-        pronunciation: (formState.pronunciation ?? '').trim(),
         partOfSpeech: formState.partOfSpeech.trim() || 'Noun',
-        category: formState.category.trim(),
-        exampleSentenceMansaka: formState.exampleSentenceMansaka.trim(),
-        exampleSentenceEnglish: formState.exampleSentenceEnglish.trim(),
+        category: formState.category.trim() || 'General',
+        exampleSentenceMansaka: cleanedExamples[0]?.mansaka ?? '',
+        exampleSentenceEnglish: cleanedExamples[0]?.english ?? '',
+        examples: cleanedExamples,
         audioUrl: formState.audioUrl.trim(),
         notes: (formState.notes ?? '').trim(),
       };
@@ -233,22 +252,6 @@ export function VocabularyView({
             />
           </div>
 
-          {categories.length > 0 && (
-            <select
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              aria-label="Filter vocabulary by category"
-              className="brand-input px-3.5 py-2 text-sm font-medium"
-            >
-              <option value="all">All Categories ({vocabulary.length})</option>
-              {categories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-          )}
-
           <select
             value={posFilter}
             onChange={(e) => setPosFilter(e.target.value)}
@@ -294,9 +297,7 @@ export function VocabularyView({
               <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
                 <th className="px-4 py-3">Headword (Mansaka)</th>
                 <th className="px-4 py-3">Translation (English)</th>
-                <th className="px-4 py-3">
-                  {categories.length > 0 ? 'Grammar & Category' : 'Part of Speech'}
-                </th>
+                <th className="px-4 py-3">Part of Speech</th>
                 <th className="px-4 py-3">Example Usage</th>
                 <th className="px-4 py-3">Audio</th>
                 {!readOnly && <th className="px-4 py-3 text-right">Actions</th>}
@@ -343,11 +344,6 @@ export function VocabularyView({
                         <div className="font-display text-base font-semibold text-cream-text">
                           {entry.mansakaWord || '—'}
                         </div>
-                        {entry.pronunciation && (
-                          <div className="mt-0.5 font-mono text-xs text-cream-text2">
-                            {entry.pronunciation}
-                          </div>
-                        )}
                       </td>
                       <td className="px-4 py-3 align-top">
                         <div className="font-semibold text-cream-text">
@@ -361,18 +357,46 @@ export function VocabularyView({
                       </td>
                       <td className="px-4 py-3 align-top text-xs text-cream-text2">
                         <span className="font-semibold text-cream-text">{entry.partOfSpeech}</span>
-                        {entry.category && (
-                          <>
-                            <span aria-hidden="true"> · </span>
-                            <span>{entry.category}</span>
-                          </>
-                        )}
                       </td>
                       <td className="px-4 py-3 align-top text-xs">
-                        <div className="font-medium text-cream-text">
-                          {entry.exampleSentenceMansaka || '—'}
-                        </div>
-                        <div className="mt-0.5 text-cream-text2">{entry.exampleSentenceEnglish}</div>
+                        {(() => {
+                          const examples = getVocabularyExamples(entry);
+                          if (examples.length === 0) {
+                            return <div className="font-medium text-cream-text">—</div>;
+                          }
+                          if (examples.length === 1) {
+                            return (
+                              <>
+                                <div className="font-medium text-cream-text">
+                                  {examples[0].mansaka || '—'}
+                                </div>
+                                {examples[0].english && (
+                                  <div className="mt-0.5 text-cream-text2">{examples[0].english}</div>
+                                )}
+                              </>
+                            );
+                          }
+                          return (
+                            <div className="space-y-2">
+                              {examples.map((ex, idx) => (
+                                <div
+                                  key={`${entry.wordId}_ex_${idx}`}
+                                  className="border-l-2 border-forest-300/70 pl-2.5"
+                                >
+                                  <div className="font-medium text-cream-text">
+                                    <span className="mr-1 font-mono text-[10px] font-bold text-forest-600">
+                                      {idx + 1}.
+                                    </span>
+                                    {ex.mansaka || '—'}
+                                  </div>
+                                  {ex.english && (
+                                    <div className="mt-0.5 text-cream-text2">{ex.english}</div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-4 py-3 align-top">
                         {hasAudio ? (
@@ -512,22 +536,6 @@ export function VocabularyView({
           </div>
 
           <div>
-            <label htmlFor="vocab-pron" className="block text-xs font-bold text-cream-text">
-              Pronunciation / Phonetic Guide
-            </label>
-            <input
-              id="vocab-pron"
-              type="text"
-              value={formState.pronunciation ?? ''}
-              onChange={(e) =>
-                setFormState((prev) => ({ ...prev, pronunciation: e.target.value }))
-              }
-              placeholder="e.g., ma-a-yad na al-law"
-              className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
-            />
-          </div>
-
-          <div>
             <label htmlFor="vocab-audio" className="block text-xs font-bold text-cream-text">
               Audio URL / Dataset Path
             </label>
@@ -541,34 +549,107 @@ export function VocabularyView({
             </div>
           </div>
 
-          <div>
-            <label htmlFor="vocab-ex-mansaka" className="block text-xs font-bold text-cream-text">
-              Example Sentence — Mansaka
-            </label>
-            <textarea
-              id="vocab-ex-mansaka"
-              rows={2}
-              value={formState.exampleSentenceMansaka}
-              onChange={(e) =>
-                setFormState((prev) => ({ ...prev, exampleSentenceMansaka: e.target.value }))
-              }
-              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
-            />
-          </div>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="block text-xs font-bold text-cream-text">
+                Example Sentences ({(formState.examples ?? []).length})
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setFormState((prev) => ({
+                    ...prev,
+                    examples: [...(prev.examples ?? []), { mansaka: '', english: '' }],
+                  }))
+                }
+                className="inline-flex items-center gap-1 rounded-[10px] border border-forest-300 bg-forest-50 px-2.5 py-1 text-xs font-bold text-forest-700 hover:bg-forest-100"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add Example</span>
+              </button>
+            </div>
 
-          <div>
-            <label htmlFor="vocab-ex-english" className="block text-xs font-bold text-cream-text">
-              Example Sentence — English
-            </label>
-            <textarea
-              id="vocab-ex-english"
-              rows={2}
-              value={formState.exampleSentenceEnglish}
-              onChange={(e) =>
-                setFormState((prev) => ({ ...prev, exampleSentenceEnglish: e.target.value }))
-              }
-              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
-            />
+            <div className="space-y-3">
+              {(formState.examples ?? [{ mansaka: '', english: '' }]).map((ex, idx) => {
+                const list = formState.examples ?? [];
+                return (
+                  <div
+                    key={`form_ex_${idx}`}
+                    className="space-y-2.5 rounded-[14px] border border-cream-border bg-cream-tint/35 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold uppercase tracking-[0.6px] text-cream-text2">
+                        Example #{idx + 1}
+                      </span>
+                      {list.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormState((prev) => ({
+                              ...prev,
+                              examples: (prev.examples ?? []).filter((_, i) => i !== idx),
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[11px] font-bold text-semantic-red-dark hover:bg-semantic-red/10"
+                          aria-label={`Remove example ${idx + 1}`}
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor={`vocab-ex-mansaka-${idx}`}
+                        className="block text-[11px] font-bold text-cream-text2"
+                      >
+                        Mansaka Sentence
+                      </label>
+                      <textarea
+                        id={`vocab-ex-mansaka-${idx}`}
+                        rows={2}
+                        value={ex.mansaka}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setFormState((prev) => ({
+                            ...prev,
+                            examples: (prev.examples ?? []).map((item, i) =>
+                              i === idx ? { ...item, mansaka: val } : item
+                            ),
+                          }));
+                        }}
+                        className="brand-input mt-1 w-full px-3 py-2 text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor={`vocab-ex-english-${idx}`}
+                        className="block text-[11px] font-bold text-cream-text2"
+                      >
+                        English Translation
+                      </label>
+                      <textarea
+                        id={`vocab-ex-english-${idx}`}
+                        rows={2}
+                        value={ex.english}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setFormState((prev) => ({
+                            ...prev,
+                            examples: (prev.examples ?? []).map((item, i) =>
+                              i === idx ? { ...item, english: val } : item
+                            ),
+                          }));
+                        }}
+                        className="brand-input mt-1 w-full px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div>

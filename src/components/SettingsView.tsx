@@ -108,6 +108,7 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [tokenNotice, setTokenNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setPronunciationAlgorithm(settings.pronunciationAlgorithm);
@@ -151,6 +152,7 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
     setShowApifyToken(false);
     setSaveError(null);
     setSavedNotice(false);
+    setTokenNotice(null);
   };
 
   const handleAddTokenNow = async () => {
@@ -158,14 +160,14 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
     if (!tokenVal) return;
     setAddingToken(true);
     setSaveError(null);
-    setSavedNotice(false);
+    setTokenNotice(null);
     try {
       const nextStatus = await saveApifyToken(tokenVal, apifyTokenLabelInput.trim() || undefined);
       setApifyStatus(nextStatus);
       setApifyTokenInput('');
       setApifyTokenLabelInput('');
       setShowApifyToken(false);
-      setSavedNotice(true);
+      setTokenNotice('Apify token saved on server.');
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Unable to add APIFY_TOKEN.');
     } finally {
@@ -176,11 +178,11 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
   const handleRemoveToken = async (tokenId: string) => {
     setManagingTokenId(tokenId);
     setSaveError(null);
-    setSavedNotice(false);
+    setTokenNotice(null);
     try {
       const nextStatus = await removeApifyToken(tokenId);
       setApifyStatus(nextStatus);
-      setSavedNotice(true);
+      setTokenNotice('Apify token removed from server.');
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Unable to remove APIFY_TOKEN.');
     } finally {
@@ -191,11 +193,11 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
   const handlePromoteToken = async (tokenId: string) => {
     setManagingTokenId(tokenId);
     setSaveError(null);
-    setSavedNotice(false);
+    setTokenNotice(null);
     try {
       const nextStatus = await promoteApifyToken(tokenId);
       setApifyStatus(nextStatus);
-      setSavedNotice(true);
+      setTokenNotice('Primary Apify token updated.');
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Unable to prioritize APIFY_TOKEN.');
     } finally {
@@ -206,13 +208,13 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
   const handleClearSavedToken = async () => {
     setClearingToken(true);
     setSaveError(null);
-    setSavedNotice(false);
+    setTokenNotice(null);
     try {
       const nextStatus = await clearApifyToken();
       setApifyStatus(nextStatus);
       setApifyTokenInput('');
       setApifyTokenLabelInput('');
-      setSavedNotice(true);
+      setTokenNotice('Saved Apify tokens cleared from server.');
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Unable to clear saved APIFY_TOKEN entries.');
     } finally {
@@ -225,6 +227,7 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
     setSaving(true);
     setSaveError(null);
     setSavedNotice(false);
+    setTokenNotice(null);
     try {
       if (hasPendingToken) {
         const nextStatus = await saveApifyToken(
@@ -547,6 +550,13 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
                       </button>
                     </div>
                   </div>
+
+                  {tokenNotice && (
+                    <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-bold text-semantic-green-dark">
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{tokenNotice}</span>
+                    </p>
+                  )}
 
                   <p className="mt-2 text-xs leading-relaxed text-cream-text2">
                     Saved tokens are stored exclusively on the backend server proxy (never written to Firestore or exposed back to browsers). When multiple tokens are active, datasets from all configured accounts are merged and actor runs automatically fail over if a key hits quota or rate limits.

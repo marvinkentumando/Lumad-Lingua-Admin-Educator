@@ -34,6 +34,7 @@ import type {
   SentimentType,
   UserProgress,
   VocabularyEntry,
+  VocabularyExample,
 } from '../types/lumad';
 import { auth, db } from './firebase';
 
@@ -104,6 +105,7 @@ export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
       if (roleVal === 'educator') {
         return 'educator';
       }
+      return 'learner';
     }
   } catch {
     // Ignore if admins collection does not exist or rules restrict reading it
@@ -380,6 +382,51 @@ function pickFirstString(data: DocumentData, keys: string[], fallback = ''): str
   return fallback;
 }
 
+function normalizeVocabularyExamples(
+  rawExamples: unknown,
+  primaryMansaka = '',
+  primaryEnglish = ''
+): VocabularyExample[] {
+  const result: VocabularyExample[] = [];
+  const seen = new Set<string>();
+
+  const pushPair = (mansakaRaw: string, englishRaw: string) => {
+    const mansaka = mansakaRaw.trim();
+    const english = englishRaw.trim();
+    if (!mansaka && !english) return;
+    const key = `${mansaka.toLowerCase()}:::${english.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push({ mansaka, english });
+  };
+
+  pushPair(primaryMansaka, primaryEnglish);
+
+  if (Array.isArray(rawExamples)) {
+    for (const item of rawExamples) {
+      if (typeof item === 'string') {
+        pushPair(item, '');
+      } else if (item && typeof item === 'object') {
+        const exObj = item as Record<string, unknown>;
+        const m =
+          normalizeString(exObj.mansaka) ||
+          normalizeString(exObj.mansakaWord) ||
+          normalizeString(exObj.headword) ||
+          normalizeString(exObj.sentence) ||
+          normalizeString(exObj.text);
+        const e =
+          normalizeString(exObj.english) ||
+          normalizeString(exObj.englishTranslation) ||
+          normalizeString(exObj.translation) ||
+          normalizeString(exObj.meaning);
+        pushPair(m, e);
+      }
+    }
+  }
+
+  return result;
+}
+
 function mapVocabularyDoc(id: string, data: DocumentData): VocabularyEntry {
   const mansakaWord = pickFirstString(data, VOCAB_HEADWORD_KEYS);
 
@@ -395,30 +442,11 @@ function mapVocabularyDoc(id: string, data: DocumentData): VocabularyEntry {
       .join(', ');
   }
 
-  let exampleSentenceMansaka = pickFirstString(data, VOCAB_EXAMPLE_MANSAKA_KEYS);
-  let exampleSentenceEnglish = pickFirstString(data, VOCAB_EXAMPLE_ENGLISH_KEYS);
-
-  if (Array.isArray(data.examples) && data.examples.length > 0) {
-    const first = data.examples[0];
-    if (typeof first === 'string' && !exampleSentenceMansaka) {
-      exampleSentenceMansaka = first;
-    } else if (first && typeof first === 'object') {
-      const exObj = first as Record<string, unknown>;
-      if (!exampleSentenceMansaka) {
-        exampleSentenceMansaka =
-          normalizeString(exObj.mansaka) ||
-          normalizeString(exObj.headword) ||
-          normalizeString(exObj.sentence) ||
-          normalizeString(exObj.text);
-      }
-      if (!exampleSentenceEnglish) {
-        exampleSentenceEnglish =
-          normalizeString(exObj.english) ||
-          normalizeString(exObj.translation) ||
-          normalizeString(exObj.meaning);
-      }
-    }
-  }
+  const rawPrimaryMansaka = pickFirstString(data, VOCAB_EXAMPLE_MANSAKA_KEYS);
+  const rawPrimaryEnglish = pickFirstString(data, VOCAB_EXAMPLE_ENGLISH_KEYS);
+  const examples = normalizeVocabularyExamples(data.examples, rawPrimaryMansaka, rawPrimaryEnglish);
+  const exampleSentenceMansaka = examples[0]?.mansaka ?? rawPrimaryMansaka;
+  const exampleSentenceEnglish = examples[0]?.english ?? rawPrimaryEnglish;
 
   const pronunciation = pickFirstString(data, VOCAB_PRONUNCIATION_KEYS);
   const notes = pickFirstString(data, VOCAB_NOTES_KEYS);
@@ -439,6 +467,7 @@ function mapVocabularyDoc(id: string, data: DocumentData): VocabularyEntry {
     category: pickFirstString(data, VOCAB_CATEGORY_KEYS, 'General'),
     exampleSentenceMansaka,
     exampleSentenceEnglish,
+    ...(examples.length > 0 ? { examples } : {}),
     audioUrl: pickFirstString(data, VOCAB_AUDIO_KEYS),
     ...(notes ? { notes } : {}),
     ...(Object.keys(extraFields).length > 0 ? { extraFields } : {}),
@@ -516,6 +545,22 @@ function stripIdField<T extends object>(
     }
     if (typeof copy.englishTranslation === 'string') {
       copy.translation = copy.englishTranslation;
+    }
+    if (
+      'examples' in copy ||
+      'exampleSentenceMansaka' in copy ||
+      'exampleSentenceEnglish' in copy
+    ) {
+      const normalizedExamples = Array.isArray(copy.examples)
+        ? normalizeVocabularyExamples(copy.examples)
+        : normalizeVocabularyExamples(
+            undefined,
+            typeof copy.exampleSentenceMansaka === 'string' ? copy.exampleSentenceMansaka : '',
+            typeof copy.exampleSentenceEnglish === 'string' ? copy.exampleSentenceEnglish : ''
+          );
+      copy.examples = normalizedExamples;
+      copy.exampleSentenceMansaka = normalizedExamples[0]?.mansaka ?? '';
+      copy.exampleSentenceEnglish = normalizedExamples[0]?.english ?? '';
     }
   }
   if (collectionName === 'lessons' && Array.isArray(copy.flashcards)) {
@@ -636,8 +681,11 @@ export function subscribeToLumadDatabase(
         loaded.add('classrooms');
         emitIfReady();
       },
-      () => {
-        // Gracefully degrade if classrooms collection rules are not yet configured
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.toLowerCase().includes('permission') && !msg.toLowerCase().includes('insufficient')) {
+          console.warn('Unable to subscribe to classrooms:', msg);
+        }
         state.classrooms = [];
         loaded.add('classrooms');
         emitIfReady();
@@ -748,6 +796,26 @@ export async function updateFirestoreDocument<K extends CollectionName>(
   }
 }
 
+type BatchWriteOp =
+  | { type: 'delete'; ref: ReturnType<typeof doc> }
+  | { type: 'update'; ref: ReturnType<typeof doc>; data: Record<string, unknown> };
+
+async function commitBatchedOps(ops: BatchWriteOp[]): Promise<void> {
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      if (op.type === 'delete') {
+        batch.delete(op.ref);
+      } else {
+        batch.update(op.ref, op.data);
+      }
+    }
+    await batch.commit();
+  }
+}
+
 export async function deleteFirestoreDocument(
   collectionName: CollectionName,
   id: string,
@@ -757,36 +825,50 @@ export async function deleteFirestoreDocument(
   let cascaded = 0;
 
   try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, collectionName, id));
+    const ops: BatchWriteOp[] = [
+      { type: 'delete', ref: doc(db, collectionName, id) },
+    ];
 
     if (collectionName === 'users') {
-      batch.delete(doc(db, 'admins', id));
+      ops.push({ type: 'delete', ref: doc(db, 'admins', id) });
       if (currentDb.user_progress.some((p) => p.userId === id)) {
-        batch.delete(doc(db, 'user_progress', id));
+        ops.push({ type: 'delete', ref: doc(db, 'user_progress', id) });
         cascaded += 1;
+      }
+      for (const cls of currentDb.classrooms) {
+        if (cls.studentIds.includes(id)) {
+          ops.push({
+            type: 'update',
+            ref: doc(db, 'classrooms', cls.classId),
+            data: { studentIds: cls.studentIds.filter((sid) => sid !== id) },
+          });
+        }
       }
     } else if (collectionName === 'learning_units') {
       const removedLessons = currentDb.lessons.filter((l) => l.unitId === id);
       const removedLessonIds = new Set(removedLessons.map((l) => l.lessonId));
 
       for (const lesson of removedLessons) {
-        batch.delete(doc(db, 'lessons', lesson.lessonId));
+        ops.push({ type: 'delete', ref: doc(db, 'lessons', lesson.lessonId) });
         cascaded += 1;
       }
 
       for (const act of currentDb.learning_activities) {
         if (removedLessonIds.has(act.lessonId)) {
-          batch.delete(doc(db, 'learning_activities', act.activityId));
+          ops.push({ type: 'delete', ref: doc(db, 'learning_activities', act.activityId) });
           cascaded += 1;
         }
       }
 
       for (const user of currentDb.users) {
         if (user.currentUnitId === id || removedLessonIds.has(user.currentLessonId)) {
-          batch.update(doc(db, 'users', user.userId), {
-            currentUnitId: user.currentUnitId === id ? '' : user.currentUnitId,
-            currentLessonId: removedLessonIds.has(user.currentLessonId) ? '' : user.currentLessonId,
+          ops.push({
+            type: 'update',
+            ref: doc(db, 'users', user.userId),
+            data: {
+              currentUnitId: user.currentUnitId === id ? '' : user.currentUnitId,
+              currentLessonId: removedLessonIds.has(user.currentLessonId) ? '' : user.currentLessonId,
+            },
           });
         }
       }
@@ -809,25 +891,43 @@ export async function deleteFirestoreDocument(
             remainingLessonsCount > 0
               ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
               : 0;
-          batch.update(doc(db, 'user_progress', prog.userId), {
-            completedLessonIds: nextCompleted,
-            lessonStars: nextStars,
-            totalLessonsCompleted: nextTotal,
-            overallMasteryPercentage: nextMastery,
+          ops.push({
+            type: 'update',
+            ref: doc(db, 'user_progress', prog.userId),
+            data: {
+              completedLessonIds: nextCompleted,
+              lessonStars: nextStars,
+              totalLessonsCompleted: nextTotal,
+              overallMasteryPercentage: nextMastery,
+            },
+          });
+        }
+      }
+
+      for (const cls of currentDb.classrooms) {
+        if (cls.assignedUnitIds.includes(id)) {
+          ops.push({
+            type: 'update',
+            ref: doc(db, 'classrooms', cls.classId),
+            data: { assignedUnitIds: cls.assignedUnitIds.filter((uid) => uid !== id) },
           });
         }
       }
     } else if (collectionName === 'lessons') {
       for (const act of currentDb.learning_activities) {
         if (act.lessonId === id) {
-          batch.delete(doc(db, 'learning_activities', act.activityId));
+          ops.push({ type: 'delete', ref: doc(db, 'learning_activities', act.activityId) });
           cascaded += 1;
         }
       }
 
       for (const user of currentDb.users) {
         if (user.currentLessonId === id) {
-          batch.update(doc(db, 'users', user.userId), { currentLessonId: '' });
+          ops.push({
+            type: 'update',
+            ref: doc(db, 'users', user.userId),
+            data: { currentLessonId: '' },
+          });
         }
       }
 
@@ -847,17 +947,21 @@ export async function deleteFirestoreDocument(
             remainingLessonsCount > 0
               ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
               : 0;
-          batch.update(doc(db, 'user_progress', prog.userId), {
-            completedLessonIds: nextCompleted,
-            lessonStars: nextStars,
-            totalLessonsCompleted: nextTotal,
-            overallMasteryPercentage: nextMastery,
+          ops.push({
+            type: 'update',
+            ref: doc(db, 'user_progress', prog.userId),
+            data: {
+              completedLessonIds: nextCompleted,
+              lessonStars: nextStars,
+              totalLessonsCompleted: nextTotal,
+              overallMasteryPercentage: nextMastery,
+            },
           });
         }
       }
     }
 
-    await batch.commit();
+    await commitBatchedOps(ops);
     return cascaded;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
@@ -1251,20 +1355,104 @@ export async function bulkDeleteActivities(activityIds?: string[]): Promise<numb
 
 export async function bulkDeleteUnits(): Promise<number> {
   try {
-    const snap = await getDocs(collection(db, 'learning_units'));
-    const targetIds = snap.docs.map((d) => d.id);
-    if (targetIds.length === 0) return 0;
+    const [unitsSnap, lessonsSnap, activitiesSnap, usersSnap, progressSnap, classroomsSnap] =
+      await Promise.all([
+        getDocs(collection(db, 'learning_units')),
+        getDocs(collection(db, 'lessons')),
+        getDocs(collection(db, 'learning_activities')),
+        getDocs(collection(db, 'users')),
+        getDocs(collection(db, 'user_progress')),
+        getDocs(collection(db, 'classrooms')).catch(() => null),
+      ]);
 
-    const CHUNK_SIZE = 450;
-    for (let i = 0; i < targetIds.length; i += CHUNK_SIZE) {
-      const chunk = targetIds.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
-      for (const id of chunk) {
-        batch.delete(doc(db, 'learning_units', id));
+    const targetUnitIds = unitsSnap.docs.map((d) => d.id);
+    if (targetUnitIds.length === 0) return 0;
+
+    const unitIdSet = new Set(targetUnitIds);
+    const ops: BatchWriteOp[] = targetUnitIds.map((id) => ({
+      type: 'delete',
+      ref: doc(db, 'learning_units', id),
+    }));
+
+    const removedLessonIds = new Set<string>();
+    for (const d of lessonsSnap.docs) {
+      const unitId = normalizeString(d.data().unitId);
+      if (unitIdSet.has(unitId)) {
+        removedLessonIds.add(d.id);
+        ops.push({ type: 'delete', ref: doc(db, 'lessons', d.id) });
       }
-      await batch.commit();
     }
-    return targetIds.length;
+
+    for (const d of activitiesSnap.docs) {
+      const lessonId = normalizeString(d.data().lessonId);
+      if (removedLessonIds.has(lessonId)) {
+        ops.push({ type: 'delete', ref: doc(db, 'learning_activities', d.id) });
+      }
+    }
+
+    for (const d of usersSnap.docs) {
+      const data = d.data();
+      const curUnit = normalizeString(data.currentUnitId);
+      const curLesson = normalizeString(data.currentLessonId);
+      if (unitIdSet.has(curUnit) || removedLessonIds.has(curLesson)) {
+        ops.push({
+          type: 'update',
+          ref: doc(db, 'users', d.id),
+          data: {
+            currentUnitId: unitIdSet.has(curUnit) ? '' : curUnit,
+            currentLessonId: removedLessonIds.has(curLesson) ? '' : curLesson,
+          },
+        });
+      }
+    }
+
+    const remainingLessonsCount = Math.max(0, lessonsSnap.docs.length - removedLessonIds.size);
+    for (const d of progressSnap.docs) {
+      const prog = mapUserProgressDoc(d.id, d.data());
+      const hadRef =
+        prog.completedLessonIds.some((lid) => removedLessonIds.has(lid)) ||
+        Object.keys(prog.lessonStars).some((lid) => removedLessonIds.has(lid));
+      if (hadRef) {
+        const nextCompleted = prog.completedLessonIds.filter((lid) => !removedLessonIds.has(lid));
+        const nextStars: Record<string, number> = {};
+        for (const [lid, stars] of Object.entries(prog.lessonStars)) {
+          if (!removedLessonIds.has(lid)) {
+            nextStars[lid] = stars;
+          }
+        }
+        const nextTotal = nextCompleted.length;
+        const nextMastery =
+          remainingLessonsCount > 0
+            ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
+            : 0;
+        ops.push({
+          type: 'update',
+          ref: doc(db, 'user_progress', d.id),
+          data: {
+            completedLessonIds: nextCompleted,
+            lessonStars: nextStars,
+            totalLessonsCompleted: nextTotal,
+            overallMasteryPercentage: nextMastery,
+          },
+        });
+      }
+    }
+
+    if (classroomsSnap) {
+      for (const d of classroomsSnap.docs) {
+        const assigned = normalizeStringArray(d.data().assignedUnitIds);
+        if (assigned.some((uid) => unitIdSet.has(uid))) {
+          ops.push({
+            type: 'update',
+            ref: doc(db, 'classrooms', d.id),
+            data: { assignedUnitIds: assigned.filter((uid) => !unitIdSet.has(uid)) },
+          });
+        }
+      }
+    }
+
+    await commitBatchedOps(ops);
+    return targetUnitIds.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'learning_units/bulk_delete');
   }
@@ -1272,19 +1460,67 @@ export async function bulkDeleteUnits(): Promise<number> {
 
 export async function bulkDeleteLessons(): Promise<number> {
   try {
-    const snap = await getDocs(collection(db, 'lessons'));
-    const targetIds = snap.docs.map((d) => d.id);
+    const [lessonsSnap, activitiesSnap, usersSnap, progressSnap] = await Promise.all([
+      getDocs(collection(db, 'lessons')),
+      getDocs(collection(db, 'learning_activities')),
+      getDocs(collection(db, 'users')),
+      getDocs(collection(db, 'user_progress')),
+    ]);
+
+    const targetIds = lessonsSnap.docs.map((d) => d.id);
     if (targetIds.length === 0) return 0;
 
-    const CHUNK_SIZE = 450;
-    for (let i = 0; i < targetIds.length; i += CHUNK_SIZE) {
-      const chunk = targetIds.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
-      for (const id of chunk) {
-        batch.delete(doc(db, 'lessons', id));
+    const lessonIdSet = new Set(targetIds);
+    const ops: BatchWriteOp[] = targetIds.map((id) => ({
+      type: 'delete',
+      ref: doc(db, 'lessons', id),
+    }));
+
+    for (const d of activitiesSnap.docs) {
+      const lessonId = normalizeString(d.data().lessonId);
+      if (lessonIdSet.has(lessonId)) {
+        ops.push({ type: 'delete', ref: doc(db, 'learning_activities', d.id) });
       }
-      await batch.commit();
     }
+
+    for (const d of usersSnap.docs) {
+      const curLesson = normalizeString(d.data().currentLessonId);
+      if (lessonIdSet.has(curLesson)) {
+        ops.push({
+          type: 'update',
+          ref: doc(db, 'users', d.id),
+          data: { currentLessonId: '' },
+        });
+      }
+    }
+
+    for (const d of progressSnap.docs) {
+      const prog = mapUserProgressDoc(d.id, d.data());
+      const hadRef =
+        prog.completedLessonIds.some((lid) => lessonIdSet.has(lid)) ||
+        Object.keys(prog.lessonStars).some((lid) => lessonIdSet.has(lid));
+      if (hadRef) {
+        const nextCompleted = prog.completedLessonIds.filter((lid) => !lessonIdSet.has(lid));
+        const nextStars: Record<string, number> = {};
+        for (const [lid, stars] of Object.entries(prog.lessonStars)) {
+          if (!lessonIdSet.has(lid)) {
+            nextStars[lid] = stars;
+          }
+        }
+        ops.push({
+          type: 'update',
+          ref: doc(db, 'user_progress', d.id),
+          data: {
+            completedLessonIds: nextCompleted,
+            lessonStars: nextStars,
+            totalLessonsCompleted: nextCompleted.length,
+            overallMasteryPercentage: 0,
+          },
+        });
+      }
+    }
+
+    await commitBatchedOps(ops);
     return targetIds.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'lessons/bulk_delete');
@@ -1781,19 +2017,19 @@ export async function seedDefaultSentimentDatasets(): Promise<void> {
   try {
     const defaultSet: SentimentDataset = {
       datasetId: 'mansaka_sentiment_v1',
-      name: 'Mansaka & Bilingual Sentiment Dictionary v1',
-      description: 'Default keyword dictionary and training rules for classifying Mansaka, Cebuano, and English learner sentiment.',
+      name: 'Mansaka Sentiment Dictionary v1',
+      description: 'Default Mansaka sentiment dictionary and training keywords for classifying Mansaka and Mixed Mansaka learner text.',
       keywordsPositive: [
-        'maayad', 'gayed', 'salamat', 'maupay', 'mayad', 'bilib', 'gwapa', 'gwapo', 'galing', 'gihigugma',
-        'good', 'great', 'excellent', 'amazing', 'happy', 'love', 'wonderful', 'thank', 'thanks', 'nice', 'best'
+        'maayad', 'madyaw', 'madayaw', 'gayed', 'saramat', 'salamat', 'maupay', 'mayad',
+        'bilib', 'nalipay', 'malipayon', 'masadya', 'marig-on', 'gihigugma', 'paglaum', 'malimpyo'
       ],
       keywordsNegative: [
-        'lisud', 'pait', 'buwas', 'kapoy', 'masakit', 'way labot', 'gaba', 'demonyo',
-        'bad', 'difficult', 'hard', 'poor', 'terrible', 'awful', 'hate', 'sad', 'wrong', 'frustrating'
+        'lisud', 'pait', 'buwas', 'kapoy', 'masakit', 'way labot',
+        'marat', 'masamok', 'samok', 'mabudlay', 'kasakit', 'gugulba'
       ],
       keywordsNeutral: [
-        'oo', 'dii', 'ako', 'ikaw', 'kini', 'kana', 'adto',
-        'the', 'is', 'at', 'which', 'and', 'or', 'to', 'for', 'it', 'ok', 'okay', 'neutral'
+        'yang', 'dii', 'kini', 'kana', 'adto', 'yadto',
+        'ngona', 'kanami', 'kaninyo', 'banwa', 'baray', 'tanan'
       ],
       isActive: true,
       updatedAt: new Date().toISOString(),

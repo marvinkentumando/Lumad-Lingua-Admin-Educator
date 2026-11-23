@@ -177,7 +177,7 @@ function formatAuthError(err: unknown): string {
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [adminRole, setAdminRole] = useState<AdminRole>('educator');
+  const [adminRole, setAdminRole] = useState<AdminRole>('learner');
   const [previewRole, setPreviewRole] = useState<AdminRole | null>(null);
   const [db, setDb] = useState<LumadDatabase | null>(null);
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
@@ -244,7 +244,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (activeRole === 'educator' && EDUCATOR_RESTRICTED_SECTIONS.has(activeSection)) {
+    if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(activeSection)) {
       setActiveSection('overview');
     }
   }, [activeRole, activeSection]);
@@ -413,7 +413,7 @@ export default function App() {
   };
 
   const handleNavigate = (section: NavSection, filterId?: string) => {
-    if (activeRole === 'educator' && EDUCATOR_RESTRICTED_SECTIONS.has(section)) {
+    if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(section)) {
       setActiveSection('overview');
       return;
     }

@@ -9,19 +9,37 @@ import {
 } from 'lucide-react';
 import type { Lesson, LearningUnit } from '../types/lumad';
 import type { BulkLessonsImportResult } from '../lib/firestoreService';
+import { parseCsvMatrix } from '../lib/csvVocabulary';
 
-export const LESSONS_CSV_TEMPLATE = `lessonId,unitId,lessonOrder,title,description,xpReward,isUnlocked
-lesson_01_01,unit_01,1,Maayad na Allaw (Greetings),Basic greetings and introductions,50,true
-lesson_01_02,unit_01,2,Numbers and Counting,Count numbers 1 to 10 in Mansaka,50,true`;
+export const LESSONS_CSV_TEMPLATE = `lessonId,unitId,lessonOrder,title,description,xpReward
+lesson_01_01,unit_01,1,Maayad na Allaw (Greetings),Basic greetings and introductions,50
+lesson_01_02,unit_01,2,Numbers and Counting,Count numbers 1 to 10 in Mansaka,50`;
+
+type LessonColumnKey = 'lessonId' | 'unitId' | 'lessonOrder' | 'title' | 'description' | 'xpReward';
+
+const LESSON_HEADER_ALIASES: Record<string, LessonColumnKey> = {
+  lessonid: 'lessonId',
+  id: 'lessonId',
+  unitid: 'unitId',
+  parentunitid: 'unitId',
+  lessonorder: 'lessonOrder',
+  order: 'lessonOrder',
+  title: 'title',
+  name: 'title',
+  description: 'description',
+  desc: 'description',
+  xpreward: 'xpReward',
+  xp: 'xpReward',
+};
 
 interface ParsedLessonRow {
+  rowNumber: number;
   lessonId: string;
   unitId: string;
   lessonOrder: number;
   title: string;
   description: string;
   xpReward: number;
-  isUnlocked: boolean;
   error?: string;
 }
 
@@ -51,58 +69,96 @@ export function LessonsCsvImportModal({
 
   const parsedRows = useMemo(() => {
     if (!csvText) return [];
-    const lines = csvText.split(/\r?\n/);
+    const matrix = parseCsvMatrix(csvText);
+    if (matrix.length <= 1) return [];
+
+    const mappedHeaders = matrix[0].map(
+      (h) => LESSON_HEADER_ALIASES[h.trim().toLowerCase().replace(/[\s_-]+/g, '')] ?? null
+    );
+    const useHeaderMap = mappedHeaders.includes('lessonId') || mappedHeaders.includes('title');
+
+    const seenIds = new Set<string>();
     const rows: ParsedLessonRow[] = [];
 
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
+    for (let i = 1; i < matrix.length; i += 1) {
+      const cols = matrix[i];
+      let lessonId = '';
+      let unitId = '';
+      let orderStr = '';
+      let title = '';
+      let description = '';
+      let xpStr = '';
 
-      const cols: string[] = [];
-      let current = '';
-      let inQuotes = false;
-      for (let c = 0; c < line.length; c++) {
-        const char = line[c];
-        if (char === '"') {
-          inQuotes = !inQuotes;
-        } else if (char === ',' && !inQuotes) {
-          cols.push(current.trim());
-          current = '';
+      if (useHeaderMap) {
+        for (let c = 0; c < mappedHeaders.length; c += 1) {
+          const field = mappedHeaders[c];
+          const val = (cols[c] ?? '').trim();
+          if (!field || !val) continue;
+          if (field === 'lessonId' && !lessonId) lessonId = val;
+          else if (field === 'unitId' && !unitId) unitId = val;
+          else if (field === 'lessonOrder' && !orderStr) orderStr = val;
+          else if (field === 'title' && !title) title = val;
+          else if (field === 'description' && !description) description = val;
+          else if (field === 'xpReward' && !xpStr) xpStr = val;
+        }
+      } else {
+        lessonId = (cols[0] ?? '').trim();
+        unitId = (cols[1] ?? '').trim();
+        orderStr = (cols[2] ?? '').trim();
+        title = (cols[3] ?? '').trim();
+        description = (cols[4] ?? '').trim();
+        xpStr = (cols[5] ?? '').trim();
+      }
+
+      const errors: string[] = [];
+      if (!lessonId) {
+        errors.push('Missing lessonId');
+      } else {
+        if (seenIds.has(lessonId)) {
+          errors.push(`Duplicate lessonId "${lessonId}" in CSV`);
+        }
+        seenIds.add(lessonId);
+      }
+
+      if (!unitId) {
+        errors.push('Missing unitId');
+      } else if (unitIds.size > 0 && !unitIds.has(unitId)) {
+        errors.push(`Parent unitId "${unitId}" does not exist`);
+      }
+
+      if (!title) {
+        errors.push('Missing title');
+      }
+
+      let lessonOrder = 1;
+      if (orderStr !== '') {
+        const parsedOrder = Number(orderStr);
+        if (!Number.isInteger(parsedOrder) || parsedOrder < 1) {
+          errors.push(`Invalid lessonOrder "${orderStr}"`);
         } else {
-          current += char;
+          lessonOrder = parsedOrder;
         }
       }
-      cols.push(current.trim());
 
-      const [
-        lessonId = '',
-        unitId = '',
-        orderStr = '1',
-        title = '',
-        description = '',
-        xpStr = '50',
-        unlockStr = 'true',
-      ] = cols;
-
-      const lessonOrder = Number(orderStr) || 1;
-      const xpReward = Number(xpStr) || 50;
-      const isUnlocked = unlockStr.toLowerCase() !== 'false';
-      let rowError: string | undefined;
-
-      if (!lessonId) rowError = 'Missing lessonId';
-      if (!unitId) rowError = 'Missing unitId';
-      else if (unitIds.size > 0 && !unitIds.has(unitId)) rowError = `Parent unitId "${unitId}" does not exist`;
-      if (!title) rowError = 'Missing title';
+      let xpReward = 50;
+      if (xpStr !== '') {
+        const parsedXp = Number(xpStr);
+        if (!Number.isInteger(parsedXp) || parsedXp < 0) {
+          errors.push(`Invalid xpReward "${xpStr}"`);
+        } else {
+          xpReward = parsedXp;
+        }
+      }
 
       rows.push({
+        rowNumber: i + 1,
         lessonId,
         unitId,
         lessonOrder,
         title,
         description,
         xpReward,
-        isUnlocked,
-        error: rowError,
+        error: errors.length > 0 ? errors.join('; ') : undefined,
       });
     }
 
@@ -191,7 +247,6 @@ export function LessonsCsvImportModal({
         title: r.title,
         description: r.description,
         xpReward: r.xpReward,
-        isUnlocked: r.isUnlocked,
         flashcards: [],
       }));
       const summary = await onImport(lessonsToSend, mode);
@@ -305,7 +360,7 @@ export function LessonsCsvImportModal({
                   {fileName ? fileName : 'Click to upload CSV or drag and drop'}
                 </span>
                 <span className="mt-1 text-xs text-cream-text2">
-                  Supports .csv files with columns: lessonId, unitId, lessonOrder, title, description, xpReward, isUnlocked
+                  Supports .csv files with columns: lessonId, unitId, lessonOrder, title, description, xpReward
                 </span>
               </label>
 
@@ -348,7 +403,7 @@ export function LessonsCsvImportModal({
                   <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-medium text-cream-text2">
                     <span>
                       Ready to import: <strong className="font-bold text-forest-700">{validRows.length}</strong> valid lesson(s)
-                      {invalidCount > 0 && <span className="text-semantic-red-dark ml-1">({invalidCount} invalid rows skipped)</span>}
+                      {invalidCount > 0 && <span className="text-semantic-red-dark ml-1">({invalidCount} invalid row{invalidCount === 1 ? '' : 's'} skipped)</span>}
                     </span>
                     <button
                       type="button"
@@ -358,6 +413,19 @@ export function LessonsCsvImportModal({
                       Clear File
                     </button>
                   </div>
+
+                  {invalidCount > 0 && (
+                    <div className="max-h-36 overflow-y-auto rounded-[12px] border border-semantic-red/25 bg-semantic-red/5 p-3 text-xs text-semantic-red-dark space-y-1">
+                      {parsedRows
+                        .filter((r) => r.error)
+                        .slice(0, 15)
+                        .map((r) => (
+                          <div key={`err_${r.rowNumber}`}>
+                            <span className="font-bold">Row {r.rowNumber}:</span> {r.error}
+                          </div>
+                        ))}
+                    </div>
+                  )}
                 </div>
               )}
             </>

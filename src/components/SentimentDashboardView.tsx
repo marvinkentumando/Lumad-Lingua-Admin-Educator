@@ -4,6 +4,7 @@ import {
   AlertCircle,
   BarChart2,
   CheckCircle2,
+  ChevronDown,
   Database,
   Download,
   ExternalLink,
@@ -46,6 +47,8 @@ import {
   type ApifyRunMeta,
   type FacebookPostItem,
 } from '../lib/facebookService';
+import { classifyLanguage } from '../lib/mansakaClassifier';
+import { parseCsvMatrix } from '../lib/csvVocabulary';
 import {
   ResponsiveContainer,
   LineChart,
@@ -122,14 +125,15 @@ function classifySentimentText(
 }
 
 function makePostLogSignature(author: string, message: string): string {
-  return `${author.trim().toLowerCase()}::${message.trim().slice(0, 180).toLowerCase()}`;
+  const normalizedMsg = message.trim().replace(/\s+/g, ' ').toLowerCase();
+  return `${author.trim().toLowerCase()}::${normalizedMsg}`;
 }
 
 function parseKeywordTokens(
   rawText: string,
   targetCategory?: 'positive' | 'negative' | 'neutral'
 ): string[] {
-  const trimmed = rawText.trim();
+  const trimmed = rawText.replace(/^\uFEFF/, '').trim();
   if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
     try {
       const parsed = JSON.parse(trimmed);
@@ -172,7 +176,13 @@ function parseKeywordTokens(
     }
   }
 
-  const tokens = rawText
+  // Filter out comment lines starting with '#' BEFORE splitting on commas/tabs
+  const nonCommentText = trimmed
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith('#'))
+    .join('\n');
+
+  const tokens = nonCommentText
     .split(/[\r\n,;\t]+/)
     .map((t) =>
       t
@@ -198,7 +208,7 @@ interface ParsedFullDictionary {
 }
 
 function parseFullDictionaryFile(rawText: string): ParsedFullDictionary | null {
-  const trimmed = rawText.trim();
+  const trimmed = rawText.replace(/^\uFEFF/, '').trim();
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
       const obj = JSON.parse(trimmed) as Record<string, unknown>;
@@ -230,34 +240,49 @@ function parseFullDictionaryFile(rawText: string): ParsedFullDictionary | null {
     }
   }
 
-  const lines = trimmed.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
-  if (lines.length > 1) {
-    const headerCols = lines[0].split(',').map((p) => p.replace(/["']/g, '').trim().toLowerCase());
-    const headerLower = lines[0].toLowerCase();
+  // Strip '#' comment lines before RFC-4180 CSV matrix parsing so templates re-import cleanly
+  const csvBody = trimmed
+    .split(/\r?\n/)
+    .filter((line) => {
+      const t = line.trim();
+      return t.length > 0 && !t.startsWith('#');
+    })
+    .join('\n');
+
+  const matrix = parseCsvMatrix(csvBody);
+  if (matrix.length > 1) {
+    const headerCols = matrix[0].map((p) => p.trim().toLowerCase().replace(/[\s_-]+/g, ''));
+
+    const normalizeSentimentLabel = (raw: string): 'positive' | 'negative' | 'neutral' | null => {
+      const s = raw.trim().toLowerCase();
+      if (s === 'pos' || s === 'positive' || s === '+') return 'positive';
+      if (s === 'neg' || s === 'negative' || s === '-') return 'negative';
+      if (s === 'neu' || s === 'neutral' || s === '0') return 'neutral';
+      return null;
+    };
 
     // Check for 2-column format: (word, sentiment) or (sentiment, word)
-    if (
-      headerLower.includes('category') ||
-      headerLower.includes('sentiment') ||
-      headerLower.includes('polarity')
-    ) {
+    const catColIdx = headerCols.findIndex(
+      (c) => c === 'sentiment' || c === 'category' || c === 'polarity' || c === 'label'
+    );
+    if (catColIdx >= 0) {
       const pos: string[] = [];
       const neg: string[] = [];
       const neu: string[] = [];
-      const catColIdx = headerCols.findIndex(
-        (c) => c.includes('sentiment') || c.includes('category') || c.includes('polarity')
+      const explicitWordIdx = headerCols.findIndex(
+        (c) => c === 'word' || c === 'keyword' || c === 'term' || c === 'phrase' || c === 'token'
       );
-      const kwColIdx = catColIdx === 0 ? 1 : 0;
+      const kwColIdx = explicitWordIdx >= 0 ? explicitWordIdx : catColIdx === 0 ? 1 : 0;
 
-      for (let i = 1; i < lines.length; i += 1) {
-        const parts = lines[i].split(',').map((p) => p.replace(/["']/g, '').trim());
+      for (let i = 1; i < matrix.length; i += 1) {
+        const parts = matrix[i];
         if (parts.length >= 2) {
-          const kw = (parts[kwColIdx] ?? '').toLowerCase();
-          const cat = (parts[catColIdx] ?? '').toLowerCase();
-          if (kw) {
-            if (cat.includes('pos')) pos.push(kw);
-            else if (cat.includes('neg')) neg.push(kw);
-            else if (cat.includes('neu')) neu.push(kw);
+          const kw = (parts[kwColIdx] ?? '').trim().toLowerCase();
+          const sent = normalizeSentimentLabel(parts[catColIdx] ?? '');
+          if (kw && sent) {
+            if (sent === 'positive') pos.push(kw);
+            else if (sent === 'negative') neg.push(kw);
+            else neu.push(kw);
           }
         }
       }
@@ -271,28 +296,28 @@ function parseFullDictionaryFile(rawText: string): ParsedFullDictionary | null {
     }
 
     // Check for multi-column format with headers (positive, negative, neutral) in any column order
-    if (
-      headerCols.some((c) => c.includes('pos')) &&
-      (headerCols.some((c) => c.includes('neg')) || headerCols.some((c) => c.includes('neu')))
-    ) {
+    const posIdx = headerCols.findIndex((c) => c === 'positive' || c === 'pos' || c === 'keywordspositive');
+    const negIdx = headerCols.findIndex((c) => c === 'negative' || c === 'neg' || c === 'keywordsnegative');
+    const neuIdx = headerCols.findIndex((c) => c === 'neutral' || c === 'neu' || c === 'keywordsneutral');
+
+    if (posIdx >= 0 && (negIdx >= 0 || neuIdx >= 0)) {
       const pos: string[] = [];
       const neg: string[] = [];
       const neu: string[] = [];
-      const posIdx = headerCols.findIndex((c) => c.includes('pos'));
-      const negIdx = headerCols.findIndex((c) => c.includes('neg'));
-      const neuIdx = headerCols.findIndex((c) => c.includes('neu'));
 
-      for (let i = 1; i < lines.length; i += 1) {
-        const parts = lines[i].split(',').map((p) => p.replace(/["']/g, '').trim().toLowerCase());
-        if (posIdx >= 0 && parts[posIdx]) pos.push(parts[posIdx]);
-        if (negIdx >= 0 && parts[negIdx]) neg.push(parts[negIdx]);
-        if (neuIdx >= 0 && parts[neuIdx]) neu.push(parts[neuIdx]);
+      for (let i = 1; i < matrix.length; i += 1) {
+        const parts = matrix[i];
+        if (posIdx >= 0 && parts[posIdx]?.trim()) pos.push(parts[posIdx].trim().toLowerCase());
+        if (negIdx >= 0 && parts[negIdx]?.trim()) neg.push(parts[negIdx].trim().toLowerCase());
+        if (neuIdx >= 0 && parts[neuIdx]?.trim()) neu.push(parts[neuIdx].trim().toLowerCase());
       }
-      return {
-        positive: Array.from(new Set(pos)),
-        negative: Array.from(new Set(neg)),
-        neutral: Array.from(new Set(neu)),
-      };
+      if (pos.length > 0 || neg.length > 0 || neu.length > 0) {
+        return {
+          positive: Array.from(new Set(pos)),
+          negative: Array.from(new Set(neg)),
+          neutral: Array.from(new Set(neu)),
+        };
+      }
     }
   }
 
@@ -325,7 +350,7 @@ export function SentimentDashboardView({
 
   // Simulator state
   const [simText, setSimText] = useState('');
-  const [simLang, setSimLang] = useState('Mansaka');
+  const [simLang, setSimLang] = useState<'auto' | 'Mansaka' | 'Mixed Mansaka'>('auto');
   const [simulating, setSimulating] = useState(false);
   const [simResult, setSimResult] = useState<SentimentLog | null>(null);
 
@@ -336,6 +361,7 @@ export function SentimentDashboardView({
   const [newNegKeyword, setNewNegKeyword] = useState('');
   const [newNeuKeyword, setNewNeuKeyword] = useState('');
   const [savingDataset, setSavingDataset] = useState(false);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
 
   // Bulk Upload / Paste Modal state
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
@@ -352,7 +378,7 @@ export function SentimentDashboardView({
   const [runningApify, setRunningApify] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeRunStatus, setActiveRunStatus] = useState<string | null>(null);
-  const [apifyConfigured, setApifyConfigured] = useState<boolean>(true);
+  const [apifyConfigured, setApifyConfigured] = useState<boolean>(false);
   const [apifyStatusMsg, setApifyStatusMsg] = useState<string | null>(null);
   const [apifyActorId, setApifyActorId] = useState<string>('apify~facebook-search-scraper');
   const [apifyMode, setApifyMode] = useState<'search' | 'page'>('search');
@@ -364,7 +390,20 @@ export function SentimentDashboardView({
   const [analyzingPostId, setAnalyzingPostId] = useState<string | null>(null);
 
   const pollTimerRef = useRef<number | null>(null);
+  const successTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+
+  const showTempSuccess = (msg: string, durationMs = 4000) => {
+    if (successTimerRef.current !== null) {
+      window.clearTimeout(successTimerRef.current);
+      successTimerRef.current = null;
+    }
+    setSuccessMessage(msg);
+    successTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) setSuccessMessage(null);
+      successTimerRef.current = null;
+    }, durationMs);
+  };
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -373,6 +412,10 @@ export function SentimentDashboardView({
       if (pollTimerRef.current !== null) {
         window.clearTimeout(pollTimerRef.current);
         pollTimerRef.current = null;
+      }
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+        successTimerRef.current = null;
       }
     };
   }, []);
@@ -600,12 +643,13 @@ export function SentimentDashboardView({
 
   useEffect(() => {
     if (apifyEnabled) {
-      void loadCachedApifyFeed('search', selectedApifyDataset);
+      void loadCachedApifyFeed(apifyMode, selectedApifyDataset);
     } else {
       setFacebookPosts([]);
       setApifyDatasets([]);
       setApifyRuns([]);
       setApifyStatusMsg(null);
+      setApifyConfigured(false);
     }
   }, [apifyEnabled]);
 
@@ -621,20 +665,33 @@ export function SentimentDashboardView({
     return set;
   }, [logs]);
 
+  const activeClassifierDataset = useMemo(
+    () => datasets.find((d) => d.isActive) ?? editingDataset ?? datasets[0],
+    [datasets, editingDataset]
+  );
+
   const handleAnalyzeFacebookPost = async (post: FacebookPostItem) => {
     const sig = makePostLogSignature(post.author, post.message);
     if (loggedPostSignatures.has(sig)) {
-      setSuccessMessage(`Post by "${post.author}" is already logged in Firestore.`);
-      setTimeout(() => {
-        if (isMountedRef.current) setSuccessMessage(null);
-      }, 3000);
+      showTempSuccess(`Post by "${post.author}" is already logged in Firestore.`, 3000);
       return;
     }
 
     setAnalyzingPostId(post.id);
     setError(null);
     try {
-      const dataset = editingDataset ?? datasets[0];
+      const dataset = activeClassifierDataset;
+
+      // Enforce language classification: only Mansaka and Mixed Mansaka are classified.
+      // Other languages without Mansaka are rejected!
+      const langCheck = classifyLanguage(post.message, dataset);
+      if (!langCheck.isAccepted) {
+        setError(
+          `Post by "${post.author}" rejected: No Mansaka words detected. The system only classifies Mansaka and Mixed Mansaka. Other languages without Mansaka are rejected.`
+        );
+        return;
+      }
+
       const { detected, confidence } = classifySentimentText(
         post.message,
         dataset,
@@ -646,15 +703,15 @@ export function SentimentDashboardView({
         inputText: post.message,
         detectedSentiment: detected,
         confidenceScore: confidence,
-        languageClassification: 'Mansaka / Facebook',
+        languageClassification: langCheck.language,
         modelUsed: `apify-facebook-${sentimentModel}`,
         userEmail: post.author,
       });
 
-      setSuccessMessage(`Analyzed post by "${post.author}" as ${detected.toUpperCase()} and logged to Firestore!`);
-      setTimeout(() => {
-        if (isMountedRef.current) setSuccessMessage(null);
-      }, 4000);
+      showTempSuccess(
+        `Analyzed post by "${post.author}" as ${detected.toUpperCase()} (${langCheck.language}) and logged to Firestore!`,
+        4000
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to analyze post.');
     } finally {
@@ -762,7 +819,7 @@ export function SentimentDashboardView({
   const neutralPct = totalAnalyzed > 0 ? Math.round((sentimentCounts.neutral / totalAnalyzed) * 100) : 0;
 
   const availableLanguages = useMemo(() => {
-    const langs = new Set<string>(['Mansaka', 'English', 'Cebuano', 'Mansaka / Facebook']);
+    const langs = new Set<string>(['Mansaka', 'Mixed Mansaka']);
     for (const log of logs) {
       if (log.languageClassification && log.languageClassification.trim()) {
         langs.add(log.languageClassification.trim());
@@ -810,14 +867,42 @@ export function SentimentDashboardView({
     });
   }, [logs, sentimentFilter, languageFilter, searchQuery]);
 
-  // Run sentiment simulator against editingDataset
+  // Run sentiment simulator against active dataset (or current editor preview)
   const handleRunSimulator = async () => {
     if (!simText.trim()) return;
     setSimulating(true);
     setError(null);
     try {
       const txt = simText.trim();
-      const dataset = editingDataset ?? datasets[0];
+      const dataset = editingDataset ?? activeClassifierDataset;
+
+      // Enforce language classification: only Mansaka and Mixed Mansaka are classified.
+      // Other languages without Mansaka are rejected!
+      const langCheck = classifyLanguage(txt, dataset);
+      if (!langCheck.isAccepted) {
+        setError(
+          'Input text rejected: No Mansaka words detected. The system only classifies Mansaka and Mixed Mansaka. Other languages without Mansaka are rejected.'
+        );
+        setSimResult({
+          text: txt,
+          inputText: txt,
+          detectedSentiment: 'neutral',
+          confidenceScore: 0,
+          languageClassification: 'Rejected (No Mansaka)',
+          modelUsed: sentimentModel,
+          createdAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      // Prevent manual override from downgrading Mixed Mansaka to pure Mansaka when non-Mansaka words were detected
+      const finalLanguage =
+        simLang === 'auto'
+          ? langCheck.language
+          : simLang === 'Mansaka' && langCheck.externalWordsFound.length > 0
+          ? 'Mixed Mansaka'
+          : simLang;
+
       const { detected, confidence } = classifySentimentText(txt, dataset, sentimentModel);
 
       const newLog = {
@@ -825,7 +910,7 @@ export function SentimentDashboardView({
         inputText: txt,
         detectedSentiment: detected,
         confidenceScore: confidence,
-        languageClassification: simLang,
+        languageClassification: finalLanguage,
         modelUsed: sentimentModel,
       };
 
@@ -834,16 +919,23 @@ export function SentimentDashboardView({
         ...newLog,
         createdAt: new Date().toISOString(),
       });
-      setSuccessMessage('Sentiment analyzed and logged to Firestore successfully!');
-      setTimeout(() => {
-        if (isMountedRef.current) setSuccessMessage(null);
-      }, 4000);
+      showTempSuccess(
+        `Sentiment analyzed as ${detected.toUpperCase()} (${finalLanguage}) and logged to Firestore!`,
+        4000
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Simulation failed.');
     } finally {
       setSimulating(false);
     }
   };
+
+  const hasUnsavedDictChanges = useMemo(() => {
+    if (!editingDataset) return false;
+    const saved = datasets.find((d) => d.datasetId === editingDataset.datasetId);
+    if (!saved) return false;
+    return JSON.stringify(saved) !== JSON.stringify(editingDataset);
+  }, [datasets, editingDataset]);
 
   const handleSaveDatasetChanges = async () => {
     if (!editingDataset) return;
@@ -854,13 +946,56 @@ export function SentimentDashboardView({
       setDatasets((prev) =>
         prev.map((d) => (d.datasetId === editingDataset.datasetId ? editingDataset : d))
       );
-      setSuccessMessage('Sentiment dataset & keyword dictionary saved to Firestore successfully!');
-      setTimeout(() => setSuccessMessage(null), 4000);
+      showTempSuccess('Sentiment dataset & keyword dictionary saved to Firestore successfully!', 4000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save dataset.');
     } finally {
       setSavingDataset(false);
     }
+  };
+
+  const addSingleKeyword = (category: 'positive' | 'negative' | 'neutral', rawValue: string) => {
+    if (!editingDataset) return;
+    const kw = rawValue.trim().toLowerCase();
+    if (!kw) return;
+
+    const targetKey =
+      category === 'positive'
+        ? 'keywordsPositive'
+        : category === 'negative'
+        ? 'keywordsNegative'
+        : 'keywordsNeutral';
+
+    const currentTarget = (editingDataset[targetKey] || []).map((k) => k.toLowerCase());
+    if (currentTarget.includes(kw)) {
+      setError(`Keyword "${kw}" is already in the ${category} list.`);
+      return;
+    }
+
+    const pos = (editingDataset.keywordsPositive || []).filter((k) => k.toLowerCase() !== kw);
+    const neg = (editingDataset.keywordsNegative || []).filter((k) => k.toLowerCase() !== kw);
+    const neu = (editingDataset.keywordsNeutral || []).filter((k) => k.toLowerCase() !== kw);
+
+    const movedFromOther =
+      pos.length !== (editingDataset.keywordsPositive || []).length ||
+      neg.length !== (editingDataset.keywordsNegative || []).length ||
+      neu.length !== (editingDataset.keywordsNeutral || []).length;
+
+    const updated: SentimentDataset = {
+      ...editingDataset,
+      keywordsPositive: category === 'positive' ? [...pos, kw] : pos,
+      keywordsNegative: category === 'negative' ? [...neg, kw] : neg,
+      keywordsNeutral: category === 'neutral' ? [...neu, kw] : neu,
+    };
+
+    setEditingDataset(updated);
+    setError(null);
+    if (movedFromOther) {
+      showTempSuccess(`Moved "${kw}" to ${category} keywords (removed duplicate from other list).`, 3500);
+    }
+    if (category === 'positive') setNewPosKeyword('');
+    else if (category === 'negative') setNewNegKeyword('');
+    else setNewNeuKeyword('');
   };
 
   const handleCategoryFileUpload = (
@@ -891,19 +1026,31 @@ export function SentimentDashboardView({
         const existingSet = new Set(currentList.map((k) => k.toLowerCase()));
         const uniqueToAdd = newTokens.filter((k) => !existingSet.has(k));
         const duplicateCount = newTokens.length - uniqueToAdd.length;
+        const incomingSet = new Set(newTokens);
 
-        const updatedList = [...currentList, ...uniqueToAdd];
-
-        setEditingDataset({
+        const updated: SentimentDataset = {
           ...editingDataset,
-          [categoryKey]: updatedList,
-        });
+          keywordsPositive:
+            category === 'positive'
+              ? [...currentList, ...uniqueToAdd]
+              : (editingDataset.keywordsPositive || []).filter((k) => !incomingSet.has(k.toLowerCase())),
+          keywordsNegative:
+            category === 'negative'
+              ? [...currentList, ...uniqueToAdd]
+              : (editingDataset.keywordsNegative || []).filter((k) => !incomingSet.has(k.toLowerCase())),
+          keywordsNeutral:
+            category === 'neutral'
+              ? [...currentList, ...uniqueToAdd]
+              : (editingDataset.keywordsNeutral || []).filter((k) => !incomingSet.has(k.toLowerCase())),
+        };
+
+        setEditingDataset(updated);
 
         setError(null);
-        setSuccessMessage(
-          `Imported ${uniqueToAdd.length} ${category} keywords from "${file.name}" (${duplicateCount} duplicates skipped). Click "Save to Firestore" to persist.`
+        showTempSuccess(
+          `Imported ${uniqueToAdd.length} ${category} keywords from "${file.name}" (${duplicateCount} duplicates skipped). Click "Save to Firestore" to persist.`,
+          6000
         );
-        setTimeout(() => setSuccessMessage(null), 6000);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to parse keyword file.');
       } finally {
@@ -933,22 +1080,32 @@ export function SentimentDashboardView({
           return;
         }
 
-        const mergeList = (existing: string[] = [], incoming: string[] = []) => {
-          const set = new Set(existing.map((w) => w.toLowerCase()));
+        // Resolve cross-category collisions cleanly (keep existing assignment unless reassigned by import)
+        const incomingPos = new Set((parsed.positive ?? []).map((w) => w.toLowerCase()));
+        const incomingNeg = new Set((parsed.negative ?? []).map((w) => w.toLowerCase()));
+        const incomingNeu = new Set((parsed.neutral ?? []).map((w) => w.toLowerCase()));
+
+        const claimed = new Set<string>();
+        const mergeList = (existing: string[] = [], incoming: string[] = [], excludeSets: Set<string>[]) => {
+          const filteredExisting = existing
+            .map((w) => w.toLowerCase())
+            .filter((w) => !excludeSets.some((s) => s.has(w)));
+          const set = new Set(filteredExisting);
           const added: string[] = [];
           for (const item of incoming) {
             const lower = item.toLowerCase();
-            if (!set.has(lower)) {
+            if (!set.has(lower) && !claimed.has(lower)) {
               set.add(lower);
+              claimed.add(lower);
               added.push(lower);
             }
           }
-          return { combined: [...existing, ...added], addedCount: added.length };
+          return { combined: [...filteredExisting, ...added], addedCount: added.length };
         };
 
-        const posRes = mergeList(editingDataset.keywordsPositive, parsed.positive ?? []);
-        const negRes = mergeList(editingDataset.keywordsNegative, parsed.negative ?? []);
-        const neuRes = mergeList(editingDataset.keywordsNeutral, parsed.neutral ?? []);
+        const posRes = mergeList(editingDataset.keywordsPositive, parsed.positive ?? [], [incomingNeg, incomingNeu]);
+        const negRes = mergeList(editingDataset.keywordsNegative, parsed.negative ?? [], [incomingPos, incomingNeu]);
+        const neuRes = mergeList(editingDataset.keywordsNeutral, parsed.neutral ?? [], [incomingPos, incomingNeg]);
 
         setEditingDataset({
           ...editingDataset,
@@ -960,10 +1117,10 @@ export function SentimentDashboardView({
         });
 
         setError(null);
-        setSuccessMessage(
-          `Imported dictionary from "${file.name}": +${posRes.addedCount} positive, +${negRes.addedCount} negative, +${neuRes.addedCount} neutral. Click "Save to Firestore" to persist.`
+        showTempSuccess(
+          `Imported dictionary from "${file.name}": +${posRes.addedCount} positive, +${negRes.addedCount} negative, +${neuRes.addedCount} neutral. Click "Save to Firestore" to persist.`,
+          6000
         );
-        setTimeout(() => setSuccessMessage(null), 6000);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to parse dictionary file.');
       } finally {
@@ -991,11 +1148,138 @@ export function SentimentDashboardView({
       downloadAnchor.click();
       downloadAnchor.remove();
       URL.revokeObjectURL(url);
-      setSuccessMessage(`Exported ${editingDataset.name} dictionary as JSON.`);
-      setTimeout(() => setSuccessMessage(null), 3000);
+      showTempSuccess(`Exported ${editingDataset.name} dictionary as JSON.`, 3000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to export dictionary.');
     }
+  };
+
+  const downloadFile = (content: string, filename: string, mimeType: string) => {
+    try {
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const downloadAnchor = document.createElement('a');
+      downloadAnchor.href = url;
+      downloadAnchor.download = filename;
+      document.body.appendChild(downloadAnchor);
+      downloadAnchor.click();
+      downloadAnchor.remove();
+      URL.revokeObjectURL(url);
+      showTempSuccess(`Downloaded template: ${filename}`, 3500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to download template.');
+    }
+  };
+
+  const handleDownloadCsvTemplate = (format: 'two_column' | 'three_column' = 'two_column') => {
+    if (format === 'two_column') {
+      const content = [
+        '# Mansaka Sentiment Dictionary Template (2-Column Format)',
+        '# Supported sentiments: positive, negative, neutral',
+        '# Format: word,sentiment',
+        'word,sentiment',
+        'maayad,positive',
+        'maragom,positive',
+        'masadya,positive',
+        'madayaw,positive',
+        'malipayon,positive',
+        'salamat,positive',
+        'marat,negative',
+        'masamok,negative',
+        'kapoy,negative',
+        'gugulba,negative',
+        'mabudlay,negative',
+        'kasakit,negative',
+        'allaw,neutral',
+        'baray,neutral',
+        'lomon,neutral',
+        'banwa,neutral',
+        'tubig,neutral',
+        'kanami,neutral',
+      ].join('\n');
+      downloadFile(content, 'mansaka-dictionary-template-2column.csv', 'text/csv;charset=utf-8');
+    } else {
+      const content = [
+        '# Mansaka Sentiment Dictionary Template (3-Column Format)',
+        '# Columns: positive,negative,neutral',
+        'positive,negative,neutral',
+        'maayad,marat,allaw',
+        'maragom,masamok,baray',
+        'masadya,kapoy,lomon',
+        'madayaw,gugulba,banwa',
+        'malipayon,mabudlay,tubig',
+        'salamat,kasakit,kanami',
+      ].join('\n');
+      downloadFile(content, 'mansaka-dictionary-template-3column.csv', 'text/csv;charset=utf-8');
+    }
+    setTemplateMenuOpen(false);
+  };
+
+  const handleDownloadJsonTemplate = () => {
+    const template = {
+      $schema: 'https://lumad-lingua.web.app/schemas/sentiment-dictionary.json',
+      datasetId: 'custom_mansaka_sentiment_v1',
+      name: 'Custom Mansaka Sentiment Dictionary',
+      description: 'Training dictionary and lexicons for Mansaka and Mixed Mansaka sentiment analysis.',
+      language: 'Mansaka / Mixed Mansaka',
+      version: '1.0.0',
+      keywordsPositive: [
+        'maayad',
+        'maragom',
+        'masadya',
+        'madayaw',
+        'malipayon',
+        'salamat',
+        'madyaw',
+      ],
+      keywordsNegative: [
+        'marat',
+        'masamok',
+        'kapoy',
+        'gugulba',
+        'mabudlay',
+        'kasakit',
+        'samok',
+      ],
+      keywordsNeutral: [
+        'allaw',
+        'baray',
+        'lomon',
+        'banwa',
+        'tubig',
+        'kanami',
+        'kanmo',
+        'kanatu',
+      ],
+    };
+    downloadFile(
+      JSON.stringify(template, null, 2),
+      'mansaka-dictionary-template.json',
+      'application/json;charset=utf-8'
+    );
+    setTemplateMenuOpen(false);
+  };
+
+  const handleDownloadCategoryTemplate = (category: 'positive' | 'negative' | 'neutral') => {
+    const sampleWords =
+      category === 'positive'
+        ? ['maayad', 'maragom', 'masadya', 'madayaw', 'malipayon', 'salamat', 'madyaw']
+        : category === 'negative'
+        ? ['marat', 'masamok', 'kapoy', 'gugulba', 'mabudlay', 'kasakit', 'samok']
+        : ['allaw', 'baray', 'lomon', 'banwa', 'tubig', 'kanami', 'kanmo', 'kanatu'];
+
+    const content = [
+      `# Mansaka ${category.toUpperCase()} Keywords Template`,
+      '# Add one keyword per line or comma-separated',
+      'keyword',
+      ...sampleWords,
+    ].join('\n');
+
+    downloadFile(
+      content,
+      `mansaka-${category}-keywords-template.csv`,
+      'text/csv;charset=utf-8'
+    );
   };
 
   const handleApplyBulkKeywords = () => {
@@ -1027,18 +1311,31 @@ export function SentimentDashboardView({
       addedCount = unique.length;
     }
 
+    const addedSet = new Set(updatedList.map((k) => k.toLowerCase()));
+
     setEditingDataset({
       ...editingDataset,
-      [categoryKey]: updatedList,
+      keywordsPositive:
+        bulkModalCategory === 'positive'
+          ? updatedList
+          : (editingDataset.keywordsPositive || []).filter((k) => !addedSet.has(k.toLowerCase())),
+      keywordsNegative:
+        bulkModalCategory === 'negative'
+          ? updatedList
+          : (editingDataset.keywordsNegative || []).filter((k) => !addedSet.has(k.toLowerCase())),
+      keywordsNeutral:
+        bulkModalCategory === 'neutral'
+          ? updatedList
+          : (editingDataset.keywordsNeutral || []).filter((k) => !addedSet.has(k.toLowerCase())),
     });
 
     setBulkModalOpen(false);
     setBulkModalText('');
     setError(null);
-    setSuccessMessage(
-      `${bulkModalMode === 'replace' ? 'Replaced' : 'Added'} ${addedCount} ${bulkModalCategory} keywords. Click "Save to Firestore" to persist.`
+    showTempSuccess(
+      `${bulkModalMode === 'replace' ? 'Replaced' : 'Added'} ${addedCount} ${bulkModalCategory} keywords. Click "Save to Firestore" to persist.`,
+      5000
     );
-    setTimeout(() => setSuccessMessage(null), 5000);
   };
 
   return (
@@ -1344,8 +1641,18 @@ export function SentimentDashboardView({
                         <td className="px-4 py-3.5 text-right font-mono text-xs font-bold text-cream-text">
                           {Math.round((log.confidenceScore ?? 0) * 100)}%
                         </td>
-                        <td className="px-4 py-3.5 text-xs font-semibold text-cream-text2">
-                          {log.languageClassification}
+                        <td className="px-4 py-3.5 text-xs font-semibold">
+                          <span
+                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              log.languageClassification === 'Mansaka'
+                                ? 'bg-forest-500/15 text-forest-800'
+                                : log.languageClassification === 'Mixed Mansaka'
+                                ? 'bg-gold-500/15 text-gold-800'
+                                : 'bg-cream-tint text-cream-text2'
+                            }`}
+                          >
+                            {log.languageClassification}
+                          </span>
                         </td>
                         <td className="px-4 py-3.5 text-xs text-cream-text2 truncate max-w-[120px]" title={log.userEmail}>
                           {log.userEmail}
@@ -1372,7 +1679,7 @@ export function SentimentDashboardView({
               <span>Test Sentiment Analyzer</span>
             </h3>
             <p className="text-xs text-cream-text2">
-              Enter any sentence in Mansaka, Cebuano, or English to evaluate sentiment against the active remote dictionary rules and log it to Firestore instantly.
+              Enter feedback to evaluate sentiment. The system strictly classifies <strong>Mansaka</strong> and <strong>Mixed Mansaka</strong>; other languages without Mansaka are rejected.
             </p>
 
             <div>
@@ -1391,17 +1698,19 @@ export function SentimentDashboardView({
                 <label className="block text-xs font-bold text-cream-text mb-1">Language Classification</label>
                 <select
                   value={simLang}
-                  onChange={(e) => setSimLang(e.target.value)}
+                  onChange={(e) => setSimLang(e.target.value as 'auto' | 'Mansaka' | 'Mixed Mansaka')}
                   className="brand-input w-full p-2.5 text-sm"
                 >
+                  <option value="auto">Auto-Detect (Mansaka / Mixed)</option>
                   <option value="Mansaka">Mansaka</option>
-                  <option value="English">English</option>
-                  <option value="Cebuano">Cebuano</option>
-                  <option value="Tagalog">Tagalog</option>
+                  <option value="Mixed Mansaka">Mixed Mansaka</option>
                 </select>
+                <p className="mt-1 text-[11px] text-cream-text3">
+                  Only Mansaka and Mixed Mansaka accepted.
+                </p>
               </div>
 
-              <div className="flex items-end">
+              <div className="flex items-center pt-2">
                 <button
                   type="button"
                   onClick={handleRunSimulator}
@@ -1419,33 +1728,55 @@ export function SentimentDashboardView({
               <h3 className="font-display text-lg font-bold text-cream-text mb-2">Analysis Result</h3>
               {simResult ? (
                 <div className="space-y-4 mt-4">
-                  <div className="rounded-[16px] border border-cream-border bg-cream-surface p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-cream-text2">Detected Sentiment</span>
-                      <span className={`px-3 py-1 rounded-full text-xs font-bold uppercase ${
-                        simResult.detectedSentiment === 'positive' ? 'bg-semantic-green/20 text-semantic-green' :
-                        simResult.detectedSentiment === 'negative' ? 'bg-semantic-red/20 text-semantic-red-dark' :
-                        'bg-gold-500/20 text-gold-700'
-                      }`}>
-                        {simResult.detectedSentiment}
-                      </span>
+                  {simResult.languageClassification.includes('Rejected') ? (
+                    <div className="rounded-[16px] border border-semantic-red/40 bg-semantic-red/5 p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-cream-text2">Classification Status</span>
+                        <span className="px-3 py-1 rounded-full text-xs font-bold uppercase bg-semantic-red/20 text-semantic-red-dark">
+                          REJECTED
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-cream-text2">Language</span>
+                        <span className="text-xs font-bold text-semantic-red-dark">Non-Mansaka</span>
+                      </div>
+                      <div className="rounded-[12px] bg-white/70 p-3 text-xs leading-relaxed text-semantic-red-dark">
+                        This text contains no Mansaka vocabulary or grammatical markers. The system only classifies <strong>Mansaka</strong> and <strong>Mixed Mansaka</strong>; other languages without Mansaka are rejected and not logged to Firestore.
+                      </div>
                     </div>
+                  ) : (
+                    <>
+                      <div className="rounded-[16px] border border-cream-border bg-cream-surface p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-cream-text2">Detected Sentiment</span>
+                          <span className={`px-3 py-1 rounded-full text-xs font-bold uppercase ${
+                            simResult.detectedSentiment === 'positive' ? 'bg-semantic-green/20 text-semantic-green' :
+                            simResult.detectedSentiment === 'negative' ? 'bg-semantic-red/20 text-semantic-red-dark' :
+                            'bg-gold-500/20 text-gold-700'
+                          }`}>
+                            {simResult.detectedSentiment}
+                          </span>
+                        </div>
 
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-cream-text2">Confidence Score</span>
-                      <span className="font-mono font-bold text-sm text-cream-text">
-                        {Math.round(simResult.confidenceScore * 100)}%
-                      </span>
-                    </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-cream-text2">Confidence Score</span>
+                          <span className="font-mono font-bold text-sm text-cream-text">
+                            {Math.round(simResult.confidenceScore * 100)}%
+                          </span>
+                        </div>
 
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-cream-text2">Language</span>
-                      <span className="text-xs font-bold text-forest-700">{simResult.languageClassification}</span>
-                    </div>
-                  </div>
-                  <p className="text-xs text-forest-800 font-medium text-center">
-                    Successfully saved to <code className="font-mono bg-forest-500/10 px-1 py-0.5 rounded">sentiment_logs</code>. Check the Live Logs tab!
-                  </p>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-cream-text2">Language</span>
+                          <span className="inline-flex items-center rounded-full bg-forest-500/15 px-2.5 py-0.5 text-xs font-bold text-forest-800">
+                            {simResult.languageClassification}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="text-xs text-forest-800 font-medium text-center">
+                        Successfully saved to <code className="font-mono bg-forest-500/10 px-1 py-0.5 rounded">sentiment_logs</code>. Check the Live Logs tab!
+                      </p>
+                    </>
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-col items-center justify-center h-48 text-center text-cream-text3">
@@ -1474,10 +1805,17 @@ export function SentimentDashboardView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              {hasUnsavedDictChanges && (
+                <span className="rounded-full border border-terracotta/40 bg-terracotta/10 px-2.5 py-1 text-[11px] font-bold text-terracotta">
+                  Unsaved changes
+                </span>
+              )}
               <select
                 value={selectedDatasetId}
                 onChange={(e) => setSelectedDatasetId(e.target.value)}
-                className="brand-input px-3.5 py-2 text-sm font-medium"
+                disabled={hasUnsavedDictChanges}
+                title={hasUnsavedDictChanges ? 'Save changes to Firestore before switching dictionaries' : undefined}
+                className="brand-input px-3.5 py-2 text-sm font-medium disabled:opacity-60"
               >
                 {datasets.map((d) => (
                   <option key={d.datasetId} value={d.datasetId}>
@@ -1485,6 +1823,68 @@ export function SentimentDashboardView({
                   </option>
                 ))}
               </select>
+
+              {/* Download Template Dropdown */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setTemplateMenuOpen(!templateMenuOpen)}
+                  className="brand-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
+                  title="Download dictionary template for uploading"
+                >
+                  <Download className="h-3.5 w-3.5 text-forest-700" />
+                  <span>Download Template</span>
+                  <ChevronDown className={`h-3 w-3 text-cream-text2 transition-transform ${templateMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {templateMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-30"
+                      onClick={() => setTemplateMenuOpen(false)}
+                    />
+                    <div className="absolute right-0 top-full mt-1.5 w-72 rounded-[14px] border border-cream-border bg-cream-surface p-2 shadow-2xl z-40 space-y-1">
+                      <div className="px-2.5 py-1.5 border-b border-cream-border/60">
+                        <p className="text-[11px] font-bold text-cream-text">Dictionary Upload Templates</p>
+                        <p className="text-[10px] text-cream-text2">Download pre-formatted templates for Mansaka lexicons</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadCsvTemplate('two_column')}
+                        className="w-full flex items-start gap-2.5 rounded-[10px] p-2 text-left text-xs font-medium text-cream-text hover:bg-forest-50 hover:text-forest-900 transition-colors"
+                      >
+                        <FileText className="h-4 w-4 text-forest-600 mt-0.5 shrink-0" />
+                        <div>
+                          <div className="font-semibold text-xs text-forest-900">CSV Template (2-Column)</div>
+                          <div className="text-[10px] text-cream-text2">word, sentiment (positive/negative/neutral)</div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadCsvTemplate('three_column')}
+                        className="w-full flex items-start gap-2.5 rounded-[10px] p-2 text-left text-xs font-medium text-cream-text hover:bg-forest-50 hover:text-forest-900 transition-colors"
+                      >
+                        <FileText className="h-4 w-4 text-gold-600 mt-0.5 shrink-0" />
+                        <div>
+                          <div className="font-semibold text-xs text-forest-900">CSV Template (3-Column)</div>
+                          <div className="text-[10px] text-cream-text2">positive, negative, neutral side-by-side</div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadJsonTemplate}
+                        className="w-full flex items-start gap-2.5 rounded-[10px] p-2 text-left text-xs font-medium text-cream-text hover:bg-forest-50 hover:text-forest-900 transition-colors"
+                      >
+                        <Database className="h-4 w-4 text-forest-700 mt-0.5 shrink-0" />
+                        <div>
+                          <div className="font-semibold text-xs text-forest-900">JSON Dictionary (Full Schema)</div>
+                          <div className="text-[10px] text-cream-text2">Structured object with metadata and lists</div>
+                        </div>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
 
               <label
                 className="brand-btn-secondary inline-flex cursor-pointer items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
@@ -1556,6 +1956,15 @@ export function SentimentDashboardView({
                       <span>Positive Keywords ({editingDataset.keywordsPositive?.length ?? 0})</span>
                     </h4>
                     <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadCategoryTemplate('positive')}
+                        className="inline-flex items-center gap-1 rounded-[10px] border border-semantic-green/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-green hover:bg-white transition-colors"
+                        title="Download positive keywords template CSV"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>Template</span>
+                      </button>
                       <label
                         className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-semantic-green/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-green hover:bg-white transition-colors"
                         title="Upload positive keywords from CSV, TXT, or JSON file"
@@ -1595,24 +2004,13 @@ export function SentimentDashboardView({
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && newPosKeyword.trim()) {
                           e.preventDefault();
-                          setEditingDataset({
-                            ...editingDataset,
-                            keywordsPositive: [...(editingDataset.keywordsPositive || []), newPosKeyword.trim().toLowerCase()],
-                          });
-                          setNewPosKeyword('');
+                          addSingleKeyword('positive', newPosKeyword);
                         }
                       }}
                     />
                     <button
                       type="button"
-                      onClick={() => {
-                        if (!newPosKeyword.trim()) return;
-                        setEditingDataset({
-                          ...editingDataset,
-                          keywordsPositive: [...(editingDataset.keywordsPositive || []), newPosKeyword.trim().toLowerCase()],
-                        });
-                        setNewPosKeyword('');
-                      }}
+                      onClick={() => addSingleKeyword('positive', newPosKeyword)}
                       className="brand-btn-primary px-3 py-1.5 text-xs"
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -1647,6 +2045,15 @@ export function SentimentDashboardView({
                       <span>Negative Keywords ({editingDataset.keywordsNegative?.length ?? 0})</span>
                     </h4>
                     <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadCategoryTemplate('negative')}
+                        className="inline-flex items-center gap-1 rounded-[10px] border border-semantic-red/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-red-dark hover:bg-white transition-colors"
+                        title="Download negative keywords template CSV"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>Template</span>
+                      </button>
                       <label
                         className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-semantic-red/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-red-dark hover:bg-white transition-colors"
                         title="Upload negative keywords from CSV, TXT, or JSON file"
@@ -1686,24 +2093,13 @@ export function SentimentDashboardView({
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && newNegKeyword.trim()) {
                           e.preventDefault();
-                          setEditingDataset({
-                            ...editingDataset,
-                            keywordsNegative: [...(editingDataset.keywordsNegative || []), newNegKeyword.trim().toLowerCase()],
-                          });
-                          setNewNegKeyword('');
+                          addSingleKeyword('negative', newNegKeyword);
                         }
                       }}
                     />
                     <button
                       type="button"
-                      onClick={() => {
-                        if (!newNegKeyword.trim()) return;
-                        setEditingDataset({
-                          ...editingDataset,
-                          keywordsNegative: [...(editingDataset.keywordsNegative || []), newNegKeyword.trim().toLowerCase()],
-                        });
-                        setNewNegKeyword('');
-                      }}
+                      onClick={() => addSingleKeyword('negative', newNegKeyword)}
                       className="brand-btn-primary px-3 py-1.5 text-xs bg-semantic-red text-cream-surface hover:bg-semantic-red-dark"
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -1738,6 +2134,15 @@ export function SentimentDashboardView({
                       <span>Neutral Keywords ({editingDataset.keywordsNeutral?.length ?? 0})</span>
                     </h4>
                     <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadCategoryTemplate('neutral')}
+                        className="inline-flex items-center gap-1 rounded-[10px] border border-gold-500/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-gold-700 hover:bg-white transition-colors"
+                        title="Download neutral keywords template CSV"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>Template</span>
+                      </button>
                       <label
                         className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-gold-500/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-gold-700 hover:bg-white transition-colors"
                         title="Upload neutral keywords from CSV, TXT, or JSON file"
@@ -1777,24 +2182,13 @@ export function SentimentDashboardView({
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && newNeuKeyword.trim()) {
                           e.preventDefault();
-                          setEditingDataset({
-                            ...editingDataset,
-                            keywordsNeutral: [...(editingDataset.keywordsNeutral || []), newNeuKeyword.trim().toLowerCase()],
-                          });
-                          setNewNeuKeyword('');
+                          addSingleKeyword('neutral', newNeuKeyword);
                         }
                       }}
                     />
                     <button
                       type="button"
-                      onClick={() => {
-                        if (!newNeuKeyword.trim()) return;
-                        setEditingDataset({
-                          ...editingDataset,
-                          keywordsNeutral: [...(editingDataset.keywordsNeutral || []), newNeuKeyword.trim().toLowerCase()],
-                        });
-                        setNewNeuKeyword('');
-                      }}
+                      onClick={() => addSingleKeyword('neutral', newNeuKeyword)}
                       className="brand-btn-primary px-3 py-1.5 text-xs bg-gold-600 hover:bg-gold-700"
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -1975,6 +2369,7 @@ export function SentimentDashboardView({
                 onChange={(e) => {
                   const next = e.target.value as 'search' | 'page';
                   setApifyMode(next);
+                  void loadCachedApifyFeed(next, selectedApifyDataset);
                 }}
                 className="brand-input mt-1 w-full px-3 py-2 text-xs font-semibold"
               >
@@ -2108,31 +2503,59 @@ export function SentimentDashboardView({
                           const isAlreadyLogged = loggedPostSignatures.has(
                             makePostLogSignature(post.author, post.message)
                           );
+                          const langCheck = classifyLanguage(post.message, editingDataset ?? datasets[0]);
                           return (
-                            <button
-                              type="button"
-                              onClick={() => handleAnalyzeFacebookPost(post)}
-                              disabled={analyzingPostId === post.id || isAlreadyLogged}
-                              className={
-                                isAlreadyLogged
-                                  ? 'inline-flex items-center gap-1.5 rounded-[12px] border border-forest-500/30 bg-forest-500/10 px-3.5 py-1.5 text-xs font-bold text-forest-700 cursor-default'
-                                  : 'brand-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs disabled:opacity-50'
-                              }
-                            >
-                              {isAlreadyLogged ? (
-                                <>
-                                  <CheckCircle2 className="h-3.5 w-3.5 text-forest-600" />
-                                  <span>Logged to Firestore</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Sparkles className="h-3.5 w-3.5 text-gold-400" />
-                                  <span>
-                                    {analyzingPostId === post.id ? 'Analyzing...' : 'Analyze & Log Sentiment'}
-                                  </span>
-                                </>
-                              )}
-                            </button>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  langCheck.language === 'Mansaka'
+                                    ? 'bg-forest-500/15 text-forest-800'
+                                    : langCheck.language === 'Mixed Mansaka'
+                                    ? 'bg-gold-500/15 text-gold-800'
+                                    : 'bg-semantic-red/10 text-semantic-red-dark'
+                                }`}
+                                title={
+                                  langCheck.isAccepted
+                                    ? `Accepted as ${langCheck.language}`
+                                    : 'Contains no Mansaka words (will be rejected)'
+                                }
+                              >
+                                {langCheck.language}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleAnalyzeFacebookPost(post)}
+                                disabled={analyzingPostId === post.id || isAlreadyLogged}
+                                className={
+                                  isAlreadyLogged
+                                    ? 'inline-flex items-center gap-1.5 rounded-[12px] border border-forest-500/30 bg-forest-500/10 px-3.5 py-1.5 text-xs font-bold text-forest-700 cursor-default'
+                                    : !langCheck.isAccepted
+                                    ? 'inline-flex items-center gap-1.5 rounded-[12px] border border-semantic-red/30 bg-semantic-red/5 px-3 py-1.5 text-xs font-bold text-semantic-red-dark hover:bg-semantic-red/10'
+                                    : 'brand-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs disabled:opacity-50'
+                                }
+                              >
+                                {isAlreadyLogged ? (
+                                  <>
+                                    <CheckCircle2 className="h-3.5 w-3.5 text-forest-600" />
+                                    <span>Logged to Firestore</span>
+                                  </>
+                                ) : !langCheck.isAccepted ? (
+                                  <>
+                                    <AlertCircle className="h-3.5 w-3.5 text-semantic-red" />
+                                    <span>
+                                      {analyzingPostId === post.id ? 'Checking...' : 'Non-Mansaka (Reject)'}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Sparkles className="h-3.5 w-3.5 text-gold-400" />
+                                    <span>
+                                      {analyzingPostId === post.id ? 'Analyzing...' : 'Analyze & Log Sentiment'}
+                                    </span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
                           );
                         })()}
                       </div>
@@ -2278,6 +2701,15 @@ export function SentimentDashboardView({
                   Paste Keywords or JSON Array
                 </label>
                 <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCategoryTemplate(bulkModalCategory)}
+                    className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-gold-700 hover:text-gold-900 hover:underline"
+                    title={`Download ${bulkModalCategory} template CSV`}
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>Download Template</span>
+                  </button>
                   <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-forest-700 hover:underline">
                     <Upload className="h-3 w-3" />
                     <span>Load file</span>

@@ -68,6 +68,11 @@ export interface LearningActivity {
   xpReward: number;
 }
 
+export interface VocabularyExample {
+  mansaka: string;
+  english: string;
+}
+
 export interface VocabularyEntry {
   wordId: string;
   mansakaWord: string;
@@ -77,6 +82,7 @@ export interface VocabularyEntry {
   category: string;
   exampleSentenceMansaka: string;
   exampleSentenceEnglish: string;
+  examples?: VocabularyExample[];
   audioUrl: string;
   notes?: string;
   extraFields?: Record<string, unknown>;

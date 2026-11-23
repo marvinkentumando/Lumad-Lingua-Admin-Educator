@@ -104,7 +104,7 @@ async function requireAdminAuth(
     }
 
     const lookupData = (await lookupRes.json()) as {
-      users?: Array<{ localId?: string; email?: string }>;
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
     };
     const fbUser = lookupData?.users?.[0];
     const uid = fbUser?.localId;
@@ -115,31 +115,30 @@ async function requireAdminAuth(
       return;
     }
 
-    if (BOOTSTRAP_ADMIN_EMAILS.has(email)) {
-      next();
-      return;
-    }
-
     const adminDocRes = await fetch(
       `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/admins/${encodeURIComponent(uid)}`,
       { headers: { Authorization: `Bearer ${idToken}` } }
     );
 
-    if (!adminDocRes.ok) {
+    if (adminDocRes.ok) {
+      const adminDoc = (await adminDocRes.json()) as {
+        fields?: { role?: { stringValue?: string } };
+      };
+      const role = adminDoc?.fields?.role?.stringValue;
+      if (role === 'admin' || role === 'superAdmin' || role === 'contentAdmin') {
+        next();
+        return;
+      }
       res.status(403).json({ error: 'Administrator privileges are required.' });
       return;
     }
 
-    const adminDoc = (await adminDocRes.json()) as {
-      fields?: { role?: { stringValue?: string } };
-    };
-    const role = adminDoc?.fields?.role?.stringValue;
-    if (role !== 'admin') {
-      res.status(403).json({ error: 'Administrator privileges are required.' });
+    if (BOOTSTRAP_ADMIN_EMAILS.has(email) && fbUser?.emailVerified === true) {
+      next();
       return;
     }
 
-    next();
+    res.status(403).json({ error: 'Administrator privileges are required.' });
   } catch (error) {
     res.status(502).json({
       error: error instanceof Error ? error.message : 'Failed to verify administrator session.',
@@ -616,12 +615,24 @@ async function startServer() {
             const datasets = await fetchApifyDatasetsList(entry.token);
             const datasetsMap = new Map(datasets.map((d) => [d.id, d]));
             const runs = await fetchApifyRunsList(entry.token, datasetsMap);
-            return { entry, datasets, runs };
-          } catch {
-            return { entry, datasets: [] as ApifyDatasetMeta[], runs: [] as ApifyRunMeta[] };
+            return { entry, datasets, runs, error: null as string | null };
+          } catch (err) {
+            return {
+              entry,
+              datasets: [] as ApifyDatasetMeta[],
+              runs: [] as ApifyRunMeta[],
+              error: err instanceof Error ? err.message : 'Apify request failed.',
+            };
           }
         })
       );
+
+      if (perTokenResults.length > 0 && perTokenResults.every((r) => r.error !== null)) {
+        res.status(502).json({
+          error: perTokenResults[0].error || 'Failed to list Apify datasets across configured tokens.',
+        });
+        return;
+      }
 
       const seenDatasets = new Map<string, ApifyDatasetMeta>();
       const seenRuns = new Map<string, ApifyRunMeta>();
@@ -1039,7 +1050,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/snapshot', (_req, res) => {
+  app.get('/api/snapshot', requireAdminAuth, (_req, res) => {
     try {
       const db = readDatabase();
       res.json(db);
@@ -1048,7 +1059,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/reset-seed', (_req, res) => {
+  app.post('/api/reset-seed', requireAdminAuth, (_req, res) => {
     try {
       const db = resetDatabase();
       res.json(db);
@@ -1057,7 +1068,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/import', (req, res) => {
+  app.post('/api/import', requireAdminAuth, (req, res) => {
     try {
       const incoming = req.body as Partial<LumadDatabase>;
       const requiredKeys: (keyof LumadDatabase)[] = [
@@ -1082,7 +1093,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/:collection', (req, res) => {
+  app.get('/api/:collection', requireAdminAuth, (req, res) => {
     const { collection } = req.params;
     if (!isValidCollection(collection)) {
       res.status(404).json({ error: `Unknown collection: ${collection}` });
@@ -1092,7 +1103,7 @@ async function startServer() {
     res.json(db[collection]);
   });
 
-  app.post('/api/:collection', (req, res) => {
+  app.post('/api/:collection', requireAdminAuth, (req, res) => {
     const { collection } = req.params;
     if (!isValidCollection(collection)) {
       res.status(404).json({ error: `Unknown collection: ${collection}` });
@@ -1106,7 +1117,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/:collection/:id', (req, res) => {
+  app.put('/api/:collection/:id', requireAdminAuth, (req, res) => {
     const { collection, id } = req.params;
     if (!isValidCollection(collection)) {
       res.status(404).json({ error: `Unknown collection: ${collection}` });
@@ -1120,7 +1131,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/:collection/:id', (req, res) => {
+  app.delete('/api/:collection/:id', requireAdminAuth, (req, res) => {
     const { collection, id } = req.params;
     if (!isValidCollection(collection)) {
       res.status(404).json({ error: `Unknown collection: ${collection}` });
