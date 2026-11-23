@@ -369,7 +369,12 @@ function deduplicatePosts(posts: ApifyNormalizedPost[]): ApifyNormalizedPost[] {
   );
 }
 
-const APIFY_RUNTIME_CONFIG_PATH = path.resolve(process.cwd(), 'data', 'apify-runtime-config.json');
+const IS_SERVERLESS_RUNTIME = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const APIFY_RUNTIME_CONFIG_PATH = IS_SERVERLESS_RUNTIME
+  ? path.join('/tmp', 'apify-runtime-config.json')
+  : path.resolve(process.cwd(), 'data', 'apify-runtime-config.json');
 
 interface ApifyTokenEntry {
   id: string;
@@ -437,24 +442,28 @@ function getNormalizedRuntimeTokens(): ApifyTokenEntry[] {
 }
 
 function writeRuntimeApifyConfig(tokens: ApifyTokenEntry[], updatedAt?: string): void {
-  const dir = path.dirname(APIFY_RUNTIME_CONFIG_PATH);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  if (tokens.length === 0) {
-    if (fs.existsSync(APIFY_RUNTIME_CONFIG_PATH)) {
-      fs.unlinkSync(APIFY_RUNTIME_CONFIG_PATH);
+  try {
+    const dir = path.dirname(APIFY_RUNTIME_CONFIG_PATH);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
-    return;
+    if (tokens.length === 0) {
+      if (fs.existsSync(APIFY_RUNTIME_CONFIG_PATH)) {
+        fs.unlinkSync(APIFY_RUNTIME_CONFIG_PATH);
+      }
+      return;
+    }
+    const payload: ApifyRuntimeConfig = {
+      apiTokens: tokens,
+      updatedAt: updatedAt ?? new Date().toISOString(),
+    };
+    fs.writeFileSync(APIFY_RUNTIME_CONFIG_PATH, JSON.stringify(payload, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  } catch {
+    // Ignore read-only filesystem errors in serverless environments; in-memory & Firestore remain active.
   }
-  const payload: ApifyRuntimeConfig = {
-    apiTokens: tokens,
-    updatedAt: updatedAt ?? new Date().toISOString(),
-  };
-  fs.writeFileSync(APIFY_RUNTIME_CONFIG_PATH, JSON.stringify(payload, null, 2), {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
 }
 
 function maskToken(token: string): string {
@@ -813,8 +822,15 @@ function buildApifyConfigPayload() {
 
 const PORT = Number(process.env.PORT) || 3000;
 
-async function startServer() {
+export function createApiApp(): express.Express {
   const app = express();
+  app.use((req, _res, next) => {
+    const maybeParsed = req as express.Request & { _body?: boolean; readableEnded?: boolean };
+    if (maybeParsed.readableEnded && maybeParsed.body !== undefined) {
+      maybeParsed._body = true;
+    }
+    next();
+  });
   app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -1554,6 +1570,11 @@ async function startServer() {
     }
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
@@ -1580,7 +1601,9 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (!IS_SERVERLESS_RUNTIME) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

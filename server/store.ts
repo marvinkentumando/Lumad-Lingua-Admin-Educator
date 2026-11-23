@@ -3,7 +3,9 @@ import path from 'node:path';
 import type { CollectionName, LumadDatabase } from '../src/types/lumad.ts';
 import { createSeedDatabase } from './seedData.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const BUNDLED_DB_PATH = path.resolve(process.cwd(), 'data', 'lumad-lingua-db.json');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DATA_DIR = IS_SERVERLESS ? '/tmp' : path.resolve(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'lumad-lingua-db.json');
 
 const ID_FIELD_MAP: Record<CollectionName, string> = {
@@ -22,6 +24,10 @@ function ensureDataFile(): void {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
   if (!fs.existsSync(DB_PATH)) {
+    if (IS_SERVERLESS && fs.existsSync(BUNDLED_DB_PATH)) {
+      fs.copyFileSync(BUNDLED_DB_PATH, DB_PATH);
+      return;
+    }
     const initial = createSeedDatabase();
     fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), 'utf8');
   }
