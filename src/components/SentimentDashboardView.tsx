@@ -12,11 +12,14 @@ import {
   Filter,
   Frown,
   Globe,
+  KeyRound,
   Meh,
   Plus,
   RefreshCw,
   Save,
   Search,
+  Settings,
+  ShieldAlert,
   Smile,
   Sparkles,
   Square,
@@ -36,6 +39,7 @@ import {
   fetchSentimentDatasets,
   logSentimentResult,
   saveSentimentDataset,
+  validateApifyApiToken,
 } from '../lib/firestoreService';
 import {
   abortApifyRun,
@@ -388,6 +392,7 @@ export function SentimentDashboardView({
   const [feedSearchQuery, setFeedSearchQuery] = useState('');
   const [visibleFeedCount, setVisibleFeedCount] = useState(50);
   const [analyzingPostId, setAnalyzingPostId] = useState<string | null>(null);
+  const [validatingToken, setValidatingToken] = useState(false);
 
   const pollTimerRef = useRef<number | null>(null);
   const successTimerRef = useRef<number | null>(null);
@@ -548,6 +553,42 @@ export function SentimentDashboardView({
     }
   };
 
+  const is403Error = useMemo(
+    () => Boolean(error && /\b403\b|forbidden|administrator privileges/i.test(error)),
+    [error]
+  );
+
+  const handleValidateAndRetryApify = async () => {
+    setValidatingToken(true);
+    setError(null);
+    try {
+      const check = await validateApifyApiToken();
+      if (!isMountedRef.current) return;
+      setApifyConfigured(check.configured);
+      if (!check.valid) {
+        const baseMsg =
+          check.reason || 'Apify API token validation failed. Please refresh your token in System Settings.';
+        setError(
+          check.statusCode === 403 && !/\b403\b/.test(baseMsg)
+            ? `${baseMsg} (HTTP 403)`
+            : baseMsg
+        );
+        return;
+      }
+      await loadCachedApifyFeed(apifyMode, selectedApifyDataset);
+      if (isMountedRef.current) {
+        showTempSuccess(
+          `Apify token validated${check.username ? ` (@${check.username})` : ''} and dataset feed refreshed.`,
+          4000
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setValidatingToken(false);
+      }
+    }
+  };
+
   const handleRunApifyScraper = async () => {
     if (!apifyEnabled) {
       setError('Apify scraper integration is currently disabled in System Settings.');
@@ -567,6 +608,22 @@ export function SentimentDashboardView({
     setApifyStatusMsg(null);
 
     try {
+      const tokenCheck = await validateApifyApiToken();
+      if (!isMountedRef.current) return;
+      if (!tokenCheck.valid) {
+        setApifyConfigured(tokenCheck.configured);
+        const baseMsg =
+          tokenCheck.reason ||
+          'Apify API token validation failed. Please refresh your token in System Settings.';
+        setError(
+          tokenCheck.statusCode === 403 && !/\b403\b/.test(baseMsg)
+            ? `${baseMsg} (HTTP 403)`
+            : baseMsg
+        );
+        setRunningApify(false);
+        return;
+      }
+
       const startRes = await startApifyFacebookRun(
         apifyMode === 'page'
           ? { pageUrl: apifyPageUrl.trim(), resultsLimit: apifyLimit }
@@ -1398,9 +1455,94 @@ export function SentimentDashboardView({
       </div>
 
       {error && (
-        <div className="flex items-start gap-3 rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 p-4 text-sm text-semantic-red-dark" role="alert">
-          <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
-          <span>{error}</span>
+        <div className="space-y-3" role="alert">
+          <div className="flex items-start justify-between gap-3 rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 p-4 text-sm text-semantic-red-dark">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              className="rounded-[8px] p-1 text-semantic-red-dark/70 hover:bg-semantic-red/15 hover:text-semantic-red-dark"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {is403Error && (
+            <div className="rounded-[18px] border border-gold-400/70 bg-gold-50 p-5 text-cream-text shadow-xs space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-gold-500/20 text-gold-800">
+                    <ShieldAlert className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-display text-base font-bold text-cream-text">
+                      HTTP 403 Troubleshooting Guide — Refreshing Your Apify Access
+                    </h3>
+                    <p className="mt-0.5 text-xs leading-relaxed text-cream-text2">
+                      A <code className="rounded bg-cream-surface px-1.5 py-0.5 font-mono font-bold">403 Forbidden</code> error usually means your saved Apify API token has expired or lacks dataset/actor permissions, or your administrator session needs to be refreshed.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-[14px] border border-gold-400/50 bg-cream-surface p-4 space-y-2.5">
+                <p className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-forest-700">
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>How to Refresh Your Apify Token in Settings</span>
+                </p>
+                <ol className="list-decimal pl-5 space-y-1.5 text-xs leading-relaxed text-cream-text2">
+                  <li>
+                    Sign in to your{' '}
+                    <a
+                      href="https://console.apify.com/account/integrations"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-bold text-forest-700 underline hover:text-forest-800"
+                    >
+                      <span>Apify Console (Settings → API &amp; Integrations)</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>{' '}
+                    and copy or generate a new Personal API Token (<code className="font-mono">apify_api_...</code>).
+                  </li>
+                  <li>
+                    Click <strong>Open System Settings</strong> below (or choose <strong>System Settings</strong> in the navigation sidebar).
+                  </li>
+                  <li>
+                    Under <strong>Apify Community Scraper</strong>, ensure the integration toggle is enabled, remove any expired saved keys, paste the new token into <strong>Add Apify Token</strong>, and click <strong>Add</strong>.
+                  </li>
+                  <li>
+                    If multiple keys are configured, click <strong>Make Primary</strong> on the new token, then return to this dashboard and click <strong>Validate Token &amp; Retry</strong>.
+                  </li>
+                </ol>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="brand-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-bold"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    <span>Open System Settings</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleValidateAndRetryApify()}
+                  disabled={validatingToken || loadingFbPosts || runningApify}
+                  className="brand-btn-secondary inline-flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${validatingToken || loadingFbPosts ? 'animate-spin' : ''}`} />
+                  <span>{validatingToken ? 'Validating Token...' : 'Validate Token & Retry'}</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

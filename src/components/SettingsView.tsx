@@ -397,22 +397,35 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
                       {apifyEnabled ? 'Enabled' : 'Disabled'}
                     </span>
                   </span>
-                  <span
-                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                      apifyStatus?.configured
-                        ? 'border-semantic-green/35 bg-semantic-green/10 text-semantic-green-dark'
-                        : 'border-gold-400/50 bg-gold-100 text-gold-900'
-                    }`}
-                  >
-                    {apifyStatus?.configured
-                      ? apifyStatus.tokenCount > 1
-                        ? `${apifyStatus.tokenCount} Tokens Active (Failover Enabled)`
-                        : apifyStatus.source === 'settings'
-                          ? `1 Token Saved (${apifyStatus.maskedToken ?? '••••'})`
-                          : `Env Secret Active (${apifyStatus.maskedToken ?? '••••'})`
-                      : 'APIFY_TOKEN Not Configured'}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {apifyStatus?.firestoreSynced && (
+                      <span className="rounded-full border border-forest-500/30 bg-forest-500/10 px-2.5 py-0.5 text-[11px] font-bold text-forest-700">
+                        Synced to Firebase
+                      </span>
+                    )}
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                        apifyStatus?.configured
+                          ? 'border-semantic-green/35 bg-semantic-green/10 text-semantic-green-dark'
+                          : 'border-gold-400/50 bg-gold-100 text-gold-900'
+                      }`}
+                    >
+                      {apifyStatus?.configured
+                        ? apifyStatus.tokenCount > 1
+                          ? `${apifyStatus.tokenCount} Tokens Active (Failover Enabled)`
+                          : apifyStatus.source === 'settings'
+                            ? `1 Token Saved (${apifyStatus.maskedToken ?? '••••'})`
+                            : `Env Secret Active (${apifyStatus.maskedToken ?? '••••'})`
+                        : 'APIFY_TOKEN Not Configured'}
+                    </span>
+                  </div>
                 </div>
+
+                {apifyStatus?.firestoreWarning && (
+                  <div className="rounded-[12px] border border-gold-400/60 bg-gold-50 px-3.5 py-2.5 text-xs leading-relaxed text-gold-900">
+                    <strong>Firebase Sync Notice:</strong> {apifyStatus.firestoreWarning}
+                  </div>
+                )}
 
                 {apifyStatus && apifyStatus.tokens.length > 0 && (
                   <div className="space-y-2">
@@ -559,7 +572,7 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
                   )}
 
                   <p className="mt-2 text-xs leading-relaxed text-cream-text2">
-                    Saved tokens are stored exclusively on the backend server proxy (never written to Firestore or exposed back to browsers). When multiple tokens are active, datasets from all configured accounts are merged and actor runs automatically fail over if a key hits quota or rate limits.
+                    Saved tokens are managed on the backend server proxy and persisted to the admin-only Firebase document (<code className="font-mono">admin_secrets/apify_config</code>) using your verified administrator session (full tokens are never exposed back to browsers). When multiple tokens are active, datasets from all configured accounts are merged and actor runs automatically fail over if a key hits quota or rate limits.
                   </p>
                 </div>
               </div>

@@ -2059,5 +2059,133 @@ export async function seedDefaultSentimentDatasets(): Promise<void> {
   }
 }
 
+export interface ApifyTokenValidationResult {
+  valid: boolean;
+  configured: boolean;
+  statusCode?: number;
+  reason?: string;
+  tokenCount?: number;
+  maskedToken?: string | null;
+  username?: string;
+}
+
+/**
+ * Validates admin authorization, Firestore Apify enablement, optional token format,
+ * and live server Apify API token status before running scraper requests.
+ */
+export async function validateApifyApiToken(
+  tokenOverride?: string
+): Promise<ApifyTokenValidationResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      valid: false,
+      configured: false,
+      statusCode: 401,
+      reason: 'Sign in as an administrator before running Apify scraper requests.',
+    };
+  }
+
+  const role = await resolveAdminRole(user);
+  if (role !== 'admin') {
+    return {
+      valid: false,
+      configured: false,
+      statusCode: 403,
+      reason: 'Administrator privileges are required to run Apify scrapers (HTTP 403).',
+    };
+  }
+
+  try {
+    const settings = await fetchAppSettings();
+    if (!settings.apifyEnabled) {
+      return {
+        valid: false,
+        configured: false,
+        statusCode: 403,
+        reason: 'Apify scraper integration is disabled in System Settings.',
+      };
+    }
+  } catch {
+    // Proceed to backend validation if settings read transiently fails
+  }
+
+  if (tokenOverride !== undefined) {
+    const trimmed = tokenOverride.trim();
+    if (!trimmed) {
+      return {
+        valid: false,
+        configured: false,
+        statusCode: 400,
+        reason: 'Apify API token cannot be empty.',
+      };
+    }
+    if (trimmed.length < 12 || /\s/.test(trimmed)) {
+      return {
+        valid: false,
+        configured: false,
+        statusCode: 400,
+        reason: 'Invalid Apify API token format. Tokens must contain no spaces and at least 12 characters.',
+      };
+    }
+  }
+
+  try {
+    const idToken = await user.getIdToken();
+    const headers: Record<string, string> = {};
+    if (idToken) {
+      headers['X-Firebase-Token'] = idToken;
+    }
+
+    const res =
+      tokenOverride !== undefined
+        ? await fetch('/api/apify/validate', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apiToken: tokenOverride.trim() }),
+          })
+        : await fetch('/api/apify/validate', { headers });
+
+    const raw = await res.text().catch(() => '');
+    let parsed: Partial<ApifyTokenValidationResult> & { error?: string } = {};
+    if (raw.trim()) {
+      try {
+        parsed = JSON.parse(raw) as Partial<ApifyTokenValidationResult> & { error?: string };
+      } catch {
+        parsed = {};
+      }
+    }
+
+    if (!res.ok) {
+      return {
+        valid: false,
+        configured: Boolean(parsed.configured),
+        statusCode: res.status,
+        reason:
+          parsed.reason ||
+          parsed.error ||
+          `Apify token validation failed (HTTP ${res.status}).`,
+      };
+    }
+
+    return {
+      valid: Boolean(parsed.valid),
+      configured: Boolean(parsed.configured),
+      statusCode: parsed.statusCode ?? (parsed.valid ? 200 : 400),
+      reason: parsed.reason,
+      tokenCount: parsed.tokenCount,
+      maskedToken: parsed.maskedToken ?? null,
+      username: parsed.username,
+    };
+  } catch (err) {
+    return {
+      valid: false,
+      configured: false,
+      statusCode: 502,
+      reason: err instanceof Error ? err.message : 'Unable to validate Apify API token.',
+    };
+  }
+}
+
 
 
