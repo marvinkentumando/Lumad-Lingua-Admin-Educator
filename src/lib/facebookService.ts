@@ -67,8 +67,6 @@ export interface ApifyConfigStatus {
   maskedToken: string | null;
   tokenCount: number;
   tokens: ApifyTokenSummary[];
-  firestoreSynced?: boolean;
-  firestoreWarning?: string | null;
   updatedAt?: string;
 }
 
@@ -101,6 +99,12 @@ async function readJsonSafe<T>(res: Response): Promise<T & { error?: string }> {
     return JSON.parse(raw) as T & { error?: string };
   } catch {
     const snippet = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    if (res.status === 403 && /403\s*forbidden/i.test(snippet)) {
+      return {
+        error:
+          'Request blocked by the hosting proxy before reaching the API (HTTP 403 Forbidden). Reload the app page to refresh your session cookie, or ensure your administrator account is signed in and verified.',
+      } as T & { error?: string };
+    }
     return (snippet ? { error: `${res.statusText || `HTTP ${res.status}`}: ${snippet}` } : {}) as T & {
       error?: string;
     };
@@ -115,8 +119,6 @@ function normalizeConfigResponse(data: Partial<ApifyConfigStatus>): ApifyConfigS
     maskedToken: data.maskedToken ?? null,
     tokenCount: typeof data.tokenCount === 'number' ? data.tokenCount : tokens.length,
     tokens,
-    firestoreSynced: Boolean(data.firestoreSynced),
-    firestoreWarning: typeof data.firestoreWarning === 'string' ? data.firestoreWarning : null,
     updatedAt: data.updatedAt,
   };
 }

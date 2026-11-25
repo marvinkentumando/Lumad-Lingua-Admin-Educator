@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -9,12 +10,14 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { Database, Menu, RefreshCw } from 'lucide-react';
+import { Database, MailCheck, Menu, RefreshCw } from 'lucide-react';
 import { AchievementsView } from './components/AchievementsView';
 import { ActivitiesView } from './components/ActivitiesView';
+import { AuditLogsView } from './components/AuditLogsView';
 import { DataPortabilityModal } from './components/DataPortabilityModal';
 import { EducatorClassroomsView } from './components/EducatorClassroomsView';
 import { LessonsView } from './components/LessonsView';
+import { NotificationCenter } from './components/NotificationCenter';
 import { OverviewView } from './components/OverviewView';
 import { ProgressView } from './components/ProgressView';
 import { SentimentDashboardView } from './components/SentimentDashboardView';
@@ -35,6 +38,7 @@ import {
   bulkImportLessons,
   bulkImportUnits,
   bulkImportVocabulary,
+  createAppNotification,
   createFirestoreDocument,
   DEFAULT_APP_SETTINGS,
   deleteAdminRecord,
@@ -43,8 +47,12 @@ import {
   ensureUserDocument,
   fetchAdminRecords,
   fetchAppSettings,
+  fetchAuditLogs,
   fetchLumadSnapshot,
   importDatasetToFirestore,
+  markAllNotificationsRead,
+  markNotificationRead,
+  recordAuditLog,
   resolveAdminRole,
   saveAppSettings,
   seedMissingFirestoreData,
@@ -52,7 +60,9 @@ import {
   setUserRole,
   subscribeToAdminRecords,
   subscribeToAppSettings,
+  subscribeToAuditLogs,
   subscribeToLumadDatabase,
+  subscribeToNotifications,
   updateFirestoreDocument,
 } from './lib/firestoreService';
 import { createSeedDatabase } from './shared/seedData';
@@ -60,7 +70,10 @@ import type {
   Achievement,
   AdminRecord,
   AdminRole,
+  AppNotification,
   AppSettings,
+  AuditActionType,
+  AuditLogEntry,
   Classroom,
   CollectionName,
   LearnerUser,
@@ -70,6 +83,7 @@ import type {
   LessonFlashcard,
   LumadDatabase,
   NavSection,
+  NotificationCategory,
   VocabularyEntry,
 } from './types/lumad';
 
@@ -119,6 +133,10 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'Sentiment Dashboard & Dictionaries',
     subtitle: 'Real-time learner sentiment logs, metrics, and remote classification keywords.',
   },
+  audit_logs: {
+    title: 'Audit Log',
+    subtitle: 'Track administrative actions, role changes, bulk imports, and security events.',
+  },
 };
 
 const EDUCATOR_RESTRICTED_SECTIONS = new Set<NavSection>([
@@ -126,6 +144,7 @@ const EDUCATOR_RESTRICTED_SECTIONS = new Set<NavSection>([
   'achievements',
   'system_settings',
   'sentiment_dashboard',
+  'audit_logs',
 ]);
 
 function parseErrorMessage(err: unknown): { message: string; isPermissionError: boolean } {
@@ -199,6 +218,17 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [verificationSending, setVerificationSending] = useState(false);
+  const [verificationRefreshing, setVerificationRefreshing] = useState(false);
+
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notificationsSyncNotice, setNotificationsSyncNotice] = useState<string | null>(null);
+  const [locallyReadIds, setLocallyReadIds] = useState<Set<string>>(() => new Set());
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLogsLoading, setAuditLogsLoading] = useState(false);
+  const [auditSyncError, setAuditSyncError] = useState<string | null>(null);
+
   const activeRole: AdminRole = adminRole === 'admin' && previewRole ? previewRole : adminRole;
   const isEducatorView = activeRole === 'educator';
 
@@ -252,6 +282,7 @@ export default function App() {
       }
       if (cancelled) return;
       setCurrentUser(user);
+      setEmailVerified(Boolean(user?.emailVerified));
       setAdminRole(role);
       setPreviewRole(null);
       setAuthReady(true);
@@ -330,12 +361,50 @@ export default function App() {
       }
     );
 
+    const unsubNotifications = subscribeToNotifications(
+      (items) => {
+        setNotifications(items);
+        setNotificationsSyncNotice(null);
+      },
+      (err) => {
+        const parsed = parseErrorMessage(err);
+        setNotificationsSyncNotice(
+          parsed.isPermissionError
+            ? 'Firestore rules restrict notifications sync; showing session alerts.'
+            : parsed.message
+        );
+      }
+    );
+
     return () => {
       unsubscribe();
       unsubAdmins();
       unsubSettings();
+      unsubNotifications();
     };
   }, [authReady, currentUser, adminRole]);
+
+  useEffect(() => {
+    if (!authReady || !currentUser || activeRole !== 'admin' || activeSection !== 'audit_logs') {
+      return;
+    }
+    setAuditLogsLoading(true);
+    const unsubAudit = subscribeToAuditLogs(
+      (entries) => {
+        setAuditLogs(entries);
+        setAuditSyncError(null);
+        setAuditLogsLoading(false);
+      },
+      (err) => {
+        const parsed = parseErrorMessage(err);
+        setAuditSyncError(parsed.message);
+        setAuditLogsLoading(false);
+      }
+    );
+    return () => {
+      unsubAudit();
+    };
+  }, [authReady, currentUser, activeRole, activeSection]);
 
   const handleRefresh = useCallback(async () => {
     setLoading(true);
@@ -369,11 +438,143 @@ export default function App() {
     }
   }, [adminRole]);
 
+  const logAdminEvent = useCallback(
+    (params: {
+      action: AuditActionType;
+      collection: string;
+      targetId?: string;
+      summary: string;
+      notificationTitle: string;
+      notificationMessage: string;
+      category: NotificationCategory;
+      targetSection?: NavSection;
+      details?: Record<string, unknown>;
+    }) => {
+      if (!currentUser) return;
+      const actorRoleForLog = activeRole;
+      const actorEmailForLog = currentUser.email ?? 'unknown';
+      const actorUidForLog = currentUser.uid;
+
+      void recordAuditLog({
+        action: params.action,
+        collection: params.collection,
+        targetId: params.targetId,
+        summary: params.summary,
+        actorRole: actorRoleForLog,
+        details: params.details,
+      }).catch(() => {
+        const localEntry: AuditLogEntry = {
+          id: `local_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          action: params.action,
+          collection: params.collection,
+          targetId: params.targetId,
+          summary: params.summary,
+          actorUid: actorUidForLog,
+          actorEmail: actorEmailForLog,
+          actorRole: actorRoleForLog,
+          details: params.details,
+          createdAt: new Date().toISOString(),
+        };
+        setAuditLogs((prev) => [localEntry, ...prev].slice(0, 100));
+      });
+
+      void createAppNotification({
+        title: params.notificationTitle,
+        message: params.notificationMessage,
+        category: params.category,
+        targetSection: params.targetSection,
+        actorEmail: actorEmailForLog,
+      }).catch(() => {
+        const localNotif: AppNotification = {
+          id: `local_notif_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          title: params.notificationTitle,
+          message: params.notificationMessage,
+          category: params.category,
+          targetSection: params.targetSection,
+          actorEmail: actorEmailForLog,
+          readBy: [],
+          createdAt: new Date().toISOString(),
+        };
+        setNotifications((prev) => [localNotif, ...prev].slice(0, 40));
+      });
+    },
+    [currentUser, activeRole]
+  );
+
+  const handleRefreshAuditLogs = useCallback(async () => {
+    setAuditLogsLoading(true);
+    try {
+      const entries = await fetchAuditLogs();
+      setAuditLogs(entries);
+      setAuditSyncError(null);
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      setAuditSyncError(parsed.message);
+    } finally {
+      setAuditLogsLoading(false);
+    }
+  }, []);
+
+  const mergedNotifications = useMemo(() => {
+    if (!currentUser) return notifications;
+    return notifications.map((item) => {
+      if (locallyReadIds.has(item.id) && !item.readBy.includes(currentUser.uid)) {
+        return { ...item, readBy: [...item.readBy, currentUser.uid] };
+      }
+      return item;
+    });
+  }, [notifications, locallyReadIds, currentUser]);
+
+  const handleMarkNotificationRead = useCallback(
+    (notificationId: string) => {
+      const uid = currentUser?.uid;
+      if (!uid) return;
+      setLocallyReadIds((prev) => {
+        const next = new Set(prev);
+        next.add(notificationId);
+        return next;
+      });
+      if (!notificationId.startsWith('local_')) {
+        void markNotificationRead(notificationId, uid).catch(() => {});
+      }
+    },
+    [currentUser?.uid]
+  );
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    const uid = currentUser?.uid;
+    if (!uid) return;
+    const unreadIds = mergedNotifications
+      .filter((n) => !n.readBy.includes(uid))
+      .map((n) => n.id);
+    if (unreadIds.length === 0) return;
+    setLocallyReadIds((prev) => {
+      const next = new Set(prev);
+      for (const id of unreadIds) next.add(id);
+      return next;
+    });
+    const remoteIds = unreadIds.filter((id) => !id.startsWith('local_'));
+    if (remoteIds.length > 0) {
+      void markAllNotificationsRead(remoteIds, uid).catch(() => {});
+    }
+  }, [currentUser?.uid, mergedNotifications]);
+
   const handleSaveSettings = async (
     next: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel' | 'apifyEnabled'>
   ) => {
     try {
       await saveAppSettings(next);
+      logAdminEvent({
+        action: 'settings_update',
+        collection: 'system_config',
+        targetId: 'app_settings',
+        summary: `Updated system settings (Speech: ${next.pronunciationAlgorithm}, Sentiment: ${next.sentimentAnalysisModel}, Apify: ${next.apifyEnabled ? 'enabled' : 'disabled'})`,
+        notificationTitle: 'System settings updated',
+        notificationMessage: `Speech model: ${next.pronunciationAlgorithm}, Sentiment: ${next.sentimentAnalysisModel}`,
+        category: 'system',
+        targetSection: 'system_settings',
+        details: next,
+      });
       showToast('System settings saved.');
     } catch (err) {
       const parsed = parseErrorMessage(err);
@@ -413,7 +614,12 @@ export default function App() {
         await updateProfile(cred.user, { displayName: name.trim() });
       }
       await ensureUserDocument(cred.user, name.trim());
-      showToast('Account created and signed in.');
+      try {
+        await sendEmailVerification(cred.user);
+        showToast('Account created! Verification email sent — check your inbox.');
+      } catch {
+        showToast('Account created and signed in.');
+      }
     } catch (err) {
       const msg = formatAuthError(err);
       throw new Error(msg);
@@ -431,10 +637,82 @@ export default function App() {
     }
   };
 
+  const handleAdminSendUserPasswordReset = async (email: string) => {
+    try {
+      await sendPasswordResetEmail(auth, email);
+      logAdminEvent({
+        action: 'auth_action',
+        collection: 'auth_users',
+        targetId: email,
+        summary: `Sent password reset email to ${email}`,
+        notificationTitle: 'Password reset sent',
+        notificationMessage: `Reset link dispatched to ${email}`,
+        category: 'security',
+        targetSection: 'users',
+        details: { targetEmail: email },
+      });
+      showToast(`Password reset email sent to ${email}.`);
+    } catch (err) {
+      const msg = formatAuthError(err);
+      throw new Error(msg);
+    }
+  };
+
+  const handleResendVerificationEmail = async () => {
+    if (!auth.currentUser) return;
+    setVerificationSending(true);
+    try {
+      await sendEmailVerification(auth.currentUser);
+      showToast(`Verification email sent to ${auth.currentUser.email ?? 'your inbox'}.`);
+    } catch (err) {
+      showToast(formatAuthError(err));
+    } finally {
+      setVerificationSending(false);
+    }
+  };
+
+  const handleRefreshVerificationStatus = async () => {
+    if (!auth.currentUser) return;
+    setVerificationRefreshing(true);
+    try {
+      await auth.currentUser.reload();
+      await auth.currentUser.getIdToken(true);
+      const verified = Boolean(auth.currentUser.emailVerified);
+      setEmailVerified(verified);
+      setCurrentUser(auth.currentUser);
+      if (verified) {
+        const refreshedRole = await resolveAdminRole(auth.currentUser);
+        setAdminRole(refreshedRole);
+        logAdminEvent({
+          action: 'auth_action',
+          collection: 'auth_users',
+          targetId: auth.currentUser.uid,
+          summary: `Verified email address for ${auth.currentUser.email ?? auth.currentUser.uid}`,
+          notificationTitle: 'Email verified',
+          notificationMessage: `${auth.currentUser.email ?? 'Account'} completed email verification.`,
+          category: 'security',
+        });
+        showToast('Email verified! Your session has been refreshed.');
+      } else {
+        showToast('Email is still unverified. Check your inbox or spam folder.');
+      }
+    } catch (err) {
+      showToast(formatAuthError(err));
+    } finally {
+      setVerificationRefreshing(false);
+    }
+  };
+
   const handleSignOut = async () => {
     setDb(null);
     setPreviewRole(null);
     setAppSettings(DEFAULT_APP_SETTINGS);
+    setNotifications([]);
+    setNotificationsSyncNotice(null);
+    setLocallyReadIds(new Set());
+    setAuditLogs([]);
+    setAuditSyncError(null);
+    setEmailVerified(false);
     await signOut(auth);
     showToast('Signed out.');
   };
@@ -461,6 +739,27 @@ export default function App() {
   ) => {
     try {
       await createFirestoreDocument(collection, payload);
+      const record = payload as unknown as Record<string, unknown>;
+      const targetId = String(
+        record.unitId ??
+          record.lessonId ??
+          record.activityId ??
+          record.wordId ??
+          record.achievementId ??
+          record.userId ??
+          record.classId ??
+          ''
+      ).trim();
+      logAdminEvent({
+        action: 'create',
+        collection,
+        targetId: targetId || undefined,
+        summary: `Created ${label}${targetId ? ` (${targetId})` : ''}`,
+        notificationTitle: `${label} created`,
+        notificationMessage: `Added a new ${label.toLowerCase()} in ${collection}.`,
+        category: collection === 'users' ? 'users' : 'curriculum',
+        targetSection: collection,
+      });
       showToast(`${label} saved.`);
     } catch (err) {
       const parsed = parseErrorMessage(err);
@@ -476,6 +775,17 @@ export default function App() {
   ) => {
     try {
       await updateFirestoreDocument(collection, id, patch);
+      logAdminEvent({
+        action: 'update',
+        collection,
+        targetId: id,
+        summary: `Updated ${label} (${id})`,
+        notificationTitle: `${label} updated`,
+        notificationMessage: `Modified ${label.toLowerCase()} ${id}.`,
+        category: collection === 'users' ? 'users' : 'curriculum',
+        targetSection: collection,
+        details: { changedFields: Object.keys(patch as Record<string, unknown>) },
+      });
       showToast(`${label} updated.`);
     } catch (err) {
       const parsed = parseErrorMessage(err);
@@ -503,6 +813,17 @@ export default function App() {
         }
         return [...prev, updated];
       });
+      logAdminEvent({
+        action: 'role_change',
+        collection: 'admins',
+        targetId: userId,
+        summary: `Changed role for ${email || userId} to ${role}`,
+        notificationTitle: 'User role updated',
+        notificationMessage: `${email || userId} assigned role: ${role}`,
+        category: 'security',
+        targetSection: 'users',
+        details: { email, newRole: role },
+      });
       showToast(`Role for ${email || userId} updated to ${role}.`);
     } catch (err) {
       const parsed = parseErrorMessage(err);
@@ -519,6 +840,16 @@ export default function App() {
         const next = { ...prev };
         delete next[userId];
         return next;
+      });
+      logAdminEvent({
+        action: 'delete',
+        collection: 'admins',
+        targetId: userId,
+        summary: `Removed admin role record (${userId})`,
+        notificationTitle: 'Role record removed',
+        notificationMessage: `Removed role entry for user ${userId}.`,
+        category: 'security',
+        targetSection: 'users',
       });
       showToast('Role entry deleted.');
     } catch (err) {
@@ -539,6 +870,17 @@ export default function App() {
           return next;
         });
       }
+      logAdminEvent({
+        action: 'delete',
+        collection,
+        targetId: id,
+        summary: `Deleted ${label} (${id})${cascaded > 0 ? ` with ${cascaded} cascaded record(s)` : ''}`,
+        notificationTitle: `${label} deleted`,
+        notificationMessage: `Deleted ${label.toLowerCase()} ${id}.`,
+        category: collection === 'users' ? 'users' : 'curriculum',
+        targetSection: collection,
+        details: cascaded > 0 ? { cascadedRecords: cascaded } : undefined,
+      });
       const suffix = cascaded > 0 ? ` (${cascaded} linked record(s) removed)` : '';
       showToast(`${label} deleted${suffix}.`);
     } catch (err) {
@@ -550,6 +892,15 @@ export default function App() {
   const handleImport = async (incoming: LumadDatabase) => {
     try {
       await importDatasetToFirestore(incoming, activeRole, true);
+      logAdminEvent({
+        action: 'bulk_import',
+        collection: 'database',
+        summary: 'Replaced dataset via JSON import',
+        notificationTitle: 'Full dataset imported',
+        notificationMessage: 'Curriculum and user dataset replaced from JSON backup.',
+        category: 'system',
+        targetSection: 'overview',
+      });
       showToast('Dataset imported.');
     } catch (err) {
       const parsed = parseErrorMessage(err);
@@ -567,6 +918,16 @@ export default function App() {
       if (summary.created > 0) parts.push(`${summary.created} added`);
       if (summary.updated > 0) parts.push(`${summary.updated} updated`);
       if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
+      logAdminEvent({
+        action: 'bulk_import',
+        collection: 'vocabulary',
+        summary: `Bulk CSV import on vocabulary (${summary.created} added, ${summary.updated} updated, ${summary.skipped} skipped)`,
+        notificationTitle: 'Vocabulary CSV imported',
+        notificationMessage: parts.length > 0 ? parts.join(', ') : 'Import completed',
+        category: 'curriculum',
+        targetSection: 'vocabulary',
+        details: { ...summary, mode },
+      });
       showToast(
         parts.length > 0
           ? `Vocabulary CSV import: ${parts.join(', ')}.`
@@ -589,6 +950,16 @@ export default function App() {
       if (summary.created > 0) parts.push(`${summary.created} added`);
       if (summary.updated > 0) parts.push(`${summary.updated} updated`);
       if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
+      logAdminEvent({
+        action: 'bulk_import',
+        collection: 'learning_activities',
+        summary: `Bulk CSV import on learning_activities (${summary.created} added, ${summary.updated} updated, ${summary.skipped} skipped)`,
+        notificationTitle: 'Activities CSV imported',
+        notificationMessage: parts.length > 0 ? parts.join(', ') : 'Import completed',
+        category: 'curriculum',
+        targetSection: 'learning_activities',
+        details: { ...summary, mode },
+      });
       showToast(
         parts.length > 0
           ? `Activities CSV import: ${parts.join(', ')}.`
@@ -611,6 +982,16 @@ export default function App() {
       if (summary.created > 0) parts.push(`${summary.created} added`);
       if (summary.updated > 0) parts.push(`${summary.updated} updated`);
       if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
+      logAdminEvent({
+        action: 'bulk_import',
+        collection: 'learning_units',
+        summary: `Bulk CSV import on learning_units (${summary.created} added, ${summary.updated} updated, ${summary.skipped} skipped)`,
+        notificationTitle: 'Units CSV imported',
+        notificationMessage: parts.length > 0 ? parts.join(', ') : 'Import completed',
+        category: 'curriculum',
+        targetSection: 'learning_units',
+        details: { ...summary, mode },
+      });
       showToast(
         parts.length > 0
           ? `Units CSV import: ${parts.join(', ')}.`
@@ -633,6 +1014,16 @@ export default function App() {
       if (summary.created > 0) parts.push(`${summary.created} added`);
       if (summary.updated > 0) parts.push(`${summary.updated} updated`);
       if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
+      logAdminEvent({
+        action: 'bulk_import',
+        collection: 'lessons',
+        summary: `Bulk CSV import on lessons (${summary.created} added, ${summary.updated} updated, ${summary.skipped} skipped)`,
+        notificationTitle: 'Lessons CSV imported',
+        notificationMessage: parts.length > 0 ? parts.join(', ') : 'Import completed',
+        category: 'curriculum',
+        targetSection: 'lessons',
+        details: { ...summary, mode },
+      });
       showToast(
         parts.length > 0
           ? `Lessons CSV import: ${parts.join(', ')}.`
@@ -648,6 +1039,18 @@ export default function App() {
   const handleBulkDeleteActivities = async (activityIds?: string[]) => {
     try {
       const deletedCount = await bulkDeleteActivities(activityIds);
+      if (deletedCount > 0) {
+        logAdminEvent({
+          action: 'bulk_delete',
+          collection: 'learning_activities',
+          summary: `Bulk deleted ${deletedCount} learning activit${deletedCount === 1 ? 'y' : 'ies'}`,
+          notificationTitle: 'Activities bulk deleted',
+          notificationMessage: `Removed ${deletedCount} learning activit${deletedCount === 1 ? 'y' : 'ies'}.`,
+          category: 'curriculum',
+          targetSection: 'learning_activities',
+          details: { deletedCount },
+        });
+      }
       showToast(
         deletedCount > 0
           ? `Deleted ${deletedCount} learning activit${deletedCount === 1 ? 'y' : 'ies'}.`
@@ -664,6 +1067,18 @@ export default function App() {
   const handleBulkDeleteUnits = async () => {
     try {
       const deletedCount = await bulkDeleteUnits();
+      if (deletedCount > 0) {
+        logAdminEvent({
+          action: 'bulk_delete',
+          collection: 'learning_units',
+          summary: `Bulk deleted ${deletedCount} learning unit${deletedCount === 1 ? '' : 's'}`,
+          notificationTitle: 'Learning units bulk deleted',
+          notificationMessage: `Removed ${deletedCount} learning unit${deletedCount === 1 ? '' : 's'}.`,
+          category: 'curriculum',
+          targetSection: 'learning_units',
+          details: { deletedCount },
+        });
+      }
       showToast(
         deletedCount > 0
           ? `Deleted ${deletedCount} learning unit${deletedCount === 1 ? '' : 's'}.`
@@ -680,6 +1095,18 @@ export default function App() {
   const handleBulkDeleteLessons = async () => {
     try {
       const deletedCount = await bulkDeleteLessons();
+      if (deletedCount > 0) {
+        logAdminEvent({
+          action: 'bulk_delete',
+          collection: 'lessons',
+          summary: `Bulk deleted ${deletedCount} lesson${deletedCount === 1 ? '' : 's'}`,
+          notificationTitle: 'Lessons bulk deleted',
+          notificationMessage: `Removed ${deletedCount} lesson${deletedCount === 1 ? '' : 's'}.`,
+          category: 'curriculum',
+          targetSection: 'lessons',
+          details: { deletedCount },
+        });
+      }
       showToast(
         deletedCount > 0
           ? `Deleted ${deletedCount} lesson${deletedCount === 1 ? '' : 's'}.`
@@ -696,6 +1123,18 @@ export default function App() {
   const handleBulkDeleteVocabulary = async () => {
     try {
       const deletedCount = await bulkDeleteVocabulary();
+      if (deletedCount > 0) {
+        logAdminEvent({
+          action: 'bulk_delete',
+          collection: 'vocabulary',
+          summary: `Bulk deleted ${deletedCount} vocabulary entr${deletedCount === 1 ? 'y' : 'ies'}`,
+          notificationTitle: 'Vocabulary bulk deleted',
+          notificationMessage: `Removed ${deletedCount} dictionary entr${deletedCount === 1 ? 'y' : 'ies'}.`,
+          category: 'curriculum',
+          targetSection: 'vocabulary',
+          details: { deletedCount },
+        });
+      }
       showToast(
         deletedCount > 0
           ? `Deleted ${deletedCount} dictionary entr${deletedCount === 1 ? 'y' : 'ies'}.`
@@ -719,6 +1158,16 @@ export default function App() {
         db?.lessons ?? [],
         mode
       );
+      logAdminEvent({
+        action: 'bulk_import',
+        collection: 'lessons',
+        summary: `Imported ${summary.cardsAdded} flashcard(s) across ${summary.lessonsUpdated} lesson(s)`,
+        notificationTitle: 'Flashcards imported',
+        notificationMessage: `${summary.cardsAdded} cards added across ${summary.lessonsUpdated} lessons.`,
+        category: 'curriculum',
+        targetSection: 'lessons',
+        details: { ...summary, mode },
+      });
       showToast(
         summary.cardsAdded > 0
           ? `Imported ${summary.cardsAdded} flashcard${summary.cardsAdded === 1 ? '' : 's'} across ${summary.lessonsUpdated} lesson${summary.lessonsUpdated === 1 ? '' : 's'}.`
@@ -735,6 +1184,15 @@ export default function App() {
     setSeeding(true);
     try {
       await seedMissingFirestoreData(createSeedDatabase());
+      logAdminEvent({
+        action: 'seed_reset',
+        collection: 'database',
+        summary: 'Seeded Mansaka sample dataset to Firestore',
+        notificationTitle: 'Sample dataset seeded',
+        notificationMessage: 'Mansaka starter curriculum dataset written to Firestore.',
+        category: 'system',
+        targetSection: 'overview',
+      });
       showToast('Mansaka sample dataset written to Firestore.');
     } catch (err) {
       const parsed = parseErrorMessage(err);
@@ -748,6 +1206,18 @@ export default function App() {
   const handleSeedStarterAchievements = async () => {
     try {
       const { added } = await seedStarterAchievements(createSeedDatabase().achievements);
+      if (added > 0) {
+        logAdminEvent({
+          action: 'seed_reset',
+          collection: 'achievements',
+          summary: `Seeded ${added} starter achievement badge(s)`,
+          notificationTitle: 'Starter achievements added',
+          notificationMessage: `Added ${added} starter achievement badge${added === 1 ? '' : 's'}.`,
+          category: 'curriculum',
+          targetSection: 'achievements',
+          details: { added },
+        });
+      }
       showToast(
         added > 0
           ? `Added ${added} starter achievement badge${added === 1 ? '' : 's'}.`
@@ -821,6 +1291,38 @@ export default function App() {
             The Lumad Lingua web portal is restricted to Administrators and Educators. Please sign in on
             the Lumad Lingua mobile app to continue your Mansaka learning journey!
           </p>
+
+          {!emailVerified && (
+            <div className="mt-5 rounded-[16px] border border-gold-400/60 bg-gold-50 p-4 text-left">
+              <div className="flex items-start gap-2.5">
+                <MailCheck className="mt-0.5 h-4 w-4 shrink-0 text-gold-800" aria-hidden="true" />
+                <div className="space-y-2 text-xs">
+                  <p className="font-bold text-gold-900">Verify your email address</p>
+                  <p className="text-gold-900/90 leading-relaxed">
+                    Your account email has not been verified yet. Check your inbox or click below to resend the verification link.
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleResendVerificationEmail()}
+                      disabled={verificationSending}
+                      className="brand-btn-gold px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+                    >
+                      {verificationSending ? 'Sending...' : 'Resend Verification Email'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshVerificationStatus()}
+                      disabled={verificationRefreshing}
+                      className="brand-btn-secondary px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+                    >
+                      {verificationRefreshing ? 'Checking...' : "I've Verified"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           <button
             type="button"
@@ -904,6 +1406,14 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            <NotificationCenter
+              notifications={mergedNotifications}
+              currentUserId={currentUser?.uid ?? null}
+              syncNotice={notificationsSyncNotice}
+              onMarkRead={handleMarkNotificationRead}
+              onMarkAllRead={handleMarkAllNotificationsRead}
+              onNavigate={(section) => handleNavigate(section)}
+            />
             <button
               type="button"
               onClick={handleRefresh}
@@ -921,6 +1431,41 @@ export default function App() {
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-8">
           <p className="mb-6 text-sm font-medium text-cream-text2">{sectionSubtitle}</p>
+
+          {currentUser && !emailVerified && (
+            <div
+              className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-[20px] border border-gold-400/60 bg-gold-50 px-5 py-3.5 text-sm text-gold-900"
+              role="status"
+            >
+              <div className="flex items-start gap-3">
+                <MailCheck className="mt-0.5 h-5 w-5 shrink-0 text-gold-800" aria-hidden="true" />
+                <div>
+                  <p className="font-bold">Email Verification Pending</p>
+                  <p className="text-xs text-gold-900/90">
+                    Please verify <span className="font-semibold">{currentUser.email}</span> so server-side admin verification checks succeed without interruption.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleResendVerificationEmail()}
+                  disabled={verificationSending}
+                  className="brand-btn-gold whitespace-nowrap px-3.5 py-1.5 text-xs font-bold disabled:opacity-50"
+                >
+                  {verificationSending ? 'Sending...' : 'Resend Verification Email'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshVerificationStatus()}
+                  disabled={verificationRefreshing}
+                  className="brand-btn-secondary whitespace-nowrap px-3.5 py-1.5 text-xs font-bold disabled:opacity-50"
+                >
+                  {verificationRefreshing ? 'Checking...' : "I've Verified — Refresh"}
+                </button>
+              </div>
+            </div>
+          )}
 
           {error && (
             <div
@@ -1028,6 +1573,7 @@ export default function App() {
                     onUpdateRole={handleUpdateUserRole}
                     onDelete={(id) => handleDelete('users', id, 'User account')}
                     onDeleteAdminOnly={handleDeleteAdminOnly}
+                    onSendPasswordReset={handleAdminSendUserPasswordReset}
                     onInspectProgress={(userId) => handleNavigate('user_progress', userId)}
                   />
                 )}
@@ -1143,6 +1689,15 @@ export default function App() {
                     apifyEnabled={appSettings.apifyEnabled}
                     sentimentModel={appSettings.sentimentAnalysisModel}
                     onOpenSettings={() => handleNavigate('system_settings')}
+                  />
+                )}
+
+                {activeSection === 'audit_logs' && activeRole === 'admin' && (
+                  <AuditLogsView
+                    logs={auditLogs}
+                    loading={auditLogsLoading}
+                    syncError={auditSyncError}
+                    onRefresh={() => void handleRefreshAuditLogs()}
                   />
                 )}
               </>

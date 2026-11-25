@@ -1,0 +1,366 @@
+import { Fragment, useMemo, useState } from 'react';
+import {
+  Activity,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Upload,
+} from 'lucide-react';
+import type { AuditActionType, AuditLogEntry } from '../types/lumad';
+
+interface AuditLogsViewProps {
+  logs: AuditLogEntry[];
+  loading: boolean;
+  syncError?: string | null;
+  onRefresh: () => void;
+}
+
+const ACTION_LABELS: Record<AuditActionType, string> = {
+  create: 'Create',
+  update: 'Update',
+  delete: 'Delete',
+  role_change: 'Role Change',
+  bulk_import: 'Bulk Import',
+  bulk_delete: 'Bulk Delete',
+  settings_update: 'Settings Update',
+  seed_reset: 'Seed / Reset',
+  auth_action: 'Auth & Security',
+};
+
+function getActionBadgeClasses(action: AuditActionType): string {
+  switch (action) {
+    case 'create':
+    case 'bulk_import':
+      return 'bg-semantic-green/12 text-semantic-green-dark border-semantic-green/30';
+    case 'delete':
+    case 'bulk_delete':
+      return 'bg-semantic-red/12 text-semantic-red-dark border-semantic-red/30';
+    case 'role_change':
+    case 'auth_action':
+      return 'bg-gold-500/15 text-gold-900 border-gold-400/50';
+    case 'settings_update':
+    case 'seed_reset':
+      return 'bg-forest-500/12 text-forest-800 border-forest-400/40';
+    case 'update':
+    default:
+      return 'bg-cream-tint text-cream-text border-cream-border';
+  }
+}
+
+export function AuditLogsView({
+  logs,
+  loading,
+  syncError,
+  onRefresh,
+}: AuditLogsViewProps) {
+  const [search, setSearch] = useState('');
+  const [actionFilter, setActionFilter] = useState<'all' | AuditActionType>('all');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const stats = useMemo(() => {
+    let curriculum = 0;
+    let security = 0;
+    let bulk = 0;
+    for (const log of logs) {
+      if (
+        log.collection === 'learning_units' ||
+        log.collection === 'lessons' ||
+        log.collection === 'learning_activities' ||
+        log.collection === 'vocabulary' ||
+        log.collection === 'achievements'
+      ) {
+        curriculum += 1;
+      }
+      if (
+        log.action === 'role_change' ||
+        log.action === 'auth_action' ||
+        log.action === 'settings_update'
+      ) {
+        security += 1;
+      }
+      if (log.action === 'bulk_import' || log.action === 'bulk_delete' || log.action === 'seed_reset') {
+        bulk += 1;
+      }
+    }
+    return { total: logs.length, curriculum, security, bulk };
+  }, [logs]);
+
+  const filteredLogs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return logs.filter((entry) => {
+      if (actionFilter !== 'all' && entry.action !== actionFilter) return false;
+      if (!q) return true;
+      return (
+        entry.summary.toLowerCase().includes(q) ||
+        entry.actorEmail.toLowerCase().includes(q) ||
+        entry.collection.toLowerCase().includes(q) ||
+        (entry.targetId ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [logs, actionFilter, search]);
+
+  const handleExportCsv = () => {
+    const headers = ['Timestamp', 'Action', 'Collection', 'Target ID', 'Actor Email', 'Actor Role', 'Summary'];
+    const escapeCell = (val: string) => `"${val.replace(/"/g, '""')}"`;
+    const lines = [
+      headers.join(','),
+      ...filteredLogs.map((l) =>
+        [
+          l.createdAt,
+          ACTION_LABELS[l.action],
+          l.collection,
+          l.targetId ?? '',
+          l.actorEmail,
+          l.actorRole,
+          l.summary,
+        ]
+          .map((v) => escapeCell(String(v)))
+          .join(',')
+      ),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lumad-lingua-audit-log-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="brand-card p-5 flex items-center justify-between">
+          <div>
+            <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">
+              Recent Events
+            </span>
+            <p className="mt-1 font-display text-2xl font-bold text-cream-text tabular-nums">
+              {stats.total}
+            </p>
+          </div>
+          <div className="flex h-11 w-11 items-center justify-center rounded-[14px] bg-forest-500/12 text-forest-700">
+            <Activity className="h-5 w-5" aria-hidden="true" />
+          </div>
+        </div>
+
+        <div className="brand-card p-5 flex items-center justify-between">
+          <div>
+            <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">
+              Curriculum Actions
+            </span>
+            <p className="mt-1 font-display text-2xl font-bold text-forest-700 tabular-nums">
+              {stats.curriculum}
+            </p>
+          </div>
+          <div className="flex h-11 w-11 items-center justify-center rounded-[14px] bg-semantic-green/12 text-semantic-green-dark">
+            <SlidersHorizontal className="h-5 w-5" aria-hidden="true" />
+          </div>
+        </div>
+
+        <div className="brand-card p-5 flex items-center justify-between">
+          <div>
+            <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">
+              Roles &amp; Security
+            </span>
+            <p className="mt-1 font-display text-2xl font-bold text-gold-800 tabular-nums">
+              {stats.security}
+            </p>
+          </div>
+          <div className="flex h-11 w-11 items-center justify-center rounded-[14px] bg-gold-500/15 text-gold-800">
+            <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+          </div>
+        </div>
+
+        <div className="brand-card p-5 flex items-center justify-between">
+          <div>
+            <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">
+              Bulk Operations
+            </span>
+            <p className="mt-1 font-display text-2xl font-bold text-terracotta tabular-nums">
+              {stats.bulk}
+            </p>
+          </div>
+          <div className="flex h-11 w-11 items-center justify-center rounded-[14px] bg-terracotta/12 text-terracotta">
+            <Upload className="h-5 w-5" aria-hidden="true" />
+          </div>
+        </div>
+      </div>
+
+      {syncError && (
+        <div
+          className="rounded-[16px] border border-gold-400/60 bg-gold-50 px-4 py-3 text-xs font-medium text-gold-900"
+          role="alert"
+        >
+          <strong>Firestore Audit Sync Notice:</strong> {syncError}. Showing session activity recorded locally; ensure Firestore rules allow admin read/write on <code className="font-mono font-bold">audit_logs</code> for cross-session persistence.
+        </div>
+      )}
+
+      <div className="brand-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cream-border bg-cream-tint/50 px-5 py-4">
+          <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[240px]">
+            <div className="relative flex-1 min-w-[200px] max-w-md">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by admin email, summary, or target ID..."
+                className="brand-input w-full py-2 pl-9 pr-3 text-xs"
+              />
+            </div>
+
+            <select
+              value={actionFilter}
+              onChange={(e) => setActionFilter(e.target.value as 'all' | AuditActionType)}
+              aria-label="Filter audit logs by action"
+              className="brand-input px-3 py-2 text-xs font-semibold"
+            >
+              <option value="all">All Actions</option>
+              {(Object.keys(ACTION_LABELS) as AuditActionType[]).map((key) => (
+                <option key={key} value={key}>
+                  {ACTION_LABELS[key]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              className="brand-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-forest-600 ${loading ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filteredLogs.length === 0}
+              className="brand-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5 text-forest-600" aria-hidden="true" />
+              <span>Export CSV</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-cream-border bg-cream-tint/60 text-[11px] font-extrabold uppercase tracking-[0.8px] text-cream-text2">
+                <th className="px-4 py-3">Timestamp</th>
+                <th className="px-4 py-3">Action</th>
+                <th className="px-4 py-3">Collection / Scope</th>
+                <th className="px-4 py-3">Summary</th>
+                <th className="px-4 py-3">Actor</th>
+                <th className="px-4 py-3 text-right">Details</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-cream-border/60">
+              {filteredLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
+                    {loading
+                      ? 'Loading latest audit log entries...'
+                      : 'No audit events match your filters yet.'}
+                  </td>
+                </tr>
+              ) : (
+                filteredLogs.map((entry) => {
+                  const isExpanded = expandedId === entry.id;
+                  return (
+                    <Fragment key={entry.id}>
+                      <tr
+                        className="transition-colors hover:bg-gold-50/70"
+                      >
+                        <td className="px-4 py-3 whitespace-nowrap font-mono text-[11px] text-cream-text2">
+                          {new Date(entry.createdAt).toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center rounded-[10px] border px-2 py-0.5 text-[11px] font-bold ${getActionBadgeClasses(
+                              entry.action
+                            )}`}
+                          >
+                            {ACTION_LABELS[entry.action]}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap font-mono text-[11px] font-semibold text-cream-text">
+                          {entry.collection}
+                          {entry.targetId ? ` / ${entry.targetId}` : ''}
+                        </td>
+                        <td className="px-4 py-3 font-medium text-cream-text max-w-md">
+                          {entry.summary}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <div className="font-semibold text-cream-text">{entry.actorEmail}</div>
+                          <div className="text-[10px] uppercase tracking-wider text-cream-text3">
+                            {entry.actorRole}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(isExpanded ? null : entry.id)}
+                            className="inline-flex items-center gap-1 rounded-[10px] border border-cream-border bg-cream-surface px-2.5 py-1 text-[11px] font-bold text-cream-text hover:bg-gold-50"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            <span>{isExpanded ? 'Hide' : 'Inspect'}</span>
+                          </button>
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr key={`${entry.id}_details`} className="bg-cream-tint/40">
+                          <td colSpan={6} className="px-5 py-3 text-xs">
+                            <div className="flex flex-wrap gap-x-6 gap-y-2 text-cream-text2">
+                              <span>
+                                <strong className="text-cream-text">Event ID:</strong>{' '}
+                                <code className="font-mono">{entry.id}</code>
+                              </span>
+                              <span>
+                                <strong className="text-cream-text">Actor UID:</strong>{' '}
+                                <code className="font-mono">{entry.actorUid}</code>
+                              </span>
+                              {entry.targetId && (
+                                <span>
+                                  <strong className="text-cream-text">Target ID:</strong>{' '}
+                                  <code className="font-mono">{entry.targetId}</code>
+                                </span>
+                              )}
+                            </div>
+                            {entry.details && Object.keys(entry.details).length > 0 && (
+                              <pre className="mt-2 overflow-x-auto rounded-[12px] border border-cream-border bg-cream-surface p-3 font-mono text-[11px] text-cream-text">
+                                {JSON.stringify(entry.details, null, 2)}
+                              </pre>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

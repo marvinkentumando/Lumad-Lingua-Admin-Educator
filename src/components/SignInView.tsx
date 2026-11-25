@@ -373,6 +373,12 @@ export function SignInView({
             </div>
           )}
 
+          {mode === 'signup' && (
+            <p className="rounded-[12px] border border-cream-border bg-cream-tint/60 px-3 py-2 text-[11px] font-medium text-cream-text2">
+              A verification email will be sent to your inbox after you create your account.
+            </p>
+          )}
+
           <button
             type="submit"
             disabled={busy}

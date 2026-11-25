@@ -169,7 +169,8 @@ export type NavSection =
   | 'user_progress'
   | 'classrooms'
   | 'system_settings'
-  | 'sentiment_dashboard';
+  | 'sentiment_dashboard'
+  | 'audit_logs';
 
 export type AdminRole = 'admin' | 'educator' | 'learner';
 
@@ -191,6 +192,43 @@ export interface AppSettings {
   updatedAt?: string;
   updatedBy?: string;
   existsInFirestore?: boolean;
+}
+
+export type NotificationCategory = 'curriculum' | 'users' | 'security' | 'system' | 'sentiment';
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  message: string;
+  category: NotificationCategory;
+  targetSection?: NavSection;
+  actorEmail?: string;
+  readBy: string[];
+  createdAt: string;
+}
+
+export type AuditActionType =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'role_change'
+  | 'bulk_import'
+  | 'bulk_delete'
+  | 'settings_update'
+  | 'seed_reset'
+  | 'auth_action';
+
+export interface AuditLogEntry {
+  id: string;
+  action: AuditActionType;
+  collection: string;
+  targetId?: string;
+  summary: string;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: AdminRole;
+  details?: Record<string, unknown>;
+  createdAt: string;
 }
 
 

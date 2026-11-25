@@ -9,7 +9,6 @@ import {
   Download,
   ExternalLink,
   FileText,
-  Filter,
   Frown,
   Globe,
   KeyRound,
@@ -43,6 +42,7 @@ import {
 } from '../lib/firestoreService';
 import {
   abortApifyRun,
+  fetchApifyConfigStatus,
   fetchApifyDatasets,
   fetchCachedApifyPosts,
   pollApifyRun,
@@ -343,7 +343,6 @@ export function SentimentDashboardView({
   const [logs, setLogs] = useState<SentimentLog[]>([]);
   const [datasets, setDatasets] = useState<SentimentDataset[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(true);
-  const [loadingDatasets, setLoadingDatasets] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -383,6 +382,7 @@ export function SentimentDashboardView({
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeRunStatus, setActiveRunStatus] = useState<string | null>(null);
   const [apifyConfigured, setApifyConfigured] = useState<boolean>(false);
+  const [apifyConfigChecked, setApifyConfigChecked] = useState<boolean>(false);
   const [apifyStatusMsg, setApifyStatusMsg] = useState<string | null>(null);
   const [apifyActorId, setApifyActorId] = useState<string>('apify~facebook-search-scraper');
   const [apifyMode, setApifyMode] = useState<'search' | 'page'>('search');
@@ -390,6 +390,12 @@ export function SentimentDashboardView({
   const [apifyPageUrl, setApifyPageUrl] = useState('');
   const [apifyLimit, setApifyLimit] = useState<number | 'all'>(50);
   const [feedSearchQuery, setFeedSearchQuery] = useState('');
+  const [feedCategoryFilter, setFeedCategoryFilter] = useState<
+    'all' | 'Mansaka' | 'Mixed Mansaka' | 'Not Mansaka'
+  >('all');
+  const [feedSortBy, setFeedSortBy] = useState<'newest' | 'category' | 'engagement' | 'oldest'>(
+    'newest'
+  );
   const [visibleFeedCount, setVisibleFeedCount] = useState(50);
   const [analyzingPostId, setAnalyzingPostId] = useState<string | null>(null);
   const [validatingToken, setValidatingToken] = useState(false);
@@ -425,16 +431,81 @@ export function SentimentDashboardView({
     };
   }, []);
 
+  const activeClassifierDataset = useMemo(
+    () => datasets.find((d) => d.isActive) ?? editingDataset ?? datasets[0],
+    [datasets, editingDataset]
+  );
+
+  const classifiedFacebookPosts = useMemo(() => {
+    return facebookPosts.map((post) => {
+      const langCheck = classifyLanguage(post.message, activeClassifierDataset);
+      const category: 'Mansaka' | 'Mixed Mansaka' | 'Not Mansaka' = langCheck.isAccepted
+        ? langCheck.language === 'Mixed Mansaka'
+          ? 'Mixed Mansaka'
+          : 'Mansaka'
+        : 'Not Mansaka';
+      return { post, langCheck, category };
+    });
+  }, [facebookPosts, activeClassifierDataset]);
+
+  const feedCategoryCounts = useMemo(() => {
+    let mansaka = 0;
+    let mixedMansaka = 0;
+    let notMansaka = 0;
+    for (const item of classifiedFacebookPosts) {
+      if (item.category === 'Mansaka') mansaka += 1;
+      else if (item.category === 'Mixed Mansaka') mixedMansaka += 1;
+      else notMansaka += 1;
+    }
+    return {
+      all: classifiedFacebookPosts.length,
+      mansaka,
+      mixedMansaka,
+      notMansaka,
+    };
+  }, [classifiedFacebookPosts]);
+
   const filteredFacebookPosts = useMemo(() => {
     const q = feedSearchQuery.trim().toLowerCase();
-    if (!q) return facebookPosts;
-    return facebookPosts.filter(
-      (post) =>
+    const filtered = classifiedFacebookPosts.filter(({ post, category }) => {
+      if (feedCategoryFilter !== 'all' && category !== feedCategoryFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         post.author.toLowerCase().includes(q) ||
         post.message.toLowerCase().includes(q) ||
+        category.toLowerCase().includes(q) ||
         (post.permalink_url && post.permalink_url.toLowerCase().includes(q))
-    );
-  }, [facebookPosts, feedSearchQuery]);
+      );
+    });
+
+    const categoryRank: Record<'Mansaka' | 'Mixed Mansaka' | 'Not Mansaka', number> = {
+      Mansaka: 0,
+      'Mixed Mansaka': 1,
+      'Not Mansaka': 2,
+    };
+
+    const getEngagement = (p: FacebookPostItem) =>
+      (p.likesCount ?? 0) + (p.commentsCount ?? 0) + (p.sharesCount ?? 0);
+
+    return [...filtered].sort((a, b) => {
+      if (feedSortBy === 'category') {
+        const rankDiff = categoryRank[a.category] - categoryRank[b.category];
+        if (rankDiff !== 0) return rankDiff;
+        return new Date(b.post.created_time).getTime() - new Date(a.post.created_time).getTime();
+      }
+      if (feedSortBy === 'engagement') {
+        const engDiff = getEngagement(b.post) - getEngagement(a.post);
+        if (engDiff !== 0) return engDiff;
+        return new Date(b.post.created_time).getTime() - new Date(a.post.created_time).getTime();
+      }
+      if (feedSortBy === 'oldest') {
+        return new Date(a.post.created_time).getTime() - new Date(b.post.created_time).getTime();
+      }
+      return new Date(b.post.created_time).getTime() - new Date(a.post.created_time).getTime();
+    });
+  }, [classifiedFacebookPosts, feedCategoryFilter, feedSearchQuery, feedSortBy]);
 
   const visibleFacebookPosts = useMemo(
     () => filteredFacebookPosts.slice(0, visibleFeedCount),
@@ -514,6 +585,7 @@ export function SentimentDashboardView({
       ]);
       if (!isMountedRef.current) return;
       setApifyConfigured(feedRes.configured);
+      setApifyConfigChecked(true);
       setApifyActorId(feedRes.actorId);
       setFacebookPosts(feedRes.posts);
       setApifyDatasets(datasetsRes.datasets);
@@ -700,6 +772,15 @@ export function SentimentDashboardView({
 
   useEffect(() => {
     if (apifyEnabled) {
+      fetchApifyConfigStatus()
+        .then((cfg) => {
+          if (!isMountedRef.current) return;
+          setApifyConfigured(cfg.configured);
+          setApifyConfigChecked(true);
+        })
+        .catch(() => {
+          // Handled by loadCachedApifyFeed error banner if backend is unreachable
+        });
       void loadCachedApifyFeed(apifyMode, selectedApifyDataset);
     } else {
       setFacebookPosts([]);
@@ -707,6 +788,7 @@ export function SentimentDashboardView({
       setApifyRuns([]);
       setApifyStatusMsg(null);
       setApifyConfigured(false);
+      setApifyConfigChecked(false);
     }
   }, [apifyEnabled]);
 
@@ -721,11 +803,6 @@ export function SentimentDashboardView({
     }
     return set;
   }, [logs]);
-
-  const activeClassifierDataset = useMemo(
-    () => datasets.find((d) => d.isActive) ?? editingDataset ?? datasets[0],
-    [datasets, editingDataset]
-  );
 
   const handleAnalyzeFacebookPost = async (post: FacebookPostItem) => {
     const sig = makePostLogSignature(post.author, post.message);
@@ -823,7 +900,6 @@ export function SentimentDashboardView({
   // Fetch sentiment datasets
   useEffect(() => {
     let mounted = true;
-    setLoadingDatasets(true);
     fetchSentimentDatasets()
       .then((res) => {
         if (!mounted) return;
@@ -833,12 +909,10 @@ export function SentimentDashboardView({
           setSelectedDatasetId(active.datasetId);
           setEditingDataset(JSON.parse(JSON.stringify(active)));
         }
-        setLoadingDatasets(false);
       })
       .catch((err) => {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : 'Failed to load sentiment datasets.');
-        setLoadingDatasets(false);
       });
     return () => {
       mounted = false;
@@ -2446,7 +2520,7 @@ export function SentimentDashboardView({
             </div>
           ) : (
             <>
-              {!apifyConfigured && (
+              {apifyConfigChecked && !apifyConfigured && !error && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-gold-400/60 bg-gold-50 p-4 text-xs text-gold-900">
                   <div className="space-y-1">
                     <p className="font-bold text-sm">Apify Token Required</p>
@@ -2577,27 +2651,116 @@ export function SentimentDashboardView({
           </div>
 
           {facebookPosts.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="relative flex-1 min-w-[220px] max-w-md">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" />
-                <input
-                  type="text"
-                  value={feedSearchQuery}
-                  onChange={(e) => {
-                    setFeedSearchQuery(e.target.value);
-                    setVisibleFeedCount(50);
-                  }}
-                  placeholder="Filter loaded posts by author or text..."
-                  className="brand-input w-full py-2 pl-8 pr-3 text-xs"
-                />
+            <div className="space-y-3">
+              {/* Language Category Tabs */}
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    {
+                      key: 'all' as const,
+                      label: 'All Posts',
+                      count: feedCategoryCounts.all,
+                      activeCls: 'border-forest-600 bg-forest-600 text-white',
+                      idleCls: 'border-cream-border bg-cream-surface text-cream-text hover:bg-cream-tint',
+                    },
+                    {
+                      key: 'Mansaka' as const,
+                      label: 'Mansaka',
+                      count: feedCategoryCounts.mansaka,
+                      activeCls: 'border-forest-600 bg-forest-600 text-white',
+                      idleCls: 'border-forest-500/30 bg-forest-500/10 text-forest-800 hover:bg-forest-500/15',
+                    },
+                    {
+                      key: 'Mixed Mansaka' as const,
+                      label: 'Mixed Mansaka',
+                      count: feedCategoryCounts.mixedMansaka,
+                      activeCls: 'border-gold-600 bg-gold-600 text-white',
+                      idleCls: 'border-gold-500/35 bg-gold-500/10 text-gold-900 hover:bg-gold-500/15',
+                    },
+                    {
+                      key: 'Not Mansaka' as const,
+                      label: 'Not Mansaka',
+                      count: feedCategoryCounts.notMansaka,
+                      activeCls: 'border-semantic-red bg-semantic-red text-white',
+                      idleCls: 'border-semantic-red/30 bg-semantic-red/5 text-semantic-red-dark hover:bg-semantic-red/10',
+                    },
+                  ] as const
+                ).map((tab) => {
+                  const isActive = feedCategoryFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => {
+                        setFeedCategoryFilter(tab.key);
+                        setVisibleFeedCount(50);
+                      }}
+                      className={`inline-flex items-center gap-2 rounded-[12px] border px-3 py-1.5 text-xs font-bold transition-colors ${
+                        isActive ? tab.activeCls : tab.idleCls
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span
+                        className={`rounded-[8px] px-1.5 py-0.5 font-mono text-[11px] font-extrabold ${
+                          isActive ? 'bg-white/20 text-white' : 'bg-black/5 text-current'
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-              <p className="text-xs font-semibold text-cream-text2">
-                Showing {visibleFacebookPosts.length} of {filteredFacebookPosts.length} post
-                {filteredFacebookPosts.length === 1 ? '' : 's'}
-                {feedSearchQuery.trim() && filteredFacebookPosts.length !== facebookPosts.length
-                  ? ` (${facebookPosts.length} total loaded)`
-                  : ''}
-              </p>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+                  <div className="relative flex-1 min-w-[200px] max-w-md">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" />
+                    <input
+                      type="text"
+                      value={feedSearchQuery}
+                      onChange={(e) => {
+                        setFeedSearchQuery(e.target.value);
+                        setVisibleFeedCount(50);
+                      }}
+                      placeholder="Filter loaded posts by author or text..."
+                      className="brand-input w-full py-2 pl-8 pr-3 text-xs"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="apify-feed-sort"
+                      className="text-[11px] font-extrabold uppercase tracking-wider text-cream-text2 whitespace-nowrap"
+                    >
+                      Sort By
+                    </label>
+                    <select
+                      id="apify-feed-sort"
+                      value={feedSortBy}
+                      onChange={(e) => {
+                        setFeedSortBy(
+                          e.target.value as 'newest' | 'category' | 'engagement' | 'oldest'
+                        );
+                        setVisibleFeedCount(50);
+                      }}
+                      className="brand-input py-2 px-3 text-xs font-semibold"
+                    >
+                      <option value="newest">Newest First</option>
+                      <option value="category">Category (Mansaka → Mixed → Not Mansaka)</option>
+                      <option value="engagement">Most Engagement</option>
+                      <option value="oldest">Oldest First</option>
+                    </select>
+                  </div>
+                </div>
+                <p className="text-xs font-semibold text-cream-text2">
+                  Showing {visibleFacebookPosts.length} of {filteredFacebookPosts.length} post
+                  {filteredFacebookPosts.length === 1 ? '' : 's'}
+                  {(feedSearchQuery.trim() || feedCategoryFilter !== 'all') &&
+                  filteredFacebookPosts.length !== facebookPosts.length
+                    ? ` (${facebookPosts.length} total loaded)`
+                    : ''}
+                </p>
+              </div>
             </div>
           )}
 
@@ -2609,12 +2772,12 @@ export function SentimentDashboardView({
                   : loadingFbPosts
                     ? 'Fetching paginated Apify datasets...'
                     : facebookPosts.length > 0
-                      ? 'No posts match your filter query.'
+                      ? 'No posts match your selected category or filter query.'
                       : 'No scraped posts loaded yet. Click "Run Apify Scraper" to fetch live public posts.'}
               </div>
             ) : (
               <>
-                {visibleFacebookPosts.map((post, idx) => (
+                {visibleFacebookPosts.map(({ post, langCheck, category }, idx) => (
                   <div key={`${post.id}_${post.datasetId ?? 'ds'}_${idx}`} className="rounded-[18px] border border-cream-border bg-cream-surface p-5 space-y-3 shadow-xs hover:border-forest-500/40 transition-colors">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5">
@@ -2645,24 +2808,27 @@ export function SentimentDashboardView({
                           const isAlreadyLogged = loggedPostSignatures.has(
                             makePostLogSignature(post.author, post.message)
                           );
-                          const langCheck = classifyLanguage(post.message, editingDataset ?? datasets[0]);
                           return (
                             <div className="flex flex-wrap items-center gap-2">
                               <span
-                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                  langCheck.language === 'Mansaka'
+                                className={`inline-flex items-center rounded-[10px] px-2.5 py-0.5 text-[10px] font-bold ${
+                                  category === 'Mansaka'
                                     ? 'bg-forest-500/15 text-forest-800'
-                                    : langCheck.language === 'Mixed Mansaka'
+                                    : category === 'Mixed Mansaka'
                                     ? 'bg-gold-500/15 text-gold-800'
                                     : 'bg-semantic-red/10 text-semantic-red-dark'
                                 }`}
                                 title={
                                   langCheck.isAccepted
-                                    ? `Accepted as ${langCheck.language}`
-                                    : 'Contains no Mansaka words (will be rejected)'
+                                    ? `Accepted as ${category}${
+                                        langCheck.mansakaWordsFound.length > 0
+                                          ? ` (Mansaka terms: ${langCheck.mansakaWordsFound.slice(0, 5).join(', ')})`
+                                          : ''
+                                      }`
+                                    : 'Contains no Mansaka words (Not Mansaka)'
                                 }
                               >
-                                {langCheck.language}
+                                {category}
                               </span>
                               <button
                                 type="button"
@@ -2685,7 +2851,7 @@ export function SentimentDashboardView({
                                   <>
                                     <AlertCircle className="h-3.5 w-3.5 text-semantic-red" />
                                     <span>
-                                      {analyzingPostId === post.id ? 'Checking...' : 'Non-Mansaka (Reject)'}
+                                      {analyzingPostId === post.id ? 'Checking...' : 'Not Mansaka (Reject)'}
                                     </span>
                                   </>
                                 ) : (

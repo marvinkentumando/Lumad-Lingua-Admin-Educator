@@ -7,6 +7,7 @@ import {
   Download,
   GraduationCap,
   Info,
+  KeyRound,
   Pencil,
   Plus,
   Search,
@@ -41,6 +42,7 @@ interface UsersViewProps {
   onUpdateRole: (userId: string, role: AdminRole, email: string) => Promise<void>;
   onDelete: (userId: string) => Promise<void>;
   onDeleteAdminOnly?: (userId: string) => Promise<void>;
+  onSendPasswordReset?: (email: string) => Promise<void>;
   onInspectProgress: (userId: string) => void;
 }
 
@@ -74,6 +76,7 @@ export function UsersView({
   onUpdateRole,
   onDelete,
   onDeleteAdminOnly,
+  onSendPasswordReset,
   onInspectProgress,
 }: UsersViewProps) {
   const [search, setSearch] = useState('');
@@ -88,6 +91,11 @@ export function UsersView({
   const [formError, setFormError] = useState<string | null>(null);
   const [selectedRoleState, setSelectedRoleState] = useState<AdminRole>('learner');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [resetSending, setResetSending] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const [formState, setFormState] = useState<LearnerUser>({
     userId: '',
@@ -206,6 +214,7 @@ export function UsersView({
       lessons.find((l) => l.unitId === defaultUnitId)?.lessonId ?? lessons[0]?.lessonId ?? '';
     setEditingUser(null);
     setFormError(null);
+    setResetFeedback(null);
     setSelectedRoleState('learner');
     setFormState({
       userId: `uid_${Date.now().toString(36)}`,
@@ -223,6 +232,7 @@ export function UsersView({
   const openEdit = (user: UnifiedUserRow) => {
     setEditingUser(user);
     setFormError(null);
+    setResetFeedback(null);
     setSelectedRoleState(user.role);
     setFormState({
       userId: user.userId,
@@ -235,6 +245,27 @@ export function UsersView({
       currentLessonId: user.currentLessonId,
     });
     setDrawerOpen(true);
+  };
+
+  const handleSendResetClick = async () => {
+    const targetEmail = (formState.email || editingUser?.email || '').trim();
+    if (!targetEmail || !onSendPasswordReset) return;
+    setResetSending(true);
+    setResetFeedback(null);
+    try {
+      await onSendPasswordReset(targetEmail);
+      setResetFeedback({
+        type: 'success',
+        message: `Password reset email sent to ${targetEmail}.`,
+      });
+    } catch (err) {
+      setResetFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to send password reset email.',
+      });
+    } finally {
+      setResetSending(false);
+    }
   };
 
   const handleUnitChange = (newUnitId: string) => {
@@ -939,6 +970,44 @@ export function UsersView({
               </select>
             </div>
           </div>
+
+          {editingUser && onSendPasswordReset && (formState.email.trim() || editingUser.email.trim()) && (
+            <div className="rounded-[16px] border border-cream-border bg-cream-tint/50 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-cream-text">Account Recovery</p>
+                  <p className="text-[11px] text-cream-text2">
+                    Send a Firebase password reset link to{' '}
+                    <span className="font-semibold text-cream-text">
+                      {(formState.email || editingUser.email).trim()}
+                    </span>
+                    .
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSendResetClick()}
+                  disabled={resetSending || saving}
+                  className="brand-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-forest-600" aria-hidden="true" />
+                  <span>{resetSending ? 'Sending...' : 'Send Reset Email'}</span>
+                </button>
+              </div>
+              {resetFeedback && (
+                <p
+                  className={`rounded-[10px] px-2.5 py-1.5 text-xs font-semibold ${
+                    resetFeedback.type === 'success'
+                      ? 'bg-semantic-green/10 text-semantic-green-dark border border-semantic-green/30'
+                      : 'bg-semantic-red/10 text-semantic-red-dark border border-semantic-red/30'
+                  }`}
+                  role="status"
+                >
+                  {resetFeedback.message}
+                </p>
+              )}
+            </div>
+          )}
 
           {formError && (
             <p

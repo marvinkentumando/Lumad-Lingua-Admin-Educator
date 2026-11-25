@@ -72,6 +72,14 @@ function resolveFacebookActorId(usePageScraper: boolean): string {
   return 'apify~facebook-search-scraper';
 }
 
+function safeUpstreamErrorStatus(status: number): number {
+  // AI Studio's nginx proxy intercepts 403 and 502-504 with static HTML pages, discarding JSON error details.
+  if (status === 403 || status === 502 || status === 503 || status === 504) {
+    return status === 403 ? 424 : 500;
+  }
+  return status >= 400 && status < 600 ? status : 500;
+}
+
 async function requireAdminAuth(
   req: express.Request,
   res: express.Response,
@@ -118,6 +126,11 @@ async function requireAdminAuth(
       return;
     }
 
+    if (BOOTSTRAP_ADMIN_EMAILS.has(email) && fbUser?.emailVerified === true) {
+      next();
+      return;
+    }
+
     const adminDocRes = await fetch(
       `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/admins/${encodeURIComponent(uid)}`,
       { headers: { Authorization: `Bearer ${idToken}` } }
@@ -129,23 +142,30 @@ async function requireAdminAuth(
       };
       const role = adminDoc?.fields?.role?.stringValue;
       if (role === 'admin' || role === 'superAdmin' || role === 'contentAdmin') {
-        res.locals.adminAuth = { uid, email, idToken };
         next();
         return;
       }
-      res.status(403).json({ error: 'Administrator privileges are required.' });
+      res.status(401).json({ error: 'Administrator privileges are required (HTTP 403).' });
       return;
     }
 
-    if (BOOTSTRAP_ADMIN_EMAILS.has(email) && fbUser?.emailVerified === true) {
-      res.locals.adminAuth = { uid, email, idToken };
-      next();
+    if (adminDocRes.status === 429) {
+      res.status(429).json({
+        error: 'Firestore quota temporarily exceeded while verifying administrator role. Please retry shortly.',
+      });
       return;
     }
 
-    res.status(403).json({ error: 'Administrator privileges are required.' });
+    if (BOOTSTRAP_ADMIN_EMAILS.has(email) && fbUser?.emailVerified !== true) {
+      res.status(401).json({
+        error: 'Administrator email is not verified yet (HTTP 403). Sign in with Google or verify your email.',
+      });
+      return;
+    }
+
+    res.status(401).json({ error: 'Administrator privileges are required (HTTP 403).' });
   } catch (error) {
-    res.status(502).json({
+    res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to verify administrator session.',
     });
   }
@@ -471,285 +491,11 @@ function maskToken(token: string): string {
   return `${token.slice(0, 6)}••••${token.slice(-4)}`;
 }
 
-const FIRESTORE_APIFY_CONFIG_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/admin_secrets/apify_config`;
-
-interface AdminAuthContext {
-  uid: string;
-  email: string;
-  idToken: string;
-}
-
-interface FirestoreApifyCache {
-  hydrated: boolean;
-  synced: boolean;
-  tokens: ApifyTokenEntry[];
-  updatedAt?: string;
-  warning: string | null;
-}
-
-let firestoreApifyCache: FirestoreApifyCache = {
-  hydrated: false,
-  synced: false,
-  tokens: [],
-  warning: null,
-};
-
-function getAdminAuthContext(res: express.Response): AdminAuthContext | null {
-  const ctx = res.locals.adminAuth as AdminAuthContext | undefined;
-  return ctx && ctx.idToken ? ctx : null;
-}
-
-interface FirestoreValue {
-  stringValue?: string;
-  mapValue?: { fields?: Record<string, FirestoreValue> };
-  arrayValue?: { values?: FirestoreValue[] };
-}
-
-function parseFirestoreTokenEntries(fields: Record<string, FirestoreValue> | undefined): {
-  tokens: ApifyTokenEntry[];
-  updatedAt?: string;
-} {
-  const values = fields?.apiTokens?.arrayValue?.values ?? [];
-  const tokens: ApifyTokenEntry[] = [];
-  for (const val of values) {
-    const itemFields = val?.mapValue?.fields;
-    const tok = itemFields?.token?.stringValue?.trim() ?? '';
-    if (!tok) continue;
-    tokens.push({
-      id: itemFields?.id?.stringValue?.trim() || `tok_${tokens.length + 1}`,
-      label: itemFields?.label?.stringValue?.trim() || `Saved Key ${tokens.length + 1}`,
-      token: tok,
-      addedAt: itemFields?.addedAt?.stringValue || new Date().toISOString(),
-    });
-  }
-  const updatedAt = fields?.updatedAt?.stringValue;
-  return { tokens, updatedAt };
-}
-
-function formatFirestoreSyncWarning(status: number): string {
-  if (status === 429) {
-    return 'Firebase Firestore quota exceeded (HTTP 429). Token is saved on the server and will sync to Firebase once quota resets.';
-  }
-  if (status === 403) {
-    return 'Firestore security rules blocked admin_secrets/apify_config (HTTP 403). Token is saved locally on the server; add APIFY_TOKEN in Secrets or allow admin access to admin_secrets in Firestore rules for Firebase persistence.';
-  }
-  return `Unable to sync Apify tokens with Firebase Firestore (HTTP ${status}). Token remains saved on the server.`;
-}
-
-async function writeFirestoreApifyTokens(
-  adminCtx: AdminAuthContext,
-  tokens: ApifyTokenEntry[],
-  updatedAt: string
-): Promise<{ ok: boolean; warning: string | null }> {
-  try {
-    const body = {
-      fields: {
-        apiTokens: {
-          arrayValue: {
-            values: tokens.map((entry) => ({
-              mapValue: {
-                fields: {
-                  id: { stringValue: entry.id },
-                  label: { stringValue: entry.label },
-                  token: { stringValue: entry.token },
-                  addedAt: { stringValue: entry.addedAt },
-                },
-              },
-            })),
-          },
-        },
-        updatedAt: { stringValue: updatedAt },
-        updatedBy: { stringValue: adminCtx.email || adminCtx.uid },
-      },
-    };
-
-    const writeRes = await fetch(FIRESTORE_APIFY_CONFIG_URL, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminCtx.idToken}`,
-      },
-      body: JSON.stringify(body),
-    });
-
-    if (!writeRes.ok) {
-      return {
-        ok: false,
-        warning: formatFirestoreSyncWarning(writeRes.status),
-      };
-    }
-
-    firestoreApifyCache = {
-      hydrated: true,
-      synced: true,
-      tokens,
-      updatedAt,
-      warning: null,
-    };
-    return { ok: true, warning: null };
-  } catch (err) {
-    return {
-      ok: false,
-      warning:
-        err instanceof Error
-          ? `Firebase sync failed (${err.message}). Token remains saved on the server.`
-          : 'Firebase sync failed. Token remains saved on the server.',
-    };
-  }
-}
-
-async function hydrateFirestoreApifyTokens(
-  adminCtx: AdminAuthContext | null,
-  forceRefresh = false
-): Promise<FirestoreApifyCache> {
-  if (!adminCtx) {
-    return firestoreApifyCache;
-  }
-  if (firestoreApifyCache.hydrated && firestoreApifyCache.synced && !forceRefresh) {
-    return firestoreApifyCache;
-  }
-
-  try {
-    const getRes = await fetch(FIRESTORE_APIFY_CONFIG_URL, {
-      headers: { Authorization: `Bearer ${adminCtx.idToken}` },
-    });
-
-    if (getRes.status === 404) {
-      const localTokens = getNormalizedRuntimeTokens();
-      if (localTokens.length > 0) {
-        const now = readRuntimeApifyConfig().updatedAt || new Date().toISOString();
-        const migrated = await writeFirestoreApifyTokens(adminCtx, localTokens, now);
-        firestoreApifyCache = {
-          hydrated: true,
-          synced: migrated.ok,
-          tokens: localTokens,
-          updatedAt: now,
-          warning: migrated.warning,
-        };
-        return firestoreApifyCache;
-      }
-
-      firestoreApifyCache = {
-        hydrated: true,
-        synced: true,
-        tokens: [],
-        warning: null,
-      };
-      return firestoreApifyCache;
-    }
-
-    if (!getRes.ok) {
-      firestoreApifyCache = {
-        hydrated: true,
-        synced: false,
-        tokens: firestoreApifyCache.tokens,
-        updatedAt: firestoreApifyCache.updatedAt,
-        warning: formatFirestoreSyncWarning(getRes.status),
-      };
-      return firestoreApifyCache;
-    }
-
-    const docData = (await getRes.json().catch(() => ({}))) as {
-      fields?: Record<string, FirestoreValue>;
-    };
-    const parsed = parseFirestoreTokenEntries(docData.fields);
-    const localTokens = getNormalizedRuntimeTokens();
-
-    // If Firestore had an empty array while local runtime already holds tokens, promote local tokens.
-    if (parsed.tokens.length === 0 && localTokens.length > 0) {
-      const now = readRuntimeApifyConfig().updatedAt || new Date().toISOString();
-      const migrated = await writeFirestoreApifyTokens(adminCtx, localTokens, now);
-      firestoreApifyCache = {
-        hydrated: true,
-        synced: migrated.ok,
-        tokens: localTokens,
-        updatedAt: now,
-        warning: migrated.warning,
-      };
-      return firestoreApifyCache;
-    }
-
-    // Mirror Firestore-stored tokens to local runtime cache for fast offline/quota fallback.
-    if (parsed.tokens.length > 0) {
-      writeRuntimeApifyConfig(parsed.tokens, parsed.updatedAt);
-    }
-
-    firestoreApifyCache = {
-      hydrated: true,
-      synced: true,
-      tokens: parsed.tokens,
-      updatedAt: parsed.updatedAt,
-      warning: null,
-    };
-    return firestoreApifyCache;
-  } catch (err) {
-    firestoreApifyCache = {
-      hydrated: true,
-      synced: false,
-      tokens: firestoreApifyCache.tokens,
-      updatedAt: firestoreApifyCache.updatedAt,
-      warning:
-        err instanceof Error
-          ? `Unable to reach Firebase Firestore (${err.message}).`
-          : 'Unable to reach Firebase Firestore.',
-    };
-    return firestoreApifyCache;
-  }
-}
-
-function getEffectiveSavedTokens(): ApifyTokenEntry[] {
-  const localTokens = getNormalizedRuntimeTokens();
-  const merged: ApifyTokenEntry[] = [];
-  const seen = new Set<string>();
-
-  for (const entry of firestoreApifyCache.tokens) {
-    if (!seen.has(entry.token)) {
-      seen.add(entry.token);
-      merged.push(entry);
-    }
-  }
-  for (const entry of localTokens) {
-    if (!seen.has(entry.token)) {
-      seen.add(entry.token);
-      merged.push(entry);
-    }
-  }
-  return merged;
-}
-
-async function saveEffectiveTokens(
-  res: express.Response,
-  tokens: ApifyTokenEntry[],
-  updatedAt = new Date().toISOString()
-): Promise<void> {
-  writeRuntimeApifyConfig(tokens, updatedAt);
-  const adminCtx = getAdminAuthContext(res);
-  if (!adminCtx) {
-    firestoreApifyCache = {
-      hydrated: true,
-      synced: false,
-      tokens,
-      updatedAt,
-      warning: 'Missing verified admin session for Firebase sync.',
-    };
-    return;
-  }
-
-  const syncResult = await writeFirestoreApifyTokens(adminCtx, tokens, updatedAt);
-  firestoreApifyCache = {
-    hydrated: true,
-    synced: syncResult.ok,
-    tokens,
-    updatedAt,
-    warning: syncResult.warning,
-  };
-}
-
 function resolveServerApifyTokens(): ResolvedApifyToken[] {
   const resolved: ResolvedApifyToken[] = [];
   const seenTokens = new Set<string>();
 
-  for (const entry of getEffectiveSavedTokens()) {
+  for (const entry of getNormalizedRuntimeTokens()) {
     if (seenTokens.has(entry.token)) continue;
     seenTokens.add(entry.token);
     resolved.push({
@@ -788,14 +534,6 @@ function resolveServerApifyTokens(): ResolvedApifyToken[] {
   return resolved;
 }
 
-async function resolveServerApifyTokensForAdmin(
-  res: express.Response,
-  forceRefresh = false
-): Promise<ResolvedApifyToken[]> {
-  await hydrateFirestoreApifyTokens(getAdminAuthContext(res), forceRefresh);
-  return resolveServerApifyTokens();
-}
-
 function buildApifyConfigPayload() {
   const runtime = readRuntimeApifyConfig();
   const tokens = resolveServerApifyTokens();
@@ -812,11 +550,7 @@ function buildApifyConfigPayload() {
       maskedToken: maskToken(t.token),
       ...(t.addedAt ? { addedAt: t.addedAt } : {}),
     })),
-    firestoreSynced: firestoreApifyCache.synced,
-    firestoreWarning: firestoreApifyCache.warning,
-    ...(firestoreApifyCache.updatedAt || runtime.updatedAt
-      ? { updatedAt: firestoreApifyCache.updatedAt || runtime.updatedAt }
-      : {}),
+    ...(runtime.updatedAt ? { updatedAt: runtime.updatedAt } : {}),
   };
 }
 
@@ -839,8 +573,7 @@ export function createApiApp(): express.Express {
 
   app.use('/api/apify', requireAdminAuth);
 
-  app.get('/api/apify/config', async (_req, res) => {
-    await resolveServerApifyTokensForAdmin(res, true);
+  app.get('/api/apify/config', (_req, res) => {
     res.json(buildApifyConfigPayload());
   });
 
@@ -880,7 +613,7 @@ export function createApiApp(): express.Express {
   }
 
   app.get('/api/apify/validate', async (_req, res) => {
-    const tokens = await resolveServerApifyTokensForAdmin(res);
+    const tokens = resolveServerApifyTokens();
     if (tokens.length === 0) {
       res.json({
         valid: false,
@@ -960,8 +693,7 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/apify/config', async (req, res) => {
-    await hydrateFirestoreApifyTokens(getAdminAuthContext(res), true);
+  app.post('/api/apify/config', (req, res) => {
     const body = (req.body ?? {}) as {
       apiToken?: unknown;
       label?: unknown;
@@ -971,29 +703,29 @@ export function createApiApp(): express.Express {
     };
 
     if (body.clearToken === true) {
-      await saveEffectiveTokens(res, [], new Date().toISOString());
+      writeRuntimeApifyConfig([]);
       res.json(buildApifyConfigPayload());
       return;
     }
 
     if (typeof body.removeTokenId === 'string' && body.removeTokenId.trim()) {
       const targetId = body.removeTokenId.trim();
-      const next = getEffectiveSavedTokens().filter((t) => t.id !== targetId);
-      await saveEffectiveTokens(res, next, new Date().toISOString());
+      const next = getNormalizedRuntimeTokens().filter((t) => t.id !== targetId);
+      writeRuntimeApifyConfig(next, new Date().toISOString());
       res.json(buildApifyConfigPayload());
       return;
     }
 
     if (typeof body.promoteTokenId === 'string' && body.promoteTokenId.trim()) {
       const targetId = body.promoteTokenId.trim();
-      const existing = [...getEffectiveSavedTokens()];
+      const existing = getNormalizedRuntimeTokens();
       const idx = existing.findIndex((t) => t.id === targetId);
       if (idx === -1) {
         res.status(404).json({ error: 'Selected saved token was not found.' });
         return;
       }
       const [chosen] = existing.splice(idx, 1);
-      await saveEffectiveTokens(res, [chosen, ...existing], new Date().toISOString());
+      writeRuntimeApifyConfig([chosen, ...existing], new Date().toISOString());
       res.json(buildApifyConfigPayload());
       return;
     }
@@ -1006,14 +738,14 @@ export function createApiApp(): express.Express {
 
     const customLabel = typeof body.label === 'string' ? body.label.trim() : '';
     const updatedAt = new Date().toISOString();
-    const existing = [...getEffectiveSavedTokens()];
+    const existing = getNormalizedRuntimeTokens();
     const existingIdx = existing.findIndex((t) => t.token === rawToken);
 
     if (existingIdx >= 0) {
       if (customLabel) {
         existing[existingIdx] = { ...existing[existingIdx], label: customLabel };
       }
-      await saveEffectiveTokens(res, existing, updatedAt);
+      writeRuntimeApifyConfig(existing, updatedAt);
     } else {
       const nextEntry: ApifyTokenEntry = {
         id: `tok_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1021,14 +753,14 @@ export function createApiApp(): express.Express {
         token: rawToken,
         addedAt: updatedAt,
       };
-      await saveEffectiveTokens(res, [...existing, nextEntry], updatedAt);
+      writeRuntimeApifyConfig([...existing, nextEntry], updatedAt);
     }
 
     res.json(buildApifyConfigPayload());
   });
 
   app.get('/api/apify/datasets', async (_req, res) => {
-    const tokens = await resolveServerApifyTokensForAdmin(res);
+    const tokens = resolveServerApifyTokens();
     if (tokens.length === 0) {
       res.json({ configured: false, datasets: [], runs: [] });
       return;
@@ -1053,7 +785,7 @@ export function createApiApp(): express.Express {
       );
 
       if (perTokenResults.length > 0 && perTokenResults.every((r) => r.error !== null)) {
-        res.status(502).json({
+        res.status(500).json({
           error: perTokenResults[0].error || 'Failed to list Apify datasets across configured tokens.',
         });
         return;
@@ -1084,14 +816,14 @@ export function createApiApp(): express.Express {
 
       res.json({ configured: true, datasets, runs });
     } catch (error) {
-      res.status(502).json({
+      res.status(500).json({
         error: error instanceof Error ? error.message : 'Failed to list Apify datasets.',
       });
     }
   });
 
   app.get('/api/apify/facebook-posts', async (req, res) => {
-    const tokens = await resolveServerApifyTokensForAdmin(res);
+    const tokens = resolveServerApifyTokens();
     const modeParam = typeof req.query.mode === 'string' ? req.query.mode : 'search';
     const datasetParam = typeof req.query.datasetId === 'string' ? req.query.datasetId.trim() : 'last';
     const actorId = resolveFacebookActorId(modeParam === 'page');
@@ -1242,7 +974,7 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/apify/facebook-posts', async (req, res) => {
-    const tokens = await resolveServerApifyTokensForAdmin(res);
+    const tokens = resolveServerApifyTokens();
     const body = (req.body ?? {}) as {
       searchTerm?: unknown;
       pageUrl?: unknown;
@@ -1265,7 +997,7 @@ export function createApiApp(): express.Express {
     const actorId = resolveFacebookActorId(usePageScraper);
 
     if (tokens.length === 0) {
-      res.status(503).json({
+      res.status(412).json({
         error: 'APIFY_TOKEN is not configured on the server. Configure it in System Settings or Secrets.',
       });
       return;
@@ -1320,7 +1052,7 @@ export function createApiApp(): express.Express {
           if (FAILOVER_STATUSES.has(apifyRes.status) && i < tokens.length - 1) {
             continue;
           }
-          res.status(lastStatus).json({ error: lastError });
+          res.status(safeUpstreamErrorStatus(lastStatus)).json({ error: lastError, upstreamStatus: lastStatus });
           return;
         }
 
@@ -1336,7 +1068,7 @@ export function createApiApp(): express.Express {
 
         const run = payload?.data;
         if (!run?.id) {
-          res.status(502).json({ error: 'Apify did not return a run ID.' });
+          res.status(500).json({ error: 'Apify did not return a run ID.' });
           return;
         }
 
@@ -1353,18 +1085,18 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      res.status(lastStatus).json({ error: lastError });
+      res.status(safeUpstreamErrorStatus(lastStatus)).json({ error: lastError, upstreamStatus: lastStatus });
     } catch (error) {
-      res.status(502).json({
+      res.status(500).json({
         error: error instanceof Error ? error.message : 'Failed to start Apify Facebook scraper.',
       });
     }
   });
 
   app.get('/api/apify/runs/:runId', async (req, res) => {
-    const tokens = await resolveServerApifyTokensForAdmin(res);
+    const tokens = resolveServerApifyTokens();
     if (tokens.length === 0) {
-      res.status(503).json({ error: 'APIFY_TOKEN is not configured on the server.' });
+      res.status(412).json({ error: 'APIFY_TOKEN is not configured on the server.' });
       return;
     }
 
@@ -1423,20 +1155,21 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      res.status(lastStatus).json({
+      res.status(safeUpstreamErrorStatus(lastStatus)).json({
         error: `Apify run status check failed (${lastStatus})${lastErrText ? `: ${lastErrText.slice(0, 200)}` : ''}`,
+        upstreamStatus: lastStatus,
       });
     } catch (error) {
-      res.status(502).json({
+      res.status(500).json({
         error: error instanceof Error ? error.message : 'Failed to poll Apify run status.',
       });
     }
   });
 
   app.post('/api/apify/runs/:runId/abort', async (req, res) => {
-    const tokens = await resolveServerApifyTokensForAdmin(res);
+    const tokens = resolveServerApifyTokens();
     if (tokens.length === 0) {
-      res.status(503).json({ error: 'APIFY_TOKEN is not configured on the server.' });
+      res.status(412).json({ error: 'APIFY_TOKEN is not configured on the server.' });
       return;
     }
 
@@ -1465,11 +1198,12 @@ export function createApiApp(): express.Express {
         res.json({ aborted: true, runId });
         return;
       }
-      res.status(lastStatus).json({
+      res.status(safeUpstreamErrorStatus(lastStatus)).json({
         error: `Failed to abort Apify run (${lastStatus})${lastErrText ? `: ${lastErrText.slice(0, 200)}` : ''}`,
+        upstreamStatus: lastStatus,
       });
     } catch (error) {
-      res.status(502).json({
+      res.status(500).json({
         error: error instanceof Error ? error.message : 'Failed to abort Apify run.',
       });
     }

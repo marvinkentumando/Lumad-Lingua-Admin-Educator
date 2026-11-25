@@ -1,12 +1,16 @@
 import type { User } from 'firebase/auth';
 import {
   addDoc,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -18,7 +22,10 @@ import type {
   ActivityType,
   AdminRecord,
   AdminRole,
+  AppNotification,
   AppSettings,
+  AuditActionType,
+  AuditLogEntry,
   Classroom,
   CollectionName,
   LearnerUser,
@@ -27,11 +34,11 @@ import type {
   Lesson,
   LessonFlashcard,
   LumadDatabase,
+  NotificationCategory,
   PronunciationAlgorithm,
   SentimentAnalysisModel,
   SentimentDataset,
   SentimentLog,
-  SentimentType,
   UserProgress,
   VocabularyEntry,
   VocabularyExample,
@@ -2157,6 +2164,11 @@ export async function validateApifyApiToken(
     }
 
     if (!res.ok) {
+      const htmlSnippet = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      const proxyForbiddenMsg =
+        res.status === 403 && !parsed.reason && !parsed.error && /403\s*forbidden/i.test(htmlSnippet)
+          ? 'Request blocked by the hosting proxy (HTTP 403 Forbidden). Reload the app page to refresh your session cookie, or sign in with an administrator account.'
+          : undefined;
       return {
         valid: false,
         configured: Boolean(parsed.configured),
@@ -2164,6 +2176,7 @@ export async function validateApifyApiToken(
         reason:
           parsed.reason ||
           parsed.error ||
+          proxyForbiddenMsg ||
           `Apify token validation failed (HTTP ${res.status}).`,
       };
     }
@@ -2184,6 +2197,221 @@ export async function validateApifyApiToken(
       statusCode: 502,
       reason: err instanceof Error ? err.message : 'Unable to validate Apify API token.',
     };
+  }
+}
+
+function mapNotificationDoc(id: string, data: DocumentData): AppNotification {
+  const createdRaw = data.createdAt;
+  const createdAt =
+    typeof createdRaw === 'string' && createdRaw.trim()
+      ? createdRaw
+      : createdRaw && typeof createdRaw === 'object' && 'toDate' in createdRaw
+        ? (createdRaw as { toDate: () => Date }).toDate().toISOString()
+        : new Date().toISOString();
+
+  const catRaw = data.category;
+  const category: NotificationCategory =
+    catRaw === 'curriculum' ||
+    catRaw === 'users' ||
+    catRaw === 'security' ||
+    catRaw === 'sentiment' ||
+    catRaw === 'system'
+      ? catRaw
+      : 'system';
+
+  return {
+    id,
+    title: normalizeString(data.title, 'System Notification'),
+    message: normalizeString(data.message),
+    category,
+    targetSection:
+      typeof data.targetSection === 'string'
+        ? (data.targetSection as AppNotification['targetSection'])
+        : undefined,
+    actorEmail: typeof data.actorEmail === 'string' ? data.actorEmail : undefined,
+    readBy: normalizeStringArray(data.readBy),
+    createdAt,
+  };
+}
+
+export function subscribeToNotifications(
+  onUpdate: (items: AppNotification[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(40));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(snap.docs.map((d) => mapNotificationDoc(d.id, d.data())));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'notifications');
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function createAppNotification(input: {
+  title: string;
+  message: string;
+  category: NotificationCategory;
+  targetSection?: AppNotification['targetSection'];
+  actorEmail?: string;
+}): Promise<AppNotification> {
+  const createdAt = new Date().toISOString();
+  const actorEmail = input.actorEmail ?? auth.currentUser?.email ?? undefined;
+  const uid = auth.currentUser?.uid;
+  const payload = {
+    title: input.title.trim(),
+    message: input.message.trim(),
+    category: input.category,
+    ...(input.targetSection ? { targetSection: input.targetSection } : {}),
+    ...(actorEmail ? { actorEmail } : {}),
+    readBy: uid ? [uid] : [],
+    createdAt,
+  };
+  try {
+    const docRef = await addDoc(collection(db, 'notifications'), payload);
+    return { id: docRef.id, ...payload };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'notifications');
+  }
+}
+
+export async function markNotificationRead(notificationId: string, uid: string): Promise<void> {
+  if (!notificationId || !uid) return;
+  try {
+    await updateDoc(doc(db, 'notifications', notificationId), {
+      readBy: arrayUnion(uid),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);
+  }
+}
+
+export async function markAllNotificationsRead(
+  notificationIds: string[],
+  uid: string
+): Promise<void> {
+  if (!uid || notificationIds.length === 0) return;
+  try {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < notificationIds.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      for (const id of notificationIds.slice(i, i + CHUNK_SIZE)) {
+        batch.update(doc(db, 'notifications', id), { readBy: arrayUnion(uid) });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'notifications/mark_all_read');
+  }
+}
+
+function mapAuditLogDoc(id: string, data: DocumentData): AuditLogEntry {
+  const createdRaw = data.createdAt;
+  const createdAt =
+    typeof createdRaw === 'string' && createdRaw.trim()
+      ? createdRaw
+      : createdRaw && typeof createdRaw === 'object' && 'toDate' in createdRaw
+        ? (createdRaw as { toDate: () => Date }).toDate().toISOString()
+        : new Date().toISOString();
+
+  const rawAction = data.action;
+  const action: AuditActionType =
+    rawAction === 'create' ||
+    rawAction === 'update' ||
+    rawAction === 'delete' ||
+    rawAction === 'role_change' ||
+    rawAction === 'bulk_import' ||
+    rawAction === 'bulk_delete' ||
+    rawAction === 'settings_update' ||
+    rawAction === 'seed_reset' ||
+    rawAction === 'auth_action'
+      ? rawAction
+      : 'update';
+
+  const rawRole = data.actorRole;
+  const actorRole: AdminRole =
+    rawRole === 'admin' || rawRole === 'educator' || rawRole === 'learner' ? rawRole : 'admin';
+
+  return {
+    id,
+    action,
+    collection: normalizeString(data.collection, 'system'),
+    targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
+    summary: normalizeString(data.summary),
+    actorUid: normalizeString(data.actorUid),
+    actorEmail: normalizeString(data.actorEmail, 'unknown'),
+    actorRole,
+    details:
+      data.details && typeof data.details === 'object' && !Array.isArray(data.details)
+        ? (data.details as Record<string, unknown>)
+        : undefined,
+    createdAt,
+  };
+}
+
+export function subscribeToAuditLogs(
+  onUpdate: (entries: AuditLogEntry[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(snap.docs.map((d) => mapAuditLogDoc(d.id, d.data())));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'audit_logs');
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function fetchAuditLogs(): Promise<AuditLogEntry[]> {
+  try {
+    const q = query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapAuditLogDoc(d.id, d.data()));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'audit_logs');
+  }
+}
+
+export async function recordAuditLog(input: {
+  action: AuditActionType;
+  collection: string;
+  targetId?: string;
+  summary: string;
+  actorRole: AdminRole;
+  details?: Record<string, unknown>;
+}): Promise<AuditLogEntry> {
+  const createdAt = new Date().toISOString();
+  const actorUid = auth.currentUser?.uid ?? 'unknown';
+  const actorEmail = auth.currentUser?.email ?? 'unknown';
+  const payload = {
+    action: input.action,
+    collection: input.collection,
+    ...(input.targetId ? { targetId: input.targetId } : {}),
+    summary: input.summary,
+    actorUid,
+    actorEmail,
+    actorRole: input.actorRole,
+    ...(input.details ? { details: input.details } : {}),
+    createdAt,
+  };
+  try {
+    const docRef = await addDoc(collection(db, 'audit_logs'), payload);
+    return { id: docRef.id, ...payload };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'audit_logs');
   }
 }
 

@@ -102,6 +102,8 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
   const [apifyTokenLabelInput, setApifyTokenLabelInput] = useState('');
   const [showApifyToken, setShowApifyToken] = useState(false);
   const [apifyStatus, setApifyStatus] = useState<ApifyConfigStatus | null>(null);
+  const [loadingApifyStatus, setLoadingApifyStatus] = useState(true);
+  const [apifyStatusError, setApifyStatusError] = useState<string | null>(null);
   const [clearingToken, setClearingToken] = useState(false);
   const [managingTokenId, setManagingTokenId] = useState<string | null>(null);
   const [addingToken, setAddingToken] = useState(false);
@@ -118,12 +120,26 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
 
   useEffect(() => {
     let cancelled = false;
+    setLoadingApifyStatus(true);
+    setApifyStatusError(null);
     fetchApifyConfigStatus()
       .then((status) => {
-        if (!cancelled) setApifyStatus(status);
+        if (!cancelled) {
+          setApifyStatus(status);
+          setApifyStatusError(null);
+        }
       })
-      .catch(() => {
-        // Non-blocking if backend is restarting
+      .catch((err) => {
+        if (!cancelled) {
+          setApifyStatusError(
+            err instanceof Error ? err.message : 'Unable to check server Apify token status.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingApifyStatus(false);
+        }
       });
     return () => {
       cancelled = true;
@@ -397,34 +413,33 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
                       {apifyEnabled ? 'Enabled' : 'Disabled'}
                     </span>
                   </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {apifyStatus?.firestoreSynced && (
-                      <span className="rounded-full border border-forest-500/30 bg-forest-500/10 px-2.5 py-0.5 text-[11px] font-bold text-forest-700">
-                        Synced to Firebase
-                      </span>
-                    )}
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                        apifyStatus?.configured
-                          ? 'border-semantic-green/35 bg-semantic-green/10 text-semantic-green-dark'
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                      apifyStatus?.configured
+                        ? 'border-semantic-green/35 bg-semantic-green/10 text-semantic-green-dark'
+                        : apifyStatusError
+                          ? 'border-semantic-red/35 bg-semantic-red/10 text-semantic-red-dark'
                           : 'border-gold-400/50 bg-gold-100 text-gold-900'
-                      }`}
-                    >
-                      {apifyStatus?.configured
-                        ? apifyStatus.tokenCount > 1
-                          ? `${apifyStatus.tokenCount} Tokens Active (Failover Enabled)`
-                          : apifyStatus.source === 'settings'
-                            ? `1 Token Saved (${apifyStatus.maskedToken ?? '••••'})`
-                            : `Env Secret Active (${apifyStatus.maskedToken ?? '••••'})`
-                        : 'APIFY_TOKEN Not Configured'}
-                    </span>
-                  </div>
+                    }`}
+                  >
+                    {loadingApifyStatus
+                      ? 'Checking Apify Status...'
+                      : apifyStatusError
+                        ? 'Status Check Failed'
+                        : apifyStatus?.configured
+                          ? apifyStatus.tokenCount > 1
+                            ? `${apifyStatus.tokenCount} Tokens Active (Failover Enabled)`
+                            : apifyStatus.source === 'settings'
+                              ? `1 Token Saved (${apifyStatus.maskedToken ?? '••••'})`
+                              : `Env Secret Active (${apifyStatus.maskedToken ?? '••••'})`
+                          : 'APIFY_TOKEN Not Configured'}
+                  </span>
                 </div>
 
-                {apifyStatus?.firestoreWarning && (
-                  <div className="rounded-[12px] border border-gold-400/60 bg-gold-50 px-3.5 py-2.5 text-xs leading-relaxed text-gold-900">
-                    <strong>Firebase Sync Notice:</strong> {apifyStatus.firestoreWarning}
-                  </div>
+                {apifyStatusError && (
+                  <p className="text-xs font-medium text-semantic-red-dark">
+                    {apifyStatusError}
+                  </p>
                 )}
 
                 {apifyStatus && apifyStatus.tokens.length > 0 && (
@@ -572,7 +587,7 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
                   )}
 
                   <p className="mt-2 text-xs leading-relaxed text-cream-text2">
-                    Saved tokens are managed on the backend server proxy and persisted to the admin-only Firebase document (<code className="font-mono">admin_secrets/apify_config</code>) using your verified administrator session (full tokens are never exposed back to browsers). When multiple tokens are active, datasets from all configured accounts are merged and actor runs automatically fail over if a key hits quota or rate limits.
+                    Saved tokens stay exclusively on the backend server (never written to Firestore or exposed back to browsers). For permanent persistence across Vercel or cloud redeploys, add <code className="font-mono">APIFY_TOKEN</code> in your deployment Environment Variables or AI Studio Secrets.
                   </p>
                 </div>
               </div>
