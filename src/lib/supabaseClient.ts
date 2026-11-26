@@ -508,3 +508,99 @@ export async function probeAudioDurationSeconds(source: File | string): Promise<
     audio.src = srcUrl;
   });
 }
+
+import type { SentimentLog, SentimentDataset } from '../types/lumad';
+
+export async function fetchSupabaseSentimentLogs(): Promise<SentimentLog[]> {
+  try {
+    const { data, error } = await supabase
+      .from('sentiment_logs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(250);
+    if (error || !data) return [];
+    return data.map((d: any) => ({
+      id: d.id?.toString() ?? Math.random().toString(36),
+      logId: d.id?.toString() ?? Math.random().toString(36),
+      text: d.text ?? '',
+      inputText: d.text ?? '',
+      detectedSentiment: d.detected_sentiment ?? 'neutral',
+      confidenceScore: Number(d.confidence_score ?? 0.85),
+      languageClassification: d.language_classification ?? 'Mansaka',
+      modelUsed: d.model_used ?? 'ensemble',
+      userEmail: d.user_email ?? 'anonymous',
+      createdAt: d.created_at ?? new Date().toISOString(),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function logSupabaseSentimentResult(
+  data: Omit<SentimentLog, 'id' | 'timestamp' | 'createdAt'>
+): Promise<string> {
+  const record = {
+    text: data.text ?? data.inputText ?? '',
+    detected_sentiment: data.detectedSentiment ?? 'neutral',
+    confidence_score: Number(data.confidenceScore ?? 0.85),
+    language_classification: data.languageClassification ?? 'Mansaka',
+    model_used: data.modelUsed ?? 'ensemble',
+    user_email: data.userEmail ?? 'anonymous',
+    created_at: new Date().toISOString(),
+  };
+  try {
+    const { data: inserted, error } = await supabase
+      .from('sentiment_logs')
+      .insert([record])
+      .select('id')
+      .single();
+    if (!error && inserted?.id) {
+      return String(inserted.id);
+    }
+  } catch {
+    // Fallback
+  }
+  return 'local_' + Date.now();
+}
+
+export async function fetchSupabaseSentimentDatasets(): Promise<SentimentDataset[]> {
+  try {
+    const { data, error } = await supabase.from('sentiment_datasets').select('*');
+    if (error || !data || data.length === 0) return [];
+    return data.map((d: any) => ({
+      datasetId: d.dataset_id ?? d.datasetId ?? 'mansaka_sentiment_v1',
+      name: d.name ?? 'Default Dataset',
+      description: d.description ?? '',
+      keywordsPositive: d.keywords_positive ?? d.keywordsPositive ?? [],
+      keywordsNegative: d.keywords_negative ?? d.keywordsNegative ?? [],
+      keywordsNeutral: d.keywords_neutral ?? d.keywordsNeutral ?? [],
+      isActive: Boolean(d.is_active ?? d.isActive ?? true),
+      updatedAt: d.updated_at ?? d.updatedAt,
+      updatedBy: d.updated_by ?? d.updatedBy,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveSupabaseSentimentDataset(dataset: SentimentDataset): Promise<void> {
+  try {
+    await supabase.from('sentiment_datasets').upsert(
+      {
+        dataset_id: dataset.datasetId,
+        name: dataset.name,
+        description: dataset.description,
+        keywords_positive: dataset.keywordsPositive,
+        keywords_negative: dataset.keywordsNegative,
+        keywords_neutral: dataset.keywordsNeutral,
+        is_active: dataset.isActive,
+        updated_at: new Date().toISOString(),
+        updated_by: dataset.updatedBy ?? 'admin',
+      },
+      { onConflict: 'dataset_id' }
+    );
+  } catch {
+    // Ignore upsert fail
+  }
+}
+

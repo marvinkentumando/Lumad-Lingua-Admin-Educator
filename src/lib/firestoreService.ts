@@ -58,6 +58,12 @@ import {
   readCachedVocabularyWithMeta,
   writeCachedVocabulary,
 } from './vocabularyCache';
+import {
+  fetchSupabaseSentimentLogs,
+  logSupabaseSentimentResult,
+  fetchSupabaseSentimentDatasets,
+  saveSupabaseSentimentDataset,
+} from './supabaseClient';
 
 export enum OperationType {
   CREATE = 'create',
@@ -2036,8 +2042,12 @@ export async function logSentimentResult(
     });
     return docRef.id;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'sentiment_logs/create');
-    throw error;
+    try {
+      return await logSupabaseSentimentResult(data);
+    } catch {
+      handleFirestoreError(error, OperationType.WRITE, 'sentiment_logs/create');
+      throw error;
+    }
   }
 }
 
@@ -2063,12 +2073,18 @@ export async function fetchSentimentLogs(): Promise<SentimentLog[]> {
         createdAt: data.createdAt ?? data.created_at ?? new Date().toISOString(),
       });
     });
+    if (logs.length === 0) {
+      const supLogs = await fetchSupabaseSentimentLogs();
+      if (supLogs.length > 0) return supLogs;
+    }
     return logs.sort((a, b) => {
       const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
       const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       return timeB - timeA;
     });
   } catch (error) {
+    const supabaseLogs = await fetchSupabaseSentimentLogs();
+    if (supabaseLogs.length > 0) return supabaseLogs;
     handleFirestoreError(error, OperationType.LIST, 'sentiment_logs/list');
     return [];
   }
@@ -2094,11 +2110,15 @@ export async function fetchSentimentDatasets(): Promise<SentimentDataset[]> {
       });
     });
     if (datasets.length === 0) {
+      const supSets = await fetchSupabaseSentimentDatasets();
+      if (supSets.length > 0) return supSets;
       await seedDefaultSentimentDatasets();
       return fetchSentimentDatasets();
     }
     return datasets;
   } catch (error) {
+    const supabaseSets = await fetchSupabaseSentimentDatasets();
+    if (supabaseSets.length > 0) return supabaseSets;
     handleFirestoreError(error, OperationType.LIST, 'sentiment_datasets/list');
     return [];
   }
@@ -2122,7 +2142,11 @@ export async function saveSentimentDataset(dataset: SentimentDataset): Promise<v
       { merge: true }
     );
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `sentiment_datasets/${dataset.datasetId}`);
+    try {
+      await saveSupabaseSentimentDataset(dataset);
+    } catch {
+      handleFirestoreError(error, OperationType.WRITE, `sentiment_datasets/${dataset.datasetId}`);
+    }
   }
 }
 

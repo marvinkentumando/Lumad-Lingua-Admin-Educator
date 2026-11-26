@@ -1,7 +1,10 @@
+import { useState } from 'react';
 import {
   Award,
   BookA,
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
   Database,
   GraduationCap,
   History,
@@ -63,6 +66,8 @@ export function Sidebar({
   onSignIn,
   onSignOut,
 }: SidebarProps) {
+  const [collapsed, setCollapsed] = useState(false);
+
   const groups: NavGroup[] =
     activeRole === 'admin'
       ? [
@@ -214,60 +219,108 @@ export function Sidebar({
         : 'Educator';
 
   const navContent = (
-    <div className="flex h-full flex-col border-r border-forest-600 bg-forest-700 text-forest-50">
-      <div className="flex items-center justify-between border-b border-forest-500/70 px-5 py-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <svg
-            viewBox="0 0 32 32"
-            className="h-9 w-9 shrink-0 text-gold-500"
-            fill="none"
-            aria-hidden="true"
+    <div className="flex h-full flex-col border-r border-forest-600 bg-forest-700 text-forest-50 select-none">
+      <div className={`flex items-center border-b border-forest-500/70 px-4 py-4 ${collapsed ? 'justify-center' : 'justify-between'}`}>
+        {!collapsed && (
+          <div className="flex items-center gap-3 min-w-0">
+            <svg
+              viewBox="0 0 32 32"
+              className="h-9 w-9 shrink-0 text-gold-500"
+              fill="none"
+              aria-hidden="true"
+            >
+              <rect width="32" height="32" rx="10" fill="#1E3A22" stroke="#FFC200" strokeOpacity="0.35" />
+              <path
+                d="M16 6L24 16L16 26L8 16L16 6Z"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinejoin="round"
+              />
+              <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
+            </svg>
+            <span className="font-display text-lg font-bold tracking-tight text-gold-50 whitespace-nowrap truncate">
+              Lumad Lingua
+            </span>
+          </div>
+        )}
+
+        {collapsed && (
+          <div title="Lumad Lingua">
+            <svg
+              viewBox="0 0 32 32"
+              className="h-8 w-8 shrink-0 text-gold-500"
+              fill="none"
+              aria-hidden="true"
+            >
+              <rect width="32" height="32" rx="10" fill="#1E3A22" stroke="#FFC200" strokeOpacity="0.35" />
+              <path
+                d="M16 6L24 16L16 26L8 16L16 6Z"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinejoin="round"
+              />
+              <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
+            </svg>
+          </div>
+        )}
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setCollapsed(!collapsed)}
+            className="hidden lg:flex rounded-[12px] p-1.5 text-forest-100 hover:bg-forest-500 hover:text-gold-50 transition-colors"
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
-            <rect width="32" height="32" rx="10" fill="#1E3A22" stroke="#FFC200" strokeOpacity="0.35" />
-            <path
-              d="M16 6L24 16L16 26L8 16L16 6Z"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinejoin="round"
-            />
-            <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
-          </svg>
-          <span className="font-display text-lg font-bold tracking-tight text-gold-50 whitespace-nowrap truncate">
-            Lumad Lingua
-          </span>
+            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            className="rounded-[12px] p-1.5 text-forest-100 hover:bg-forest-500 hover:text-gold-50 lg:hidden"
+            aria-label="Close navigation menu"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          className="rounded-[12px] p-1.5 text-forest-100 hover:bg-forest-500 hover:text-gold-50 lg:hidden"
-          aria-label="Close navigation menu"
-        >
-          <X className="h-4 w-4" />
-        </button>
       </div>
 
-      <nav className="flex-1 space-y-6 overflow-y-auto px-3.5 py-5" aria-label="Primary navigation">
+      <nav
+        className="flex-1 space-y-6 overflow-y-auto px-3.5 py-5 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+        aria-label="Primary navigation"
+      >
         {groups.map((group) => (
           <div key={group.label}>
-            <div className="px-3 text-[11px] font-extrabold uppercase tracking-[1.2px] text-forest-200">
-              {group.label}
-            </div>
-            <ul className="mt-2 space-y-1.5">
+            {!collapsed && (
+              <div className="px-3 text-[11px] font-extrabold uppercase tracking-[1.2px] text-forest-200 truncate">
+                {group.label}
+              </div>
+            )}
+            <ul className={`mt-2 space-y-1.5 ${collapsed ? 'flex flex-col items-center' : ''}`}>
               {group.items.map((item) => {
                 const Icon = item.icon;
                 const active = activeSection === item.id;
                 return (
-                  <li key={item.id}>
+                  <li key={item.id} className={collapsed ? 'w-full flex justify-center' : ''}>
                     <button
                       type="button"
                       onClick={() => {
                         onSelectSection(item.id);
                         onCloseMobile();
                       }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-[16px] px-3.5 py-2.5 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 ${
-                        active
-                          ? 'bg-gold-500 text-forest-900 font-bold shadow-[0_3px_0_0_#B88500]'
-                          : 'text-forest-50/90 font-semibold hover:bg-forest-500/80 hover:text-gold-100'
+                      title={collapsed ? item.label : undefined}
+                      className={`flex items-center rounded-[16px] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 ${
+                        collapsed
+                          ? `justify-center p-3 ${
+                              active
+                                ? 'bg-gold-500 text-forest-900 font-bold shadow-[0_3px_0_0_#B88500]'
+                                : 'text-forest-50/90 font-semibold hover:bg-forest-500/80 hover:text-gold-100'
+                            }`
+                          : `w-full justify-between gap-2 px-3.5 py-2.5 text-sm ${
+                              active
+                                ? 'bg-gold-500 text-forest-900 font-bold shadow-[0_3px_0_0_#B88500]'
+                                : 'text-forest-50/90 font-semibold hover:bg-forest-500/80 hover:text-gold-100'
+                            }`
                       }`}
                     >
                       <span className="flex items-center gap-2.5 whitespace-nowrap truncate">
@@ -277,9 +330,9 @@ export function Sidebar({
                           }`}
                           aria-hidden="true"
                         />
-                        <span className="truncate">{item.label}</span>
+                        {!collapsed && <span className="truncate">{item.label}</span>}
                       </span>
-                      {typeof item.count === 'number' && (
+                      {!collapsed && typeof item.count === 'number' && (
                         <span
                           className={`font-mono text-xs tabular-nums ${
                             active ? 'text-forest-900 font-bold' : 'text-forest-200'
@@ -298,7 +351,7 @@ export function Sidebar({
       </nav>
 
       <div className="space-y-3 border-t border-forest-500/70 bg-forest-600/60 p-3.5">
-        {resolvedRole === 'admin' && onSwitchRolePreview && (
+        {resolvedRole === 'admin' && onSwitchRolePreview && !collapsed && (
           <div className="rounded-[16px] border border-forest-400/60 bg-forest-700/80 p-1">
             <div className="grid grid-cols-2 gap-1">
               {(['admin', 'educator'] as const).map((roleOption) => {
@@ -329,22 +382,27 @@ export function Sidebar({
               onOpenPortability();
               onCloseMobile();
             }}
-            className="flex w-full items-center gap-2.5 rounded-[16px] border border-forest-400/70 bg-forest-500 px-3.5 py-2.5 text-sm font-bold text-gold-50 shadow-[0_2px_0_0_#061209] transition-all hover:bg-forest-400 active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 whitespace-nowrap"
+            title={collapsed ? 'Export & Import Data' : undefined}
+            className={`flex items-center rounded-[16px] border border-forest-400/70 bg-forest-500 font-bold text-gold-50 shadow-[0_2px_0_0_#061209] transition-all hover:bg-forest-400 active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 whitespace-nowrap ${
+              collapsed ? 'justify-center p-3 text-xs' : 'w-full gap-2.5 px-3.5 py-2.5 text-sm'
+            }`}
           >
             <Database className="h-4 w-4 shrink-0 text-gold-400" aria-hidden="true" />
-            <span>Export &amp; Import Data</span>
+            {!collapsed && <span>Export &amp; Import Data</span>}
           </button>
         )}
 
         {userEmail ? (
-          <div className="space-y-2.5 px-1 pt-0.5">
-            <div className="min-w-0">
-              <div className="truncate text-xs font-semibold text-forest-50" title={userEmail}>
-                {userEmail}
+          <div className={`space-y-2.5 ${collapsed ? 'flex flex-col items-center' : 'px-1 pt-0.5'}`}>
+            {!collapsed && (
+              <div className="min-w-0">
+                <div className="truncate text-xs font-semibold text-forest-50" title={userEmail}>
+                  {userEmail}
+                </div>
+                <div className="text-[11px] font-medium text-gold-300">{roleLabel}</div>
               </div>
-              <div className="text-[11px] font-medium text-gold-300">{roleLabel}</div>
-            </div>
-            <div className="flex items-center gap-2">
+            )}
+            <div className={`flex items-center gap-2 ${collapsed ? 'w-full flex-col' : ''}`}>
               {onOpenAccount && (
                 <button
                   type="button"
@@ -352,20 +410,26 @@ export function Sidebar({
                     onOpenAccount();
                     onCloseMobile();
                   }}
+                  title={collapsed ? `Account (${userEmail})` : undefined}
                   aria-label="Open account and security settings"
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-[12px] border border-forest-400/60 bg-forest-500/70 px-2.5 py-1.5 text-xs font-bold text-forest-50 hover:bg-forest-400 whitespace-nowrap"
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-[12px] border border-forest-400/60 bg-forest-500/70 font-bold text-forest-50 hover:bg-forest-400 whitespace-nowrap ${
+                    collapsed ? 'w-full p-2.5 text-xs' : 'flex-1 px-2.5 py-1.5 text-xs'
+                  }`}
                 >
                   <UserCog className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Account</span>
+                  {!collapsed && <span>Account</span>}
                 </button>
               )}
               <button
                 type="button"
                 onClick={onSignOut}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-[12px] border border-forest-400/60 bg-forest-500/70 px-2.5 py-1.5 text-xs font-bold text-forest-50 hover:bg-forest-400 whitespace-nowrap"
+                title={collapsed ? 'Sign out' : undefined}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-[12px] border border-forest-400/60 bg-forest-500/70 font-bold text-forest-50 hover:bg-forest-400 whitespace-nowrap ${
+                  collapsed ? 'w-full p-2.5 text-xs' : 'flex-1 px-2.5 py-1.5 text-xs'
+                }`}
               >
                 <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Sign out</span>
+                {!collapsed && <span>Sign out</span>}
               </button>
             </div>
           </div>
@@ -373,10 +437,13 @@ export function Sidebar({
           <button
             type="button"
             onClick={onSignIn}
-            className="brand-btn-gold flex w-full items-center justify-center gap-2 px-3 py-2.5 text-xs whitespace-nowrap"
+            title={collapsed ? 'Sign in with Google' : undefined}
+            className={`brand-btn-gold flex items-center justify-center gap-2 text-xs whitespace-nowrap ${
+              collapsed ? 'w-full p-3' : 'w-full px-3 py-2.5'
+            }`}
           >
             <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Sign in with Google</span>
+            {!collapsed && <span>Sign in with Google</span>}
           </button>
         )}
       </div>
@@ -385,7 +452,13 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden w-64 shrink-0 lg:block lg:sticky lg:top-0 lg:h-screen">{navContent}</aside>
+      <aside
+        className={`hidden shrink-0 lg:block lg:sticky lg:top-0 lg:h-screen transition-all duration-300 ${
+          collapsed ? 'lg:w-20' : 'lg:w-64'
+        }`}
+      >
+        {navContent}
+      </aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-40 flex lg:hidden">
           <div className="fixed inset-0 bg-forest-900/60" onClick={onCloseMobile} aria-hidden="true" />
