@@ -334,6 +334,16 @@ interface SentimentDashboardViewProps {
   onOpenSettings?: () => void;
 }
 
+function formatAlgorithmName(modelKey?: string): string {
+  if (!modelKey) return 'Ensemble';
+  const lower = modelKey.toLowerCase();
+  if (lower.includes('naive_bayes') || lower.includes('bayes')) return 'Naive Bayes';
+  if (lower.includes('svm')) return 'SVM Classifier';
+  if (lower.includes('bilstm')) return 'BiLSTM Neural Net';
+  if (lower.includes('ensemble')) return 'Ensemble Model';
+  return modelKey;
+}
+
 export function SentimentDashboardView({
   apifyEnabled = true,
   sentimentModel = 'ensemble',
@@ -1823,6 +1833,7 @@ export function SentimentDashboardView({
                   <th className="px-4 py-3">Detected Sentiment</th>
                   <th className="px-4 py-3 text-right">Confidence</th>
                   <th className="px-4 py-3">Language</th>
+                  <th className="px-4 py-3">Algorithm</th>
                   <th className="px-4 py-3">User</th>
                   <th className="px-4 py-3 text-right">Timestamp</th>
                 </tr>
@@ -1830,7 +1841,7 @@ export function SentimentDashboardView({
               <tbody className="divide-y divide-cream-border">
                 {filteredLogs.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
+                    <td colSpan={7} className="px-4 py-12 text-center text-sm text-cream-text2">
                       {loadingLogs ? 'Loading sentiment logs from Firestore...' : 'No sentiment analysis logs found matching your filters.'}
                     </td>
                   </tr>
@@ -1869,6 +1880,9 @@ export function SentimentDashboardView({
                           >
                             {log.languageClassification}
                           </span>
+                        </td>
+                        <td className="px-4 py-3.5 text-xs font-mono font-semibold text-forest-700">
+                          {formatAlgorithmName(log.modelUsed)}
                         </td>
                         <td className="px-4 py-3.5 text-xs text-cream-text2 truncate max-w-[120px]" title={log.userEmail}>
                           {log.userEmail}
