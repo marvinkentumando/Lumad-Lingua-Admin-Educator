@@ -118,27 +118,58 @@ export function handleFirestoreError(
 }
 
 const ADMIN_EMAILS = new Set(['marvinkentumando@gmail.com']);
+const ROLE_CACHE_KEY = 'lumad_admin_role_cache_v1';
 
 export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
   if (!user) return 'learner';
+
+  const emailLower = user.email ? user.email.toLowerCase() : '';
+  if (emailLower && ADMIN_EMAILS.has(emailLower)) {
+    return 'admin';
+  }
+
+  if (typeof window !== 'undefined' && emailLower) {
+    try {
+      const cached = localStorage.getItem(`${ROLE_CACHE_KEY}_${user.uid}`);
+      if (cached) {
+        const parsed = JSON.parse(cached) as { role: AdminRole; timestamp: number };
+        if (Date.now() - parsed.timestamp < 24 * 60 * 60 * 1000) {
+          return parsed.role;
+        }
+      }
+    } catch {
+      // Ignore cache read error
+    }
+  }
 
   try {
     const adminSnap = await getDoc(doc(db, 'admins', user.uid));
     if (adminSnap.exists()) {
       const roleVal = adminSnap.data()?.role;
+      let resolved: AdminRole = 'learner';
       if (roleVal === 'admin' || roleVal === 'superAdmin' || roleVal === 'contentAdmin') {
-        return 'admin';
+        resolved = 'admin';
+      } else if (roleVal === 'educator') {
+        resolved = 'educator';
       }
-      if (roleVal === 'educator') {
-        return 'educator';
+
+      if (typeof window !== 'undefined' && emailLower) {
+        try {
+          localStorage.setItem(
+            `${ROLE_CACHE_KEY}_${user.uid}`,
+            JSON.stringify({ role: resolved, timestamp: Date.now() })
+          );
+        } catch {
+          // Ignore write error
+        }
       }
-      return 'learner';
+      return resolved;
     }
-  } catch {
-    // Ignore if admins collection does not exist or rules restrict reading it
+  } catch (err: any) {
+    console.warn('Admin role lookup deferred (quota/offline fallback):', err?.message);
   }
 
-  if (user.email && ADMIN_EMAILS.has(user.email.toLowerCase())) {
+  if (emailLower && ADMIN_EMAILS.has(emailLower)) {
     return 'admin';
   }
 
