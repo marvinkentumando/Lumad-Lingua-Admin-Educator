@@ -21,6 +21,13 @@ import {
 } from '../src/lib/learningAnalytics.ts';
 import { classifyLanguage } from '../src/lib/mansakaClassifier.ts';
 import { resolveSupabaseAudioUrl } from '../src/lib/supabaseStorage.ts';
+import {
+  calculateModelEvaluation,
+  classifySentimentText,
+  DEFAULT_MANSAKA_BENCHMARKS,
+  formatAlgorithmName,
+  matchesAlgorithm,
+} from '../src/lib/sentimentEvaluation.ts';
 import type { LumadDatabase } from '../src/types/lumad.ts';
 
 test('classifyLanguage classifies pure Mansaka, Mixed Mansaka, and rejects non-Mansaka', () => {
@@ -351,5 +358,54 @@ test('audioHelpers handle Supabase object keys, archive/restore paths, formattin
   );
   assert.equal(promoted.audioUrl, 'audio/dataset/ama/ama_2.wav');
   assert.equal(promoted.audioRecordings[0].isPrimary, true);
+});
+
+test('calculateModelEvaluation evaluates Mansaka benchmark corpus with accuracy, precision, recall, and confusion matrix', () => {
+  assert.equal(DEFAULT_MANSAKA_BENCHMARKS.length, 30);
+  const positiveItems = DEFAULT_MANSAKA_BENCHMARKS.filter((i) => i.groundTruth === 'positive');
+  const negativeItems = DEFAULT_MANSAKA_BENCHMARKS.filter((i) => i.groundTruth === 'negative');
+  const neutralItems = DEFAULT_MANSAKA_BENCHMARKS.filter((i) => i.groundTruth === 'neutral');
+  assert.equal(positiveItems.length, 10);
+  assert.equal(negativeItems.length, 10);
+  assert.equal(neutralItems.length, 10);
+
+  const mockDataset = {
+    datasetId: 'test_dataset',
+    name: 'Test Lexicon',
+    description: 'Test evaluation dictionary',
+    keywordsPositive: ['madayaw', 'malipayon', 'maayad', 'saramat', 'kalipay', 'nalipay', 'maayo', 'matarong', 'makatabang'],
+    keywordsNegative: ['masakit', 'madaot', 'marat', 'masubo', 'pait', 'kasakit', 'kalisdanan', 'makaluluoy', 'kalisud', 'samok', 'gikaguol'],
+    keywordsNeutral: ['mipanaw', 'nagpundo', 'nianhi', 'gisulat', 'nagdala', 'tigum', 'eskwelahan', 'bodega'],
+    isActive: true,
+  };
+
+  const evalResult = calculateModelEvaluation(DEFAULT_MANSAKA_BENCHMARKS, mockDataset, 'ensemble');
+  assert.equal(evalResult.totalSamples, 30);
+  assert.ok(evalResult.accuracy >= 0.8, 'Accuracy should be at least 80% on clean benchmark');
+  assert.ok(evalResult.macroPrecision > 0.7);
+  assert.ok(evalResult.macroRecall > 0.7);
+  assert.ok(evalResult.macroF1 > 0.7);
+  assert.ok(evalResult.weightedF1 > 0.7);
+
+  // Confusion matrix consistency (each row must sum to class support of 10)
+  const matrix = evalResult.confusionMatrix;
+  assert.equal(matrix.positive.positive + matrix.positive.negative + matrix.positive.neutral, 10);
+  assert.equal(matrix.negative.positive + matrix.negative.negative + matrix.negative.neutral, 10);
+  assert.equal(matrix.neutral.positive + matrix.neutral.negative + matrix.neutral.neutral, 10);
+
+  // Per-class metrics
+  assert.equal(evalResult.perClass.positive.support, 10);
+  assert.equal(evalResult.perClass.negative.support, 10);
+  assert.equal(evalResult.perClass.neutral.support, 10);
+
+  // Algorithm matching and formatting helpers
+  assert.equal(formatAlgorithmName('ensemble'), 'Ensemble Model');
+  assert.equal(formatAlgorithmName('naive_bayes'), 'Naive Bayes');
+  assert.equal(formatAlgorithmName('svm'), 'SVM Classifier');
+  assert.equal(formatAlgorithmName('bilstm'), 'BiLSTM Neural Net');
+
+  assert.equal(matchesAlgorithm('ensemble', 'all'), true);
+  assert.equal(matchesAlgorithm('svm', 'svm'), true);
+  assert.equal(matchesAlgorithm('naive_bayes', 'ensemble'), false);
 });
 

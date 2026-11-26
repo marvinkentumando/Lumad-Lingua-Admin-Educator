@@ -3,6 +3,8 @@ import {
   Activity,
   AlertCircle,
   BarChart2,
+  BarChart3,
+  Check,
   CheckCircle2,
   ChevronDown,
   Database,
@@ -12,19 +14,24 @@ import {
   Frown,
   Globe,
   KeyRound,
+  Layers,
   Meh,
   Plus,
   RefreshCw,
   Save,
+  Scale,
   Search,
   Settings,
   ShieldAlert,
+  Sliders,
   Smile,
   Sparkles,
   Square,
+  Target,
   Trash2,
   Upload,
   X,
+  XCircle,
 } from 'lucide-react';
 import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -57,76 +64,25 @@ import {
   ResponsiveContainer,
   LineChart,
   Line,
+  BarChart,
+  Bar,
+  Cell,
   XAxis,
   YAxis,
   Tooltip,
   Legend,
   CartesianGrid,
 } from 'recharts';
-
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function countKeywordMatches(text: string, keywords: string[] | undefined): number {
-  if (!keywords || keywords.length === 0 || !text.trim()) return 0;
-  let score = 0;
-  for (const rawKw of keywords) {
-    const kw = rawKw.trim();
-    if (!kw) continue;
-    try {
-      const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(kw)}(?![\\p{L}\\p{N}_])`, 'giu');
-      const matches = text.match(pattern);
-      if (matches && matches.length > 0) {
-        score += kw.includes(' ') ? matches.length * 1.5 : matches.length;
-      }
-    } catch {
-      const lower = text.toLowerCase();
-      if (lower.includes(kw.toLowerCase())) score += 1;
-    }
-  }
-  return score;
-}
-
-function classifySentimentText(
-  text: string,
-  dataset: SentimentDataset | undefined,
-  model: SentimentAnalysisModel
-): { detected: SentimentType; confidence: number } {
-  const posScore = countKeywordMatches(text, dataset?.keywordsPositive);
-  const negScore = countKeywordMatches(text, dataset?.keywordsNegative);
-  const neuScore = countKeywordMatches(text, dataset?.keywordsNeutral);
-
-  const margin = Math.abs(posScore - negScore);
-  const totalSignal = posScore + negScore + neuScore;
-
-  let detected: SentimentType = 'neutral';
-  if (posScore > negScore) {
-    detected = 'positive';
-  } else if (negScore > posScore) {
-    detected = 'negative';
-  }
-
-  let confidence = 0.72;
-  if (detected === 'neutral') {
-    const base = model === 'naive_bayes' ? 0.68 : model === 'svm' ? 0.7 : 0.72;
-    confidence = Math.min(0.95, base + Math.min(neuScore, 6) * 0.035);
-  } else if (model === 'naive_bayes') {
-    const ratio = totalSignal > 0 ? margin / totalSignal : 0.5;
-    confidence = Math.min(0.98, 0.68 + ratio * 0.25 + Math.min(margin, 4) * 0.02);
-  } else if (model === 'svm') {
-    confidence = Math.min(0.99, 0.72 + Math.min(margin, 5) * 0.055);
-  } else if (model === 'bilstm') {
-    confidence = Math.min(0.98, 0.74 + Math.min(margin, 4) * 0.05 + Math.min(totalSignal, 6) * 0.01);
-  } else {
-    confidence = Math.min(0.98, 0.73 + Math.min(margin, 5) * 0.05);
-  }
-
-  return {
-    detected,
-    confidence: Number(confidence.toFixed(2)),
-  };
-}
+import {
+  DEFAULT_MANSAKA_BENCHMARKS,
+  calculateModelEvaluation,
+  classifySentimentText,
+  formatAlgorithmName,
+  matchesAlgorithm,
+  type ModelEvaluationResult,
+  type ModelPerClassMetrics,
+  type SentimentBenchmarkItem,
+} from '../lib/sentimentEvaluation';
 
 function makePostLogSignature(author: string, message: string): string {
   const normalizedMsg = message.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -334,22 +290,12 @@ interface SentimentDashboardViewProps {
   onOpenSettings?: () => void;
 }
 
-function formatAlgorithmName(modelKey?: string): string {
-  if (!modelKey) return 'Ensemble';
-  const lower = modelKey.toLowerCase();
-  if (lower.includes('naive_bayes') || lower.includes('bayes')) return 'Naive Bayes';
-  if (lower.includes('svm')) return 'SVM Classifier';
-  if (lower.includes('bilstm')) return 'BiLSTM Neural Net';
-  if (lower.includes('ensemble')) return 'Ensemble Model';
-  return modelKey;
-}
-
 export function SentimentDashboardView({
   apifyEnabled = true,
   sentimentModel = 'ensemble',
   onOpenSettings,
 }: SentimentDashboardViewProps) {
-  const [activeTab, setActiveTab] = useState<'logs' | 'datasets' | 'simulator' | 'community_feed'>('logs');
+  const [activeTab, setActiveTab] = useState<'logs' | 'metrics' | 'datasets' | 'simulator' | 'community_feed'>('logs');
   const [logs, setLogs] = useState<SentimentLog[]>([]);
   const [datasets, setDatasets] = useState<SentimentDataset[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(true);
@@ -360,6 +306,7 @@ export function SentimentDashboardView({
   const [searchQuery, setSearchQuery] = useState('');
   const [sentimentFilter, setSentimentFilter] = useState<string>('all');
   const [languageFilter, setLanguageFilter] = useState<string>('all');
+  const [algorithmFilter, setAlgorithmFilter] = useState<string>('all');
 
   // Simulator state
   const [simText, setSimText] = useState('');
@@ -410,6 +357,26 @@ export function SentimentDashboardView({
   const [analyzingPostId, setAnalyzingPostId] = useState<string | null>(null);
   const [validatingToken, setValidatingToken] = useState(false);
 
+  // Model Evaluation & Analytics state
+  const [evalModel, setEvalModel] = useState<SentimentAnalysisModel>('ensemble');
+  const [evalDialectFilter, setEvalDialectFilter] = useState<'all' | 'Mansaka' | 'Mixed Mansaka'>('all');
+  const [evalOutcomeFilter, setEvalOutcomeFilter] = useState<'all' | 'correct' | 'incorrect'>('all');
+  const [evalSearchQuery, setEvalSearchQuery] = useState('');
+  const [customBenchmarkItems, setCustomBenchmarkItems] = useState<SentimentBenchmarkItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('lumad_sentiment_benchmarks_custom');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [benchmarkModalOpen, setBenchmarkModalOpen] = useState(false);
+  const [newBmText, setNewBmText] = useState('');
+  const [newBmGroundTruth, setNewBmGroundTruth] = useState<SentimentType>('positive');
+  const [newBmDialect, setNewBmDialect] = useState<'Mansaka' | 'Mixed Mansaka'>('Mansaka');
+  const [newBmTranslation, setNewBmTranslation] = useState('');
+  const [newBmDomain, setNewBmDomain] = useState<'Community' | 'Cultural Heritage' | 'Education' | 'Everyday Life'>('Community');
+
   const pollTimerRef = useRef<number | null>(null);
   const successTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
@@ -445,6 +412,86 @@ export function SentimentDashboardView({
     () => datasets.find((d) => d.isActive) ?? editingDataset ?? datasets[0],
     [datasets, editingDataset]
   );
+
+  const allEvaluationItems = useMemo(() => {
+    return [...DEFAULT_MANSAKA_BENCHMARKS, ...customBenchmarkItems];
+  }, [customBenchmarkItems]);
+
+  const filteredBenchmarkItems = useMemo(() => {
+    if (evalDialectFilter === 'all') return allEvaluationItems;
+    return allEvaluationItems.filter((item) => item.dialect === evalDialectFilter);
+  }, [allEvaluationItems, evalDialectFilter]);
+
+  const activeModelEval = useMemo(() => {
+    return calculateModelEvaluation(filteredBenchmarkItems, activeClassifierDataset, evalModel);
+  }, [filteredBenchmarkItems, activeClassifierDataset, evalModel]);
+
+  const allModelEvaluations = useMemo(() => {
+    const models: SentimentAnalysisModel[] = ['ensemble', 'naive_bayes', 'svm', 'bilstm'];
+    return models.map((m) =>
+      calculateModelEvaluation(filteredBenchmarkItems, activeClassifierDataset, m)
+    );
+  }, [filteredBenchmarkItems, activeClassifierDataset]);
+
+  const comparisonChartData = useMemo(() => {
+    const ens = allModelEvaluations.find((e) => e.model === 'ensemble');
+    const nb = allModelEvaluations.find((e) => e.model === 'naive_bayes');
+    const svm = allModelEvaluations.find((e) => e.model === 'svm');
+    const bilstm = allModelEvaluations.find((e) => e.model === 'bilstm');
+
+    return [
+      {
+        metric: 'Accuracy',
+        Ensemble: Math.round((ens?.accuracy ?? 0) * 100),
+        'Naive Bayes': Math.round((nb?.accuracy ?? 0) * 100),
+        SVM: Math.round((svm?.accuracy ?? 0) * 100),
+        BiLSTM: Math.round((bilstm?.accuracy ?? 0) * 100),
+      },
+      {
+        metric: 'Macro Precision',
+        Ensemble: Math.round((ens?.macroPrecision ?? 0) * 100),
+        'Naive Bayes': Math.round((nb?.macroPrecision ?? 0) * 100),
+        SVM: Math.round((svm?.macroPrecision ?? 0) * 100),
+        BiLSTM: Math.round((bilstm?.macroPrecision ?? 0) * 100),
+      },
+      {
+        metric: 'Macro Recall',
+        Ensemble: Math.round((ens?.macroRecall ?? 0) * 100),
+        'Naive Bayes': Math.round((nb?.macroRecall ?? 0) * 100),
+        SVM: Math.round((svm?.macroRecall ?? 0) * 100),
+        BiLSTM: Math.round((bilstm?.macroRecall ?? 0) * 100),
+      },
+      {
+        metric: 'Macro F1',
+        Ensemble: Math.round((ens?.macroF1 ?? 0) * 100),
+        'Naive Bayes': Math.round((nb?.macroF1 ?? 0) * 100),
+        SVM: Math.round((svm?.macroF1 ?? 0) * 100),
+        BiLSTM: Math.round((bilstm?.macroF1 ?? 0) * 100),
+      },
+      {
+        metric: 'Weighted F1',
+        Ensemble: Math.round((ens?.weightedF1 ?? 0) * 100),
+        'Naive Bayes': Math.round((nb?.weightedF1 ?? 0) * 100),
+        SVM: Math.round((svm?.weightedF1 ?? 0) * 100),
+        BiLSTM: Math.round((bilstm?.weightedF1 ?? 0) * 100),
+      },
+    ];
+  }, [allModelEvaluations]);
+
+  const displayedPredictions = useMemo(() => {
+    const q = evalSearchQuery.trim().toLowerCase();
+    return activeModelEval.predictions.filter((p) => {
+      if (evalOutcomeFilter === 'correct' && !p.isCorrect) return false;
+      if (evalOutcomeFilter === 'incorrect' && p.isCorrect) return false;
+      if (!q) return true;
+      return (
+        p.item.text.toLowerCase().includes(q) ||
+        p.item.translation.toLowerCase().includes(q) ||
+        p.item.domain.toLowerCase().includes(q) ||
+        p.item.dialect.toLowerCase().includes(q)
+      );
+    });
+  }, [activeModelEval.predictions, evalOutcomeFilter, evalSearchQuery]);
 
   const classifiedFacebookPosts = useMemo(() => {
     return facebookPosts.map((post) => {
@@ -969,6 +1016,50 @@ export function SentimentDashboardView({
     return Array.from(langs);
   }, [logs]);
 
+  const availableAlgorithms = useMemo(() => {
+    const counts: Record<string, number> = {
+      all: logs.length,
+      ensemble: 0,
+      naive_bayes: 0,
+      svm: 0,
+      bilstm: 0,
+    };
+
+    for (const log of logs) {
+      const formatted = formatAlgorithmName(log.modelUsed).toLowerCase();
+      if (formatted.includes('ensemble')) {
+        counts.ensemble = (counts.ensemble || 0) + 1;
+      } else if (formatted.includes('naive bayes') || formatted.includes('bayes')) {
+        counts.naive_bayes = (counts.naive_bayes || 0) + 1;
+      } else if (formatted.includes('svm')) {
+        counts.svm = (counts.svm || 0) + 1;
+      } else if (formatted.includes('bilstm')) {
+        counts.bilstm = (counts.bilstm || 0) + 1;
+      } else {
+        const rawKey = (log.modelUsed || 'other').toLowerCase();
+        counts[rawKey] = (counts[rawKey] || 0) + 1;
+      }
+    }
+
+    const standard = [
+      { id: 'all', label: 'All Algorithms', count: counts.all },
+      { id: 'ensemble', label: 'Ensemble Model', count: counts.ensemble },
+      { id: 'naive_bayes', label: 'Naive Bayes', count: counts.naive_bayes },
+      { id: 'svm', label: 'SVM Classifier', count: counts.svm },
+      { id: 'bilstm', label: 'BiLSTM Neural Net', count: counts.bilstm },
+    ];
+
+    const standardIds = new Set(standard.map((s) => s.id));
+    const extras: { id: string; label: string; count: number }[] = [];
+    for (const [key, cnt] of Object.entries(counts)) {
+      if (!standardIds.has(key) && cnt > 0) {
+        extras.push({ id: key, label: formatAlgorithmName(key), count: cnt });
+      }
+    }
+
+    return [...standard, ...extras];
+  }, [logs]);
+
   const trendData = useMemo(() => {
     const map = new Map<string, { date: string; positive: number; negative: number; neutral: number }>();
     const sorted = [...logs].sort((a, b) => {
@@ -998,6 +1089,7 @@ export function SentimentDashboardView({
     return logs.filter((log) => {
       if (sentimentFilter !== 'all' && log.detectedSentiment !== sentimentFilter) return false;
       if (languageFilter !== 'all' && log.languageClassification !== languageFilter) return false;
+      if (!matchesAlgorithm(log.modelUsed, algorithmFilter)) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const textMatch = (log.text ?? log.inputText ?? '').toLowerCase().includes(q);
@@ -1006,7 +1098,7 @@ export function SentimentDashboardView({
       }
       return true;
     });
-  }, [logs, sentimentFilter, languageFilter, searchQuery]);
+  }, [logs, sentimentFilter, languageFilter, algorithmFilter, searchQuery]);
 
   // Run sentiment simulator against active dataset (or current editor preview)
   const handleRunSimulator = async () => {
@@ -1479,6 +1571,72 @@ export function SentimentDashboardView({
     );
   };
 
+  const handleAddCustomBenchmark = () => {
+    const text = newBmText.trim();
+    if (!text) return;
+    const newItem: SentimentBenchmarkItem = {
+      id: `custom_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      text,
+      groundTruth: newBmGroundTruth,
+      dialect: newBmDialect,
+      translation: newBmTranslation.trim() || 'Custom test sentence',
+      domain: newBmDomain,
+      isCustom: true,
+    };
+    const updated = [newItem, ...customBenchmarkItems];
+    setCustomBenchmarkItems(updated);
+    try {
+      localStorage.setItem('lumad_sentiment_benchmarks_custom', JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+    setNewBmText('');
+    setNewBmTranslation('');
+    setBenchmarkModalOpen(false);
+    showTempSuccess('Custom benchmark test sentence added to evaluation suite');
+  };
+
+  const handleDeleteCustomBenchmark = (id: string) => {
+    const updated = customBenchmarkItems.filter((item) => item.id !== id);
+    setCustomBenchmarkItems(updated);
+    try {
+      localStorage.setItem('lumad_sentiment_benchmarks_custom', JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+    showTempSuccess('Custom benchmark sentence removed');
+  };
+
+  const handleExportEvaluationReport = () => {
+    const lines: string[] = [
+      'ID,Dialect,Domain,Ground Truth,Predicted,Confidence,Status,Text,Translation',
+    ];
+    for (const pred of activeModelEval.predictions) {
+      const escapeCsv = (str: string) => `"${str.replace(/"/g, '""')}"`;
+      lines.push([
+        pred.item.id,
+        escapeCsv(pred.item.dialect),
+        escapeCsv(pred.item.domain),
+        pred.item.groundTruth,
+        pred.predicted,
+        `${(pred.confidence * 100).toFixed(1)}%`,
+        pred.isCorrect ? 'Correct' : 'Misclassified',
+        escapeCsv(pred.item.text),
+        escapeCsv(pred.item.translation),
+      ].join(','));
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mansaka_sentiment_evaluation_${evalModel}_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showTempSuccess('Model evaluation report exported to CSV');
+  };
+
   return (
     <div className="space-y-6">
       {/* Header & Tabs */}
@@ -1501,6 +1659,18 @@ export function SentimentDashboardView({
             }`}
           >
             Live Logs ({logs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('metrics')}
+            className={`flex items-center gap-1.5 rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
+              activeTab === 'metrics'
+                ? 'bg-cream-surface text-cream-text shadow-xs'
+                : 'text-cream-text2 hover:text-cream-text'
+            }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5 text-forest-700" />
+            <span>Model Evaluation &amp; Metrics</span>
           </button>
           <button
             type="button"
@@ -1818,6 +1988,19 @@ export function SentimentDashboardView({
                   </option>
                 ))}
               </select>
+
+              <select
+                value={algorithmFilter}
+                onChange={(e) => setAlgorithmFilter(e.target.value)}
+                className="brand-input px-3.5 py-2 text-sm font-medium"
+                aria-label="Filter by algorithm"
+              >
+                {availableAlgorithms.map((algo) => (
+                  <option key={algo.id} value={algo.id}>
+                    {algo.label} ({algo.count})
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="text-xs font-bold text-cream-text2">
@@ -1842,7 +2025,30 @@ export function SentimentDashboardView({
                 {filteredLogs.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-12 text-center text-sm text-cream-text2">
-                      {loadingLogs ? 'Loading sentiment logs from Firestore...' : 'No sentiment analysis logs found matching your filters.'}
+                      {loadingLogs ? (
+                        'Loading sentiment logs from Firestore...'
+                      ) : (
+                        <div className="space-y-2">
+                          <p>No sentiment analysis logs found matching your filters.</p>
+                          {(sentimentFilter !== 'all' ||
+                            languageFilter !== 'all' ||
+                            algorithmFilter !== 'all' ||
+                            searchQuery.trim()) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSentimentFilter('all');
+                                setLanguageFilter('all');
+                                setAlgorithmFilter('all');
+                                setSearchQuery('');
+                              }}
+                              className="brand-btn-secondary px-3 py-1.5 text-xs font-bold"
+                            >
+                              Reset All Filters
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ) : (
@@ -1887,8 +2093,8 @@ export function SentimentDashboardView({
                         <td className="px-4 py-3.5 text-xs text-cream-text2 truncate max-w-[120px]" title={log.userEmail}>
                           {log.userEmail}
                         </td>
-                        <td className="px-4 py-3.5 text-right font-mono text-xs text-cream-text3">
-                          {log.createdAt ? new Date(log.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Just now'}
+                        <td className="px-4 py-3.5 text-right font-mono text-xs text-cream-text3 whitespace-nowrap">
+                          {log.createdAt ? new Date(log.createdAt).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Just now'}
                         </td>
                       </tr>
                     );
@@ -1896,6 +2102,877 @@ export function SentimentDashboardView({
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab: Model Evaluation & Metrics */}
+      {activeTab === 'metrics' && (
+        <div className="space-y-6">
+          {/* Header Controls & Architecture Switcher */}
+          <div className="brand-card space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-cream-border pb-4">
+              <div>
+                <h3 className="font-display text-lg font-bold text-cream-text flex items-center gap-2">
+                  <BarChart3 className="h-5 w-5 text-forest-700" />
+                  <span>NLP Model Evaluation &amp; Metrics</span>
+                </h3>
+                <p className="text-xs text-cream-text2">
+                  Multi-class evaluation across Mansaka dialect registers. Assesses Precision, Recall, F1-Score, and Confusion Matrix against gold-standard annotations.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Dialect Filter */}
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-cream-text2">Dialect Register:</span>
+                  <select
+                    value={evalDialectFilter}
+                    onChange={(e) => setEvalDialectFilter(e.target.value as 'all' | 'Mansaka' | 'Mixed Mansaka')}
+                    aria-label="Filter benchmark dialect register"
+                    className="brand-input px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="all">All Registers ({allEvaluationItems.length})</option>
+                    <option value="Mansaka">Pure Mansaka ({allEvaluationItems.filter((i) => i.dialect === 'Mansaka').length})</option>
+                    <option value="Mixed Mansaka">Mixed Mansaka ({allEvaluationItems.filter((i) => i.dialect === 'Mixed Mansaka').length})</option>
+                  </select>
+                </div>
+
+                {/* Add Test Case Button */}
+                <button
+                  type="button"
+                  onClick={() => setBenchmarkModalOpen(true)}
+                  className="brand-btn-primary flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Test Case</span>
+                </button>
+
+                {/* Export Report */}
+                <button
+                  type="button"
+                  onClick={handleExportEvaluationReport}
+                  className="brand-btn-secondary flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
+                  title="Export evaluation results to CSV"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Export Report</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Model Architecture Selector Tabs */}
+            <div className="space-y-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-cream-text3">
+                Select Active Evaluation Model Architecture
+              </span>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                {[
+                  {
+                    id: 'ensemble' as const,
+                    name: 'Ensemble Hybrid',
+                    badge: 'Production Default',
+                    formula: 'Rule Lexicon + Confidence Margin',
+                  },
+                  {
+                    id: 'naive_bayes' as const,
+                    name: 'Multinomial Naive Bayes',
+                    badge: 'Probabilistic',
+                    formula: 'P(c|w) ∝ P(c) ∏ P(w|c)',
+                  },
+                  {
+                    id: 'svm' as const,
+                    name: 'Support Vector Machine',
+                    badge: 'Linear Margin',
+                    formula: 'Max Margin Hyperplane w·x + b',
+                  },
+                  {
+                    id: 'bilstm' as const,
+                    name: 'BiLSTM Neural Net',
+                    badge: 'Deep Recurrent',
+                    formula: 'Forward & Backward Hidden States',
+                  },
+                ].map((m) => {
+                  const mEval = allModelEvaluations.find((e) => e.model === m.id);
+                  const isSelected = evalModel === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setEvalModel(m.id)}
+                      className={`relative flex flex-col items-start rounded-[14px] border p-3.5 text-left transition-all ${
+                        isSelected
+                          ? 'border-forest-600 bg-forest-50/70 shadow-xs ring-2 ring-forest-600/20'
+                          : 'border-cream-border bg-cream-surface hover:border-forest-300 hover:bg-cream-tint/30'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1">
+                        <span className="font-display text-xs font-bold text-cream-text">{m.name}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            isSelected ? 'bg-forest-600 text-white' : 'bg-cream-tint text-cream-text2'
+                          }`}
+                        >
+                          {m.badge}
+                        </span>
+                      </div>
+                      <span className="mt-1 font-mono text-[10px] text-cream-text3">{m.formula}</span>
+                      <div className="mt-2.5 flex w-full items-center justify-between border-t border-cream-border/60 pt-2 text-xs">
+                        <span className="text-[11px] text-cream-text2">Acc:</span>
+                        <span className="font-mono font-bold text-forest-800">
+                          {mEval ? `${(mEval.accuracy * 100).toFixed(1)}%` : '—'}
+                        </span>
+                        <span className="text-[11px] text-cream-text2">Macro F1:</span>
+                        <span className="font-mono font-bold text-gold-800">
+                          {mEval ? `${(mEval.macroF1 * 100).toFixed(1)}%` : '—'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* High-Level Metric Cards (6-Column Grid) */}
+          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
+            {/* Overall Accuracy */}
+            <div className="brand-card p-4 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-cream-text3">Accuracy</span>
+                <Target className="h-4 w-4 text-forest-600" />
+              </div>
+              <div className="font-mono text-2xl font-black text-forest-800">
+                {(activeModelEval.accuracy * 100).toFixed(1)}%
+              </div>
+              <p className="text-[11px] text-cream-text2">
+                {activeModelEval.correctCount} / {activeModelEval.totalSamples} correct
+              </p>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-cream-border">
+                <div
+                  className="h-full rounded-full bg-forest-600 transition-all duration-500"
+                  style={{ width: `${Math.min(100, activeModelEval.accuracy * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Macro Precision */}
+            <div className="brand-card p-4 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-cream-text3">Macro Precision</span>
+                <CheckCircle2 className="h-4 w-4 text-blue-600" />
+              </div>
+              <div className="font-mono text-2xl font-black text-blue-800">
+                {(activeModelEval.macroPrecision * 100).toFixed(1)}%
+              </div>
+              <p className="text-[11px] text-cream-text2">
+                Mean across 3 classes
+              </p>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-cream-border">
+                <div
+                  className="h-full rounded-full bg-blue-600 transition-all duration-500"
+                  style={{ width: `${Math.min(100, activeModelEval.macroPrecision * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Macro Recall */}
+            <div className="brand-card p-4 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-cream-text3">Macro Recall</span>
+                <Scale className="h-4 w-4 text-amber-600" />
+              </div>
+              <div className="font-mono text-2xl font-black text-amber-800">
+                {(activeModelEval.macroRecall * 100).toFixed(1)}%
+              </div>
+              <p className="text-[11px] text-cream-text2">
+                Mean class sensitivity
+              </p>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-cream-border">
+                <div
+                  className="h-full rounded-full bg-amber-600 transition-all duration-500"
+                  style={{ width: `${Math.min(100, activeModelEval.macroRecall * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Macro F1-Score */}
+            <div className="brand-card p-4 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-cream-text3">Macro F1</span>
+                <Sparkles className="h-4 w-4 text-purple-600" />
+              </div>
+              <div className="font-mono text-2xl font-black text-purple-800">
+                {(activeModelEval.macroF1 * 100).toFixed(1)}%
+              </div>
+              <p className="text-[11px] text-cream-text2">
+                Harmonic mean (P &amp; R)
+              </p>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-cream-border">
+                <div
+                  className="h-full rounded-full bg-purple-600 transition-all duration-500"
+                  style={{ width: `${Math.min(100, activeModelEval.macroF1 * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Weighted F1-Score */}
+            <div className="brand-card p-4 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-cream-text3">Weighted F1</span>
+                <Layers className="h-4 w-4 text-emerald-600" />
+              </div>
+              <div className="font-mono text-2xl font-black text-emerald-800">
+                {(activeModelEval.weightedF1 * 100).toFixed(1)}%
+              </div>
+              <p className="text-[11px] text-cream-text2">
+                Support-weighted balance
+              </p>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-cream-border">
+                <div
+                  className="h-full rounded-full bg-emerald-600 transition-all duration-500"
+                  style={{ width: `${Math.min(100, activeModelEval.weightedF1 * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Mean Confidence */}
+            <div className="brand-card p-4 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-cream-text3">Mean Confidence</span>
+                <Activity className="h-4 w-4 text-gold-600" />
+              </div>
+              <div className="font-mono text-2xl font-black text-gold-800">
+                {(activeModelEval.avgConfidence * 100).toFixed(1)}%
+              </div>
+              <p className="text-[11px] text-cream-text2">
+                Average model certainty
+              </p>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-cream-border">
+                <div
+                  className="h-full rounded-full bg-gold-600 transition-all duration-500"
+                  style={{ width: `${Math.min(100, activeModelEval.avgConfidence * 100)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Section: Multi-Model Performance Comparison & Architectural Profiles */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Chart: Bar Comparison */}
+            <div className="brand-card space-y-4 p-5 lg:col-span-7">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="font-display text-sm font-bold text-cream-text flex items-center gap-2">
+                    <BarChart3 className="h-4 w-4 text-forest-700" />
+                    <span>Multi-Model Benchmark Comparison</span>
+                  </h4>
+                  <p className="text-xs text-cream-text2">
+                    Direct comparison of 4 classification algorithms evaluated on identical test samples.
+                  </p>
+                </div>
+              </div>
+
+              <div className="h-[270px] w-full pt-2">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={comparisonChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e8e2d5" vertical={false} />
+                    <XAxis
+                      dataKey="metric"
+                      stroke="#8c8273"
+                      fontSize={11}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      stroke="#8c8273"
+                      fontSize={11}
+                      domain={[0, 100]}
+                      tickFormatter={(val) => `${val}%`}
+                      tickLine={false}
+                    />
+                    <Tooltip
+                      formatter={(val) => [`${val}%`, '']}
+                      contentStyle={{
+                        backgroundColor: '#ffffff',
+                        border: '1px solid #d4ccb8',
+                        borderRadius: '12px',
+                        fontSize: '12px',
+                        boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
+                    <Bar dataKey="Ensemble" fill="#234c38" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="Naive Bayes" fill="#d97706" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="SVM" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="BiLSTM" fill="#7c3aed" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            {/* Model Profile & Architecture Details */}
+            <div className="brand-card space-y-3 p-5 lg:col-span-5">
+              <h4 className="font-display text-sm font-bold text-cream-text flex items-center gap-2">
+                <Sliders className="h-4 w-4 text-forest-700" />
+                <span>Inductive Bias &amp; Low-Resource Resilience</span>
+              </h4>
+              <p className="text-xs text-cream-text2">
+                Evaluation characteristics across the four supported algorithm paradigms.
+              </p>
+
+              <div className="space-y-2.5 text-xs">
+                <div className="rounded-[12px] border border-cream-border bg-cream-surface p-2.5">
+                  <div className="flex items-center justify-between font-bold text-forest-800">
+                    <span>Ensemble Hybrid (Lexicon + Margin)</span>
+                    <span className="font-mono text-[11px] text-forest-700">Production</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-cream-text2">
+                    Combines lexical root matching with margin distance. Zero-shot resilience for rare indigenous morphology without requiring extensive supervised fine-tuning.
+                  </p>
+                </div>
+
+                <div className="rounded-[12px] border border-cream-border bg-cream-surface p-2.5">
+                  <div className="flex items-center justify-between font-bold text-amber-800">
+                    <span>Multinomial Naive Bayes</span>
+                    <span className="font-mono text-[11px] text-amber-700">Probabilistic</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-cream-text2">
+                    Calculates posterior probability with additive Laplace smoothing. Extremely fast inference, with strong discriminative power on clear emotion keywords.
+                  </p>
+                </div>
+
+                <div className="rounded-[12px] border border-cream-border bg-cream-surface p-2.5">
+                  <div className="flex items-center justify-between font-bold text-blue-800">
+                    <span>Support Vector Machine (Linear SVM)</span>
+                    <span className="font-mono text-[11px] text-blue-700">Max Margin</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-cream-text2">
+                    Separates sentiment clusters using maximum margin hyperplanes in high-dimensional n-gram space. Resilient to token sparsity in dialect boundaries.
+                  </p>
+                </div>
+
+                <div className="rounded-[12px] border border-cream-border bg-cream-surface p-2.5">
+                  <div className="flex items-center justify-between font-bold text-purple-800">
+                    <span>Bidirectional LSTM Neural Net</span>
+                    <span className="font-mono text-[11px] text-purple-700">Deep Sequence</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-cream-text2">
+                    Dual recurrent networks reading forward and backward word sequences. Excels at detecting subtle negation modifiers in Mixed Mansaka sentences.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Section: Per-Class Table & 3x3 Heatmap Confusion Matrix */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Per-Class Metrics Table */}
+            <div className="brand-card space-y-4 p-5 lg:col-span-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="font-display text-sm font-bold text-cream-text">
+                    Per-Class Classification Metrics
+                  </h4>
+                  <p className="text-xs text-cream-text2">
+                    Model: <strong className="text-forest-800">{activeModelEval.modelLabel}</strong>
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-cream-border bg-cream-tint/60 text-[11px] font-bold uppercase tracking-wider text-cream-text2">
+                    <tr>
+                      <th className="px-3 py-2.5">Class</th>
+                      <th className="px-2.5 py-2.5 text-center">Support</th>
+                      <th className="px-2.5 py-2.5 text-center" title="True Positives">TP</th>
+                      <th className="px-2.5 py-2.5 text-center" title="False Positives">FP</th>
+                      <th className="px-2.5 py-2.5 text-center" title="False Negatives">FN</th>
+                      <th className="px-2.5 py-2.5 text-right">Precision</th>
+                      <th className="px-2.5 py-2.5 text-right">Recall</th>
+                      <th className="px-3 py-2.5 text-right">F1-Score</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-cream-border">
+                    {/* Positive Class */}
+                    <tr className="hover:bg-cream-tint/30">
+                      <td className="px-3 py-3">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-semantic-green">
+                          <Smile className="h-4 w-4" />
+                          <span>Positive</span>
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono font-semibold text-cream-text">
+                        {activeModelEval.perClass.positive.support}
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono text-semantic-green font-bold">
+                        {activeModelEval.perClass.positive.tp}
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono text-cream-text3">
+                        {activeModelEval.perClass.positive.fp}
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono text-cream-text3">
+                        {activeModelEval.perClass.positive.fn}
+                      </td>
+                      <td className="px-2.5 py-3 text-right font-mono font-bold text-cream-text">
+                        {(activeModelEval.perClass.positive.precision * 100).toFixed(1)}%
+                      </td>
+                      <td className="px-2.5 py-3 text-right font-mono font-bold text-cream-text">
+                        {(activeModelEval.perClass.positive.recall * 100).toFixed(1)}%
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono font-bold text-forest-700">
+                        {(activeModelEval.perClass.positive.f1 * 100).toFixed(1)}%
+                      </td>
+                    </tr>
+
+                    {/* Negative Class */}
+                    <tr className="hover:bg-cream-tint/30">
+                      <td className="px-3 py-3">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-semantic-red-dark">
+                          <Frown className="h-4 w-4" />
+                          <span>Negative</span>
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono font-semibold text-cream-text">
+                        {activeModelEval.perClass.negative.support}
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono text-semantic-red-dark font-bold">
+                        {activeModelEval.perClass.negative.tp}
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono text-cream-text3">
+                        {activeModelEval.perClass.negative.fp}
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono text-cream-text3">
+                        {activeModelEval.perClass.negative.fn}
+                      </td>
+                      <td className="px-2.5 py-3 text-right font-mono font-bold text-cream-text">
+                        {(activeModelEval.perClass.negative.precision * 100).toFixed(1)}%
+                      </td>
+                      <td className="px-2.5 py-3 text-right font-mono font-bold text-cream-text">
+                        {(activeModelEval.perClass.negative.recall * 100).toFixed(1)}%
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono font-bold text-forest-700">
+                        {(activeModelEval.perClass.negative.f1 * 100).toFixed(1)}%
+                      </td>
+                    </tr>
+
+                    {/* Neutral Class */}
+                    <tr className="hover:bg-cream-tint/30">
+                      <td className="px-3 py-3">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-gold-700">
+                          <Meh className="h-4 w-4" />
+                          <span>Neutral</span>
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono font-semibold text-cream-text">
+                        {activeModelEval.perClass.neutral.support}
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono text-gold-700 font-bold">
+                        {activeModelEval.perClass.neutral.tp}
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono text-cream-text3">
+                        {activeModelEval.perClass.neutral.fp}
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono text-cream-text3">
+                        {activeModelEval.perClass.neutral.fn}
+                      </td>
+                      <td className="px-2.5 py-3 text-right font-mono font-bold text-cream-text">
+                        {(activeModelEval.perClass.neutral.precision * 100).toFixed(1)}%
+                      </td>
+                      <td className="px-2.5 py-3 text-right font-mono font-bold text-cream-text">
+                        {(activeModelEval.perClass.neutral.recall * 100).toFixed(1)}%
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono font-bold text-forest-700">
+                        {(activeModelEval.perClass.neutral.f1 * 100).toFixed(1)}%
+                      </td>
+                    </tr>
+                  </tbody>
+
+                  {/* Summary Footer */}
+                  <tfoot className="border-t-2 border-cream-border bg-cream-tint/40 font-semibold text-cream-text">
+                    <tr>
+                      <td className="px-3 py-2.5 font-bold">Macro Average</td>
+                      <td className="px-2.5 py-2.5 text-center font-mono">{activeModelEval.totalSamples}</td>
+                      <td className="px-2.5 py-2.5 text-center font-mono font-bold text-forest-700">
+                        {activeModelEval.correctCount}
+                      </td>
+                      <td className="px-2.5 py-2.5 text-center font-mono">
+                        {activeModelEval.totalSamples - activeModelEval.correctCount}
+                      </td>
+                      <td className="px-2.5 py-2.5 text-center font-mono">
+                        {activeModelEval.totalSamples - activeModelEval.correctCount}
+                      </td>
+                      <td className="px-2.5 py-2.5 text-right font-mono font-bold">
+                        {(activeModelEval.macroPrecision * 100).toFixed(1)}%
+                      </td>
+                      <td className="px-2.5 py-2.5 text-right font-mono font-bold">
+                        {(activeModelEval.macroRecall * 100).toFixed(1)}%
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-bold text-forest-800">
+                        {(activeModelEval.macroF1 * 100).toFixed(1)}%
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+
+            {/* 3x3 Heatmap Confusion Matrix */}
+            <div className="brand-card space-y-4 p-5 lg:col-span-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="font-display text-sm font-bold text-cream-text">
+                    Confusion Matrix (3×3 Heatmap)
+                  </h4>
+                  <p className="text-xs text-cream-text2">
+                    Rows: <strong>Ground Truth (Actual)</strong> &nbsp;|&nbsp; Columns: <strong>Predicted</strong>
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-center text-xs">
+                  <thead>
+                    <tr className="text-[11px] font-bold uppercase tracking-wider text-cream-text2">
+                      <th className="p-2 text-left text-cream-text3">Actual \ Pred</th>
+                      <th className="p-2 text-semantic-green">Pred Positive</th>
+                      <th className="p-2 text-semantic-red-dark">Pred Negative</th>
+                      <th className="p-2 text-gold-700">Pred Neutral</th>
+                      <th className="p-2 text-cream-text font-bold">Class Recall</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-cream-border">
+                    {/* Actual Positive Row */}
+                    <tr>
+                      <td className="p-2 text-left font-bold text-semantic-green flex items-center gap-1.5 pt-3">
+                        <Smile className="h-3.5 w-3.5" />
+                        <span>Actual Pos</span>
+                      </td>
+                      {/* Pos -> Pos (TP) */}
+                      <td className="p-2">
+                        <div className="rounded-[10px] border border-emerald-500/30 bg-emerald-500/15 p-2 font-mono font-bold text-emerald-800">
+                          <div className="text-base">{activeModelEval.confusionMatrix.positive.positive}</div>
+                          <div className="text-[10px] text-emerald-700 font-medium">
+                            {activeModelEval.perClass.positive.support > 0
+                              ? `${((activeModelEval.confusionMatrix.positive.positive / activeModelEval.perClass.positive.support) * 100).toFixed(0)}%`
+                              : '0%'}
+                          </div>
+                        </div>
+                      </td>
+                      {/* Pos -> Neg (FN) */}
+                      <td className="p-2">
+                        <div
+                          className={`rounded-[10px] border p-2 font-mono font-bold ${
+                            activeModelEval.confusionMatrix.positive.negative > 0
+                              ? 'border-semantic-red/30 bg-semantic-red/15 text-semantic-red-dark'
+                              : 'border-cream-border/60 bg-cream-surface text-cream-text3'
+                          }`}
+                        >
+                          <div className="text-base">{activeModelEval.confusionMatrix.positive.negative}</div>
+                          <div className="text-[10px] font-medium">err</div>
+                        </div>
+                      </td>
+                      {/* Pos -> Neu (FN) */}
+                      <td className="p-2">
+                        <div
+                          className={`rounded-[10px] border p-2 font-mono font-bold ${
+                            activeModelEval.confusionMatrix.positive.neutral > 0
+                              ? 'border-gold-500/30 bg-gold-500/15 text-gold-800'
+                              : 'border-cream-border/60 bg-cream-surface text-cream-text3'
+                          }`}
+                        >
+                          <div className="text-base">{activeModelEval.confusionMatrix.positive.neutral}</div>
+                          <div className="text-[10px] font-medium">err</div>
+                        </div>
+                      </td>
+                      {/* Pos Recall */}
+                      <td className="p-2 font-mono font-bold text-forest-800">
+                        {(activeModelEval.perClass.positive.recall * 100).toFixed(1)}%
+                      </td>
+                    </tr>
+
+                    {/* Actual Negative Row */}
+                    <tr>
+                      <td className="p-2 text-left font-bold text-semantic-red-dark flex items-center gap-1.5 pt-3">
+                        <Frown className="h-3.5 w-3.5" />
+                        <span>Actual Neg</span>
+                      </td>
+                      {/* Neg -> Pos (FP) */}
+                      <td className="p-2">
+                        <div
+                          className={`rounded-[10px] border p-2 font-mono font-bold ${
+                            activeModelEval.confusionMatrix.negative.positive > 0
+                              ? 'border-semantic-red/30 bg-semantic-red/15 text-semantic-red-dark'
+                              : 'border-cream-border/60 bg-cream-surface text-cream-text3'
+                          }`}
+                        >
+                          <div className="text-base">{activeModelEval.confusionMatrix.negative.positive}</div>
+                          <div className="text-[10px] font-medium">err</div>
+                        </div>
+                      </td>
+                      {/* Neg -> Neg (TP) */}
+                      <td className="p-2">
+                        <div className="rounded-[10px] border border-emerald-500/30 bg-emerald-500/15 p-2 font-mono font-bold text-emerald-800">
+                          <div className="text-base">{activeModelEval.confusionMatrix.negative.negative}</div>
+                          <div className="text-[10px] text-emerald-700 font-medium">
+                            {activeModelEval.perClass.negative.support > 0
+                              ? `${((activeModelEval.confusionMatrix.negative.negative / activeModelEval.perClass.negative.support) * 100).toFixed(0)}%`
+                              : '0%'}
+                          </div>
+                        </div>
+                      </td>
+                      {/* Neg -> Neu (FN) */}
+                      <td className="p-2">
+                        <div
+                          className={`rounded-[10px] border p-2 font-mono font-bold ${
+                            activeModelEval.confusionMatrix.negative.neutral > 0
+                              ? 'border-gold-500/30 bg-gold-500/15 text-gold-800'
+                              : 'border-cream-border/60 bg-cream-surface text-cream-text3'
+                          }`}
+                        >
+                          <div className="text-base">{activeModelEval.confusionMatrix.negative.neutral}</div>
+                          <div className="text-[10px] font-medium">err</div>
+                        </div>
+                      </td>
+                      {/* Neg Recall */}
+                      <td className="p-2 font-mono font-bold text-forest-800">
+                        {(activeModelEval.perClass.negative.recall * 100).toFixed(1)}%
+                      </td>
+                    </tr>
+
+                    {/* Actual Neutral Row */}
+                    <tr>
+                      <td className="p-2 text-left font-bold text-gold-700 flex items-center gap-1.5 pt-3">
+                        <Meh className="h-3.5 w-3.5" />
+                        <span>Actual Neu</span>
+                      </td>
+                      {/* Neu -> Pos (FP) */}
+                      <td className="p-2">
+                        <div
+                          className={`rounded-[10px] border p-2 font-mono font-bold ${
+                            activeModelEval.confusionMatrix.neutral.positive > 0
+                              ? 'border-gold-500/30 bg-gold-500/15 text-gold-800'
+                              : 'border-cream-border/60 bg-cream-surface text-cream-text3'
+                          }`}
+                        >
+                          <div className="text-base">{activeModelEval.confusionMatrix.neutral.positive}</div>
+                          <div className="text-[10px] font-medium">err</div>
+                        </div>
+                      </td>
+                      {/* Neu -> Neg (FP) */}
+                      <td className="p-2">
+                        <div
+                          className={`rounded-[10px] border p-2 font-mono font-bold ${
+                            activeModelEval.confusionMatrix.neutral.negative > 0
+                              ? 'border-gold-500/30 bg-gold-500/15 text-gold-800'
+                              : 'border-cream-border/60 bg-cream-surface text-cream-text3'
+                          }`}
+                        >
+                          <div className="text-base">{activeModelEval.confusionMatrix.neutral.negative}</div>
+                          <div className="text-[10px] font-medium">err</div>
+                        </div>
+                      </td>
+                      {/* Neu -> Neu (TP) */}
+                      <td className="p-2">
+                        <div className="rounded-[10px] border border-emerald-500/30 bg-emerald-500/15 p-2 font-mono font-bold text-emerald-800">
+                          <div className="text-base">{activeModelEval.confusionMatrix.neutral.neutral}</div>
+                          <div className="text-[10px] text-emerald-700 font-medium">
+                            {activeModelEval.perClass.neutral.support > 0
+                              ? `${((activeModelEval.confusionMatrix.neutral.neutral / activeModelEval.perClass.neutral.support) * 100).toFixed(0)}%`
+                              : '0%'}
+                          </div>
+                        </div>
+                      </td>
+                      {/* Neu Recall */}
+                      <td className="p-2 font-mono font-bold text-forest-800">
+                        {(activeModelEval.perClass.neutral.recall * 100).toFixed(1)}%
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Section: Test Sentence Inspector & Gold Standard Benchmark Corpus */}
+          <div className="brand-card space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-cream-border pb-4">
+              <div>
+                <h4 className="font-display text-sm font-bold text-cream-text flex items-center gap-2">
+                  <Database className="h-4 w-4 text-forest-700" />
+                  <span>Benchmark Evaluation Corpus ({displayedPredictions.length} cases)</span>
+                </h4>
+                <p className="text-xs text-cream-text2">
+                  Ground truth annotations compiled from cultural oral histories and community educational archives.
+                </p>
+              </div>
+
+              {/* Filters */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Search */}
+                <div className="relative min-w-[200px]">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" />
+                  <input
+                    type="text"
+                    value={evalSearchQuery}
+                    onChange={(e) => setEvalSearchQuery(e.target.value)}
+                    placeholder="Search sentence or gloss..."
+                    className="brand-input w-full pl-8 pr-3 py-1.5 text-xs"
+                  />
+                </div>
+
+                {/* Outcome Filter Buttons */}
+                <div className="inline-flex items-center gap-1 rounded-[12px] border border-cream-border bg-cream-tint p-0.5 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setEvalOutcomeFilter('all')}
+                    className={`rounded-[10px] px-3 py-1 transition-colors ${
+                      evalOutcomeFilter === 'all'
+                        ? 'bg-cream-surface text-cream-text shadow-xs'
+                        : 'text-cream-text2 hover:text-cream-text'
+                    }`}
+                  >
+                    All ({activeModelEval.totalSamples})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEvalOutcomeFilter('correct')}
+                    className={`rounded-[10px] px-3 py-1 transition-colors ${
+                      evalOutcomeFilter === 'correct'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-cream-text2 hover:text-emerald-700'
+                    }`}
+                  >
+                    Correct ({activeModelEval.correctCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEvalOutcomeFilter('incorrect')}
+                    className={`rounded-[10px] px-3 py-1 transition-colors ${
+                      evalOutcomeFilter === 'incorrect'
+                        ? 'bg-semantic-red text-white shadow-xs'
+                        : 'text-cream-text2 hover:text-semantic-red-dark'
+                    }`}
+                  >
+                    Misclassified ({activeModelEval.totalSamples - activeModelEval.correctCount})
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Benchmark Table */}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-cream-border bg-cream-tint/60 text-[11px] font-bold uppercase tracking-wider text-cream-text2">
+                  <tr>
+                    <th className="px-3.5 py-3">Sentence &amp; English Translation</th>
+                    <th className="px-3 py-3">Dialect</th>
+                    <th className="px-3 py-3">Domain</th>
+                    <th className="px-3 py-3">Ground Truth</th>
+                    <th className="px-3 py-3">Prediction</th>
+                    <th className="px-3 py-3 text-right">Confidence</th>
+                    <th className="px-3 py-3 text-center">Status</th>
+                    <th className="px-2 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-cream-border">
+                  {displayedPredictions.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-xs text-cream-text3">
+                        No benchmark sentences match the current filter or query.
+                      </td>
+                    </tr>
+                  ) : (
+                    displayedPredictions.map((pred) => (
+                      <tr key={pred.item.id} className="hover:bg-cream-tint/25">
+                        <td className="px-3.5 py-3 max-w-md">
+                          <p className="font-semibold text-cream-text">{pred.item.text}</p>
+                          <p className="mt-0.5 text-[11px] italic text-cream-text3">{pred.item.translation}</p>
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                              pred.item.dialect === 'Mansaka'
+                                ? 'bg-forest-500/15 text-forest-800'
+                                : 'bg-gold-500/15 text-gold-800'
+                            }`}
+                          >
+                            {pred.item.dialect}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <span className="rounded-[8px] bg-cream-tint px-2 py-0.5 text-[10px] font-medium text-cream-text2">
+                            {pred.item.domain}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                              pred.item.groundTruth === 'positive'
+                                ? 'bg-semantic-green/15 text-semantic-green'
+                                : pred.item.groundTruth === 'negative'
+                                ? 'bg-semantic-red/15 text-semantic-red-dark'
+                                : 'bg-gold-500/15 text-gold-700'
+                            }`}
+                          >
+                            {pred.item.groundTruth === 'positive' && <Smile className="h-3 w-3" />}
+                            {pred.item.groundTruth === 'negative' && <Frown className="h-3 w-3" />}
+                            {pred.item.groundTruth === 'neutral' && <Meh className="h-3 w-3" />}
+                            <span className="capitalize">{pred.item.groundTruth}</span>
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                              pred.predicted === 'positive'
+                                ? 'bg-semantic-green/15 text-semantic-green'
+                                : pred.predicted === 'negative'
+                                ? 'bg-semantic-red/15 text-semantic-red-dark'
+                                : 'bg-gold-500/15 text-gold-700'
+                            }`}
+                          >
+                            {pred.predicted === 'positive' && <Smile className="h-3 w-3" />}
+                            {pred.predicted === 'negative' && <Frown className="h-3 w-3" />}
+                            {pred.predicted === 'neutral' && <Meh className="h-3 w-3" />}
+                            <span className="capitalize">{pred.predicted}</span>
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono text-xs font-semibold text-cream-text">
+                          {(pred.confidence * 100).toFixed(0)}%
+                        </td>
+                        <td className="px-3 py-3 text-center whitespace-nowrap">
+                          {pred.isCorrect ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                              <Check className="h-3 w-3" />
+                              <span>Correct</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-semantic-red/15 px-2.5 py-0.5 text-[10px] font-bold text-semantic-red-dark">
+                              <XCircle className="h-3 w-3" />
+                              <span>Misclassified</span>
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-3 text-right whitespace-nowrap">
+                          {pred.item.isCustom ? (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomBenchmark(pred.item.id)}
+                              aria-label="Delete custom test case"
+                              className="rounded p-1 text-cream-text3 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-cream-text3 font-mono">core</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -3085,6 +4162,168 @@ export function SentimentDashboardView({
                 className="brand-btn-primary px-4 py-2 text-xs disabled:opacity-50"
               >
                 Apply to {bulkModalCategory.toUpperCase()} ({parseKeywordTokens(bulkModalText, bulkModalCategory).length} words)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add Custom Benchmark Sentence Modal */}
+      {benchmarkModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-forest-950/60 p-4 backdrop-blur-xs">
+          <div className="brand-card w-full max-w-lg space-y-4 p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-cream-border pb-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-cream-text flex items-center gap-2">
+                  <Database className="h-4 w-4 text-forest-700" />
+                  <span>Add Benchmark Test Sentence</span>
+                </h3>
+                <p className="text-xs text-cream-text2">
+                  Add an annotated ground-truth sentence to evaluate against classifier algorithms.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBenchmarkModalOpen(false);
+                  setNewBmText('');
+                  setNewBmTranslation('');
+                }}
+                className="rounded-full p-1 text-cream-text2 hover:bg-cream-tint hover:text-cream-text"
+                aria-label="Close modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5">
+              {/* Sentence Input */}
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-cream-text">
+                  Mansaka or Mixed Mansaka Sentence <span className="text-semantic-red">*</span>
+                </label>
+                <textarea
+                  value={newBmText}
+                  onChange={(e) => setNewBmText(e.target.value)}
+                  rows={2}
+                  placeholder="e.g. Madayaw an akong naagihan koman sa eskwelahan"
+                  className="brand-input w-full p-2.5 text-xs"
+                />
+              </div>
+
+              {/* Translation */}
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-cream-text">
+                  English Gloss / Translation
+                </label>
+                <input
+                  type="text"
+                  value={newBmTranslation}
+                  onChange={(e) => setNewBmTranslation(e.target.value)}
+                  placeholder="e.g. I had a wonderful experience at school today"
+                  className="brand-input w-full px-3 py-2 text-xs"
+                />
+              </div>
+
+              {/* Ground Truth Polarity */}
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-cream-text">
+                  Ground Truth Polarity Label
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNewBmGroundTruth('positive')}
+                    className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
+                      newBmGroundTruth === 'positive'
+                        ? 'border-semantic-green bg-semantic-green/15 text-semantic-green'
+                        : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
+                    }`}
+                  >
+                    <Smile className="h-3.5 w-3.5" />
+                    <span>Positive</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewBmGroundTruth('negative')}
+                    className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
+                      newBmGroundTruth === 'negative'
+                        ? 'border-semantic-red bg-semantic-red/15 text-semantic-red-dark'
+                        : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
+                    }`}
+                  >
+                    <Frown className="h-3.5 w-3.5" />
+                    <span>Negative</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewBmGroundTruth('neutral')}
+                    className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
+                      newBmGroundTruth === 'neutral'
+                        ? 'border-gold-500 bg-gold-500/15 text-gold-700'
+                        : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
+                    }`}
+                  >
+                    <Meh className="h-3.5 w-3.5" />
+                    <span>Neutral</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Dialect and Domain */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-cream-text">Dialect Register</label>
+                  <select
+                    value={newBmDialect}
+                    onChange={(e) => setNewBmDialect(e.target.value as 'Mansaka' | 'Mixed Mansaka')}
+                    className="brand-input w-full px-3 py-2 text-xs font-medium"
+                  >
+                    <option value="Mansaka">Pure Mansaka</option>
+                    <option value="Mixed Mansaka">Mixed Mansaka</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-cream-text">Domain</label>
+                  <select
+                    value={newBmDomain}
+                    onChange={(e) =>
+                      setNewBmDomain(
+                        e.target.value as 'Community' | 'Cultural Heritage' | 'Education' | 'Everyday Life'
+                      )
+                    }
+                    className="brand-input w-full px-3 py-2 text-xs font-medium"
+                  >
+                    <option value="Community">Community</option>
+                    <option value="Cultural Heritage">Cultural Heritage</option>
+                    <option value="Education">Education</option>
+                    <option value="Everyday Life">Everyday Life</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Actions */}
+            <div className="flex items-center justify-end gap-2.5 border-t border-cream-border pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setBenchmarkModalOpen(false);
+                  setNewBmText('');
+                  setNewBmTranslation('');
+                }}
+                className="brand-btn-secondary px-4 py-2 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleAddCustomBenchmark}
+                disabled={!newBmText.trim()}
+                className="brand-btn-primary px-4 py-2 text-xs disabled:opacity-50"
+              >
+                Add to Benchmark Suite
               </button>
             </div>
           </div>
