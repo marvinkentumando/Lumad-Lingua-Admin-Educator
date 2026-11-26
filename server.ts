@@ -411,15 +411,24 @@ interface ResolvedApifyToken {
 // Tracks which token started each async runId so polling/aborting hits the owning account.
 const runTokenMap = new Map<string, string>();
 
+let memoryApifyTokens: ApifyTokenEntry[] = [];
+
 function readRuntimeApifyConfig(): ApifyRuntimeConfig {
   try {
-    if (!fs.existsSync(APIFY_RUNTIME_CONFIG_PATH)) return {};
-    const raw = fs.readFileSync(APIFY_RUNTIME_CONFIG_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as ApifyRuntimeConfig;
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    if (fs.existsSync(APIFY_RUNTIME_CONFIG_PATH)) {
+      const raw = fs.readFileSync(APIFY_RUNTIME_CONFIG_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as ApifyRuntimeConfig;
+      if (parsed && typeof parsed === 'object') {
+        if (Array.isArray(parsed.apiTokens) && parsed.apiTokens.length > 0) {
+          memoryApifyTokens = parsed.apiTokens;
+        }
+        return parsed;
+      }
+    }
   } catch {
-    return {};
+    // Ignore read error
   }
+  return { apiTokens: memoryApifyTokens };
 }
 
 function getNormalizedRuntimeTokens(): ApifyTokenEntry[] {
@@ -453,6 +462,7 @@ function getNormalizedRuntimeTokens(): ApifyTokenEntry[] {
 }
 
 function writeRuntimeApifyConfig(tokens: ApifyTokenEntry[], updatedAt?: string): void {
+  memoryApifyTokens = tokens;
   try {
     const dir = path.dirname(APIFY_RUNTIME_CONFIG_PATH);
     if (!fs.existsSync(dir)) {
@@ -473,7 +483,7 @@ function writeRuntimeApifyConfig(tokens: ApifyTokenEntry[], updatedAt?: string):
       mode: 0o600,
     });
   } catch {
-    // Ignore read-only filesystem errors in serverless environments; in-memory & Firestore remain active.
+    // Ignore read-only filesystem errors in serverless environments; in-memory cache remains active.
   }
 }
 
