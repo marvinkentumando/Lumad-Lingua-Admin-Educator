@@ -202,8 +202,8 @@ export function AuditLogsView({
 
       <div className="brand-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cream-border bg-cream-tint/50 px-5 py-4">
-          <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[240px]">
-            <div className="relative flex-1 min-w-[200px] max-w-md">
+          <div className="flex flex-wrap items-center gap-3 min-w-0 w-full sm:w-auto sm:flex-1 sm:min-w-[240px]">
+            <div className="relative w-full sm:flex-1 sm:min-w-[200px] sm:max-w-md">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
                 aria-hidden="true"

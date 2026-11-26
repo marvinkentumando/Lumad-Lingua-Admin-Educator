@@ -191,7 +191,6 @@ export type NavSection =
   | 'vocabulary'
   | 'audio_recordings'
   | 'achievements'
-  | 'user_progress'
   | 'classrooms'
   | 'system_settings'
   | 'sentiment_dashboard'

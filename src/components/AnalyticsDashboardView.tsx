@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Download, RefreshCw, Search } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Download, Eye, RefreshCw, Search, Star } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -29,10 +29,13 @@ import type {
   PronunciationAttemptRecord,
   QuizAttemptRecord,
 } from '../types/lumad';
+import { SlideOverDrawer } from './SlideOverDrawer';
 
 interface AnalyticsDashboardViewProps {
   db: LumadDatabase;
   configuredPronunciationAlgorithm?: PronunciationAlgorithm;
+  initialFocusUserId?: string;
+  onClearFocusUser?: () => void;
   onNavigate: (section: NavSection, filterId?: string) => void;
 }
 
@@ -148,6 +151,8 @@ function escapeCsvCell(value: string | number | null): string {
 export function AnalyticsDashboardView({
   db,
   configuredPronunciationAlgorithm = 'dtw_hmm',
+  initialFocusUserId,
+  onClearFocusUser,
   onNavigate,
 }: AnalyticsDashboardViewProps) {
   const [classroomId, setClassroomId] = useState<string>('all');
@@ -155,10 +160,17 @@ export function AnalyticsDashboardView({
   const [dimensionTab, setDimensionTab] = useState<DimensionTab>('all');
   const [tierFilter, setTierFilter] = useState<TierFilter>('all');
   const [search, setSearch] = useState('');
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(initialFocusUserId ?? null);
 
   const [quizAttempts, setQuizAttempts] = useState<QuizAttemptRecord[]>([]);
   const [pronunciationAttempts, setPronunciationAttempts] = useState<PronunciationAttemptRecord[]>([]);
   const [telemetryLoading, setTelemetryLoading] = useState(false);
+
+  useEffect(() => {
+    if (initialFocusUserId) {
+      setSelectedUserId(initialFocusUserId);
+    }
+  }, [initialFocusUserId]);
 
   const loadExtendedTelemetry = useCallback(async () => {
     setTelemetryLoading(true);
@@ -738,6 +750,64 @@ export function AnalyticsDashboardView({
               </div>
             )}
           </section>
+
+          {/* Per-Lesson Completion Telemetry Table */}
+          <section className="brand-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cream-border bg-cream-tint/40 px-4 py-3.5 sm:px-5 sm:py-4">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-cream-text">
+                  Per-Lesson Completion Telemetry
+                </h2>
+                <p className="mt-0.5 text-xs text-cream-text2">
+                  Exact completions, completion rates, and mean star ratings across the current filter.
+                </p>
+              </div>
+              <span className="font-mono text-xs font-medium text-cream-text2 tabular-nums">
+                {analytics.lessonMetrics.length} lessons
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[580px] border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
+                    <th className="px-4 py-3">Lesson</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Completed Learners</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Completion Rate</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Mean Star Rating</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-cream-border/60">
+                  {analytics.lessonMetrics.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-10 text-center text-xs text-cream-text2">
+                        No lessons found for this selection.
+                      </td>
+                    </tr>
+                  ) : (
+                    analytics.lessonMetrics.map((metric) => (
+                      <tr key={metric.lessonId} className="transition-colors hover:bg-gold-50">
+                        <td className="px-4 py-3">
+                          <div className="font-display text-sm font-semibold text-cream-text">
+                            {metric.title}
+                          </div>
+                          <div className="text-xs text-cream-text2">{metric.shortLabel}</div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs font-medium text-cream-text tabular-nums">
+                          {metric.completions} / {analytics.scopedLearnerCount}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-forest-500 tabular-nums">
+                          {metric.completionRate}%
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs font-bold text-gold-800 tabular-nums">
+                          {metric.avgStars !== null ? `${metric.avgStars.toFixed(1)} / 3.0` : '—'}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </>
       )}
 
@@ -1237,10 +1307,11 @@ export function AnalyticsDashboardView({
                     <td className="px-3 py-3 text-right sm:px-4">
                       <button
                         type="button"
-                        onClick={() => onNavigate('user_progress', row.userId)}
-                        className="brand-btn-secondary whitespace-nowrap px-3 py-1 text-xs text-forest-500"
+                        onClick={() => setSelectedUserId(row.userId)}
+                        className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1 text-xs text-forest-500"
                       >
-                        View Progress
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Lesson Stars</span>
                       </button>
                     </td>
                   </tr>
@@ -1250,6 +1321,126 @@ export function AnalyticsDashboardView({
           </table>
         </div>
       </section>
+
+      {(() => {
+        const selectedUser = selectedUserId
+          ? db.users.find((u) => u.userId === selectedUserId)
+          : undefined;
+        const selectedProgress = selectedUserId
+          ? db.user_progress.find((p) => p.userId === selectedUserId)
+          : undefined;
+        const selectedRow = selectedUserId
+          ? analytics.learnerRows.find((r) => r.userId === selectedUserId)
+          : undefined;
+
+        const completedLessonIds = selectedProgress?.completedLessonIds ?? [];
+        const lessonStars = selectedProgress?.lessonStars ?? {};
+        const totalCompleted =
+          selectedProgress?.totalLessonsCompleted ?? selectedRow?.completedLessons ?? 0;
+        const masteryPct =
+          selectedProgress?.overallMasteryPercentage ?? selectedRow?.overallMasteryPercentage ?? 0;
+
+        const unitOrderMap = new Map(db.learning_units.map((u) => [u.unitId, u.unitNumber]));
+        const orderedLessons = [...db.lessons].sort((a, b) => {
+          const ua = unitOrderMap.get(a.unitId) ?? 999;
+          const ub = unitOrderMap.get(b.unitId) ?? 999;
+          if (ua !== ub) return ua - ub;
+          return a.lessonOrder - b.lessonOrder;
+        });
+
+        return (
+          <SlideOverDrawer
+            open={Boolean(selectedUserId)}
+            title={
+              selectedUser
+                ? `${selectedUser.name} — Mastery`
+                : selectedRow
+                  ? `${selectedRow.name} — Mastery`
+                  : 'Learner Mastery Breakdown'
+            }
+            subtitle={selectedUserId ? `ID: ${selectedUserId}` : undefined}
+            copyId={selectedUserId ?? undefined}
+            onClose={() => {
+              setSelectedUserId(null);
+              onClearFocusUser?.();
+            }}
+          >
+            {selectedUserId && (
+              <div className="space-y-6">
+                <div className="grid grid-cols-2 gap-4 rounded-[20px] border border-cream-border bg-cream-tint/50 p-4">
+                  <div>
+                    <div className="text-xs font-semibold text-cream-text2">
+                      Total Lessons Completed
+                    </div>
+                    <div className="mt-1 font-display text-2xl font-bold text-cream-text tabular-nums">
+                      {totalCompleted}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-cream-text2">Overall Mastery</div>
+                    <div className="mt-1 font-display text-2xl font-bold text-semantic-green-dark tabular-nums">
+                      {masteryPct}%
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <h3 className="font-display text-base font-semibold text-cream-text">
+                    Lesson Stars &amp; Completed Lessons
+                  </h3>
+                  <div className="mt-3 divide-y divide-cream-border/60 rounded-[20px] border border-cream-border bg-cream-surface">
+                    {orderedLessons.map((lesson) => {
+                      const completed = completedLessonIds.includes(lesson.lessonId);
+                      const stars = lessonStars[lesson.lessonId] ?? 0;
+
+                      return (
+                        <div
+                          key={lesson.lessonId}
+                          className="flex items-center justify-between gap-3 px-4 py-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <CheckCircle2
+                                className={`h-4 w-4 shrink-0 ${
+                                  completed ? 'text-semantic-green' : 'text-cream-border'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate text-sm font-semibold text-cream-text">
+                                {lesson.title}
+                              </span>
+                            </div>
+                            <div className="ml-6 text-xs text-cream-text2">
+                              {completed ? 'Completed' : 'Pending'}
+                            </div>
+                          </div>
+
+                          <div
+                            className="flex shrink-0 items-center gap-1"
+                            aria-label={`${stars} out of 3 stars`}
+                          >
+                            {[1, 2, 3].map((n) => (
+                              <Star
+                                key={n}
+                                className={`h-4 w-4 ${
+                                  n <= stars
+                                    ? 'fill-gold-500 text-gold-700'
+                                    : 'text-cream-border'
+                                }`}
+                                aria-hidden="true"
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </SlideOverDrawer>
+        );
+      })()}
     </div>
   );
 }

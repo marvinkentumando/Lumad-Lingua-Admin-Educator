@@ -26,6 +26,7 @@ interface EducatorClassroomsViewProps {
   progressList: UserProgress[];
   currentUserEmail?: string | null;
   currentUserUid?: string | null;
+  restrictToOwned?: boolean;
   onCreate: (classroom: Classroom) => Promise<void>;
   onUpdate: (classId: string, patch: Partial<Classroom>) => Promise<void>;
   onDelete: (classId: string) => Promise<void>;
@@ -49,6 +50,7 @@ export function EducatorClassroomsView({
   progressList,
   currentUserEmail,
   currentUserUid,
+  restrictToOwned = false,
   onCreate,
   onUpdate,
   onDelete,
@@ -88,9 +90,19 @@ export function EducatorClassroomsView({
     notes: '',
   });
 
+  const ownedClassrooms = useMemo(() => {
+    if (!restrictToOwned) return classrooms;
+    const normalizedEmail = (currentUserEmail ?? '').trim().toLowerCase();
+    return classrooms.filter((c) => {
+      if (currentUserUid && c.educatorUid && c.educatorUid === currentUserUid) return true;
+      if (normalizedEmail && c.educatorEmail.trim().toLowerCase() === normalizedEmail) return true;
+      return false;
+    });
+  }, [classrooms, restrictToOwned, currentUserUid, currentUserEmail]);
+
   const filteredClassrooms = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return [...classrooms]
+    return [...ownedClassrooms]
       .sort((a, b) => a.name.localeCompare(b.name))
       .filter((c) => {
         if (!q) return true;
@@ -100,11 +112,11 @@ export function EducatorClassroomsView({
           c.joinCode.toLowerCase().includes(q)
         );
       });
-  }, [classrooms, search]);
+  }, [ownedClassrooms, search]);
 
   const activeRosterClass = useMemo(
-    () => classrooms.find((c) => c.classId === rosterClassId) ?? null,
-    [classrooms, rosterClassId]
+    () => ownedClassrooms.find((c) => c.classId === rosterClassId) ?? null,
+    [ownedClassrooms, rosterClassId]
   );
 
   const openCreate = () => {
@@ -298,7 +310,7 @@ export function EducatorClassroomsView({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="relative flex-1 max-w-sm min-w-[220px]">
+        <div className="relative w-full sm:flex-1 sm:max-w-sm sm:min-w-[220px]">
           <Search
             className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
             aria-hidden="true"
@@ -402,7 +414,7 @@ export function EducatorClassroomsView({
                     <p className="mt-3 text-sm text-cream-text2 line-clamp-2">{classroom.notes}</p>
                   )}
 
-                  <div className="mt-4 grid grid-cols-3 gap-3 rounded-[16px] border border-cream-border bg-cream-tint/45 p-3">
+                  <div className="mt-4 grid grid-cols-1 gap-2.5 rounded-[16px] border border-cream-border bg-cream-tint/45 p-3 sm:grid-cols-3 sm:gap-3">
                     <div>
                       <div className="text-[11px] font-bold uppercase tracking-[0.6px] text-cream-text2">
                         Students

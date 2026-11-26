@@ -295,7 +295,7 @@ export function AccountModal({
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
                 placeholder="Your full name"
-                className="brand-input flex-1 min-w-[200px] px-3.5 py-2 text-sm"
+                className="brand-input w-full sm:flex-1 sm:min-w-[200px] px-3.5 py-2 text-sm"
                 required
               />
               <button

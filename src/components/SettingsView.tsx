@@ -586,6 +586,13 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
                     </p>
                   )}
 
+                  {apifyStatus?.ephemeralRuntime &&
+                    apifyStatus.tokens.some((t) => t.source === 'settings') && (
+                      <div className="mt-2 rounded-[12px] border border-gold-500/45 bg-gold-50 px-3 py-2 text-xs font-medium text-forest-900">
+                        Running on a serverless runtime: tokens added in Settings are stored in temporary instance storage (<code className="font-mono">/tmp</code>) and may reset after cold starts. Set <code className="font-mono">APIFY_TOKEN</code> in your deployment environment variables for permanent persistence.
+                      </div>
+                    )}
+
                   <p className="mt-2 text-xs leading-relaxed text-cream-text2">
                     Saved tokens stay exclusively on the backend server (never written to Firestore or exposed back to browsers). For permanent persistence across Vercel or cloud redeploys, add <code className="font-mono">APIFY_TOKEN</code> in your deployment Environment Variables or AI Studio Secrets.
                   </p>

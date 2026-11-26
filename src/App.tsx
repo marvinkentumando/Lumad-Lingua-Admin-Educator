@@ -25,7 +25,6 @@ import { EducatorClassroomsView } from './components/EducatorClassroomsView';
 import { LessonsView } from './components/LessonsView';
 import { NotificationCenter } from './components/NotificationCenter';
 import { OverviewView } from './components/OverviewView';
-import { ProgressView } from './components/ProgressView';
 import { SentimentDashboardView } from './components/SentimentDashboardView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
@@ -45,6 +44,7 @@ import {
   bulkImportUnits,
   bulkImportVocabulary,
   bulkUpdateActivityAudioPaths,
+  bulkUpdateLessonFlashcardAudioPaths,
   bulkUpdateVocabularyAudioReferences,
   createAppNotification,
   createFirestoreDocument,
@@ -104,8 +104,9 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     subtitle: 'Mansaka curriculum hierarchy, dictionary coverage, and learner telemetry.',
   },
   analytics_dashboard: {
-    title: 'Analytics Dashboard',
-    subtitle: 'Track learner mastery, lesson completion, quiz scores, XP impact, and speaking accuracy in one place.',
+    title: 'Analytics & Mastery',
+    subtitle:
+      'Track learner mastery, per-lesson star ratings, quiz scores, XP impact, and speaking accuracy in one place.',
   },
   classrooms: {
     title: 'Classrooms & Cohorts',
@@ -139,10 +140,6 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'User Management',
     subtitle:
       'View all registered users, assign Administrator, Educator, or Learner roles, inspect progress, or manage accounts.',
-  },
-  user_progress: {
-    title: 'Progress & Mastery',
-    subtitle: 'Read completed lesson histories, star ratings, and mastery telemetry.',
   },
   system_settings: {
     title: 'System & Integration Settings',
@@ -231,7 +228,7 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [unitFilterForLessons, setUnitFilterForLessons] = useState<string>('all');
   const [lessonFilterForActivities, setLessonFilterForActivities] = useState<string>('all');
-  const [progressFocusUserId, setProgressFocusUserId] = useState<string | undefined>(undefined);
+  const [analyticsFocusUserId, setAnalyticsFocusUserId] = useState<string | undefined>(undefined);
   const [portabilityOpen, setPortabilityOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -801,19 +798,24 @@ export default function App() {
     showToast('Signed out.');
   };
 
+  const toNavSection = (collection: CollectionName): NavSection =>
+    collection === 'user_progress' ? 'analytics_dashboard' : collection;
+
   const handleNavigate = (section: NavSection, filterId?: string) => {
-    if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(section)) {
+    const resolvedSection: NavSection =
+      (section as string) === 'user_progress' ? 'analytics_dashboard' : section;
+    if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(resolvedSection)) {
       setActiveSection('overview');
       return;
     }
-    if (section === 'lessons') {
+    if (resolvedSection === 'lessons') {
       setUnitFilterForLessons(filterId ?? 'all');
-    } else if (section === 'learning_activities') {
+    } else if (resolvedSection === 'learning_activities') {
       setLessonFilterForActivities(filterId ?? 'all');
-    } else if (section === 'user_progress') {
-      setProgressFocusUserId(filterId);
+    } else if (resolvedSection === 'analytics_dashboard') {
+      setAnalyticsFocusUserId(filterId);
     }
-    setActiveSection(section);
+    setActiveSection(resolvedSection);
   };
 
   const handleCreate = async <K extends CollectionName>(
@@ -854,7 +856,7 @@ export default function App() {
         notificationTitle: `${label} created`,
         notificationMessage: `Added a new ${label.toLowerCase()} in ${collection}.`,
         category: collection === 'users' ? 'users' : 'curriculum',
-        targetSection: collection,
+        targetSection: toNavSection(collection),
       });
       showToast(`${label} saved.`);
     } catch (err) {
@@ -890,7 +892,7 @@ export default function App() {
         notificationTitle: `${label} updated`,
         notificationMessage: `Modified ${label.toLowerCase()} ${id}.`,
         category: collection === 'users' ? 'users' : 'curriculum',
-        targetSection: collection,
+        targetSection: toNavSection(collection),
         details: { changedFields: Object.keys(patch as Record<string, unknown>) },
       });
       showToast(`${label} updated.`);
@@ -993,7 +995,7 @@ export default function App() {
         notificationTitle: `${label} deleted`,
         notificationMessage: `Deleted ${label.toLowerCase()} ${id}.`,
         category: collection === 'users' ? 'users' : 'curriculum',
-        targetSection: collection,
+        targetSection: toNavSection(collection),
         details: cascaded > 0 ? { cascadedRecords: cascaded } : undefined,
       });
       const suffix = cascaded > 0 ? ` (${cascaded} linked record(s) removed)` : '';
@@ -1357,9 +1359,7 @@ export default function App() {
   const sectionTitle =
     activeRole === 'educator' && activeSection === 'classrooms'
       ? 'My Classrooms'
-      : activeRole === 'educator' && activeSection === 'user_progress'
-        ? 'Student Progress'
-        : meta.title;
+      : meta.title;
 
   const sectionSubtitle =
     activeSection === 'overview' && isEducatorView
@@ -1371,6 +1371,26 @@ export default function App() {
             activeSection === 'vocabulary')
         ? `Read-only classroom reference — ${meta.subtitle.toLowerCase()}`
         : meta.subtitle;
+
+  const educatorScopedDb = useMemo<LumadDatabase | null>(() => {
+    if (!db) return null;
+    if (adminRole !== 'educator') return db;
+
+    const uid = currentUser?.uid ?? '';
+    const email = (currentUser?.email ?? '').trim().toLowerCase();
+    const ownedClassrooms = db.classrooms.filter((c) => {
+      if (uid && c.educatorUid && c.educatorUid === uid) return true;
+      if (email && c.educatorEmail.trim().toLowerCase() === email) return true;
+      return false;
+    });
+    const enrolledIds = new Set(ownedClassrooms.flatMap((c) => c.studentIds));
+    return {
+      ...db,
+      classrooms: ownedClassrooms,
+      users: db.users.filter((u) => enrolledIds.has(u.userId)),
+      user_progress: db.user_progress.filter((p) => enrolledIds.has(p.userId)),
+    };
+  }, [db, adminRole, currentUser]);
 
   const isEmptyDatabase =
     db !== null &&
@@ -1490,7 +1510,7 @@ export default function App() {
         <Sidebar
           activeSection={activeSection}
           onSelectSection={(sec) => handleNavigate(sec)}
-          db={db}
+          db={educatorScopedDb ?? db}
           resolvedRole={adminRole}
           activeRole={activeRole}
           onSwitchRolePreview={(role) => setPreviewRole(role === 'admin' ? null : 'educator')}
@@ -1654,26 +1674,33 @@ export default function App() {
             db && (
               <>
                 {activeSection === 'overview' && (
-                  <OverviewView db={db} adminRole={activeRole} onNavigate={handleNavigate} />
+                  <OverviewView
+                    db={educatorScopedDb ?? db}
+                    adminRole={activeRole}
+                    onNavigate={handleNavigate}
+                  />
                 )}
 
                 {activeSection === 'analytics_dashboard' && (
                   <AnalyticsDashboardView
-                    db={db}
+                    db={educatorScopedDb ?? db}
                     configuredPronunciationAlgorithm={appSettings.pronunciationAlgorithm}
+                    initialFocusUserId={analyticsFocusUserId}
+                    onClearFocusUser={() => setAnalyticsFocusUserId(undefined)}
                     onNavigate={handleNavigate}
                   />
                 )}
 
                 {activeSection === 'classrooms' && (
                   <EducatorClassroomsView
-                    classrooms={db.classrooms}
+                    classrooms={(educatorScopedDb ?? db).classrooms}
                     users={db.users}
                     units={db.learning_units}
                     lessons={db.lessons}
-                    progressList={db.user_progress}
+                    progressList={(educatorScopedDb ?? db).user_progress}
                     currentUserEmail={currentUser?.email}
                     currentUserUid={currentUser?.uid}
+                    restrictToOwned={adminRole === 'educator'}
                     onCreate={(classroom: Classroom) =>
                       handleCreate('classrooms', classroom, 'Classroom')
                     }
@@ -1681,7 +1708,7 @@ export default function App() {
                       handleUpdate('classrooms', id, patch, 'Classroom')
                     }
                     onDelete={(id) => handleDelete('classrooms', id, 'Classroom')}
-                    onInspectProgress={(userId) => handleNavigate('user_progress', userId)}
+                    onInspectProgress={(userId) => handleNavigate('analytics_dashboard', userId)}
                   />
                 )}
 
@@ -1706,7 +1733,7 @@ export default function App() {
                     onDelete={(id) => handleDelete('users', id, 'User account')}
                     onDeleteAdminOnly={handleDeleteAdminOnly}
                     onSendPasswordReset={handleAdminSendUserPasswordReset}
-                    onInspectProgress={(userId) => handleNavigate('user_progress', userId)}
+                    onInspectProgress={(userId) => handleNavigate('analytics_dashboard', userId)}
                   />
                 )}
 
@@ -1791,6 +1818,7 @@ export default function App() {
                   <AudioRecordingsView
                     vocabulary={db.vocabulary}
                     activities={db.learning_activities}
+                    lessons={db.lessons}
                     readOnly={isEducatorView}
                     onSyncVocabularyAudio={async (
                       updates: Array<{
@@ -1837,6 +1865,24 @@ export default function App() {
                           : prev
                       );
                     }}
+                    onSyncLessonFlashcardAudio={async (
+                      updates: Array<{ lessonId: string; flashcards: LessonFlashcard[] }>
+                    ) => {
+                      await bulkUpdateLessonFlashcardAudioPaths(updates);
+                      const updateMap = new Map(updates.map((u) => [u.lessonId, u.flashcards]));
+                      setDb((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              lessons: prev.lessons.map((l) =>
+                                updateMap.has(l.lessonId)
+                                  ? { ...l, flashcards: updateMap.get(l.lessonId)! }
+                                  : l
+                              ),
+                            }
+                          : prev
+                      );
+                    }}
                     onLogAudioEvent={(evt) =>
                       logAdminEvent({
                         action: evt.action,
@@ -1866,16 +1912,6 @@ export default function App() {
                     }
                     onDelete={(id) => handleDelete('achievements', id, 'Achievement badge')}
                     onSeedStarterBadges={handleSeedStarterAchievements}
-                  />
-                )}
-
-                {activeSection === 'user_progress' && (
-                  <ProgressView
-                    progressList={db.user_progress}
-                    users={db.users}
-                    lessons={db.lessons}
-                    classrooms={db.classrooms}
-                    initialUserId={progressFocusUserId}
                   />
                 )}
 

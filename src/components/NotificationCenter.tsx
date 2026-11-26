@@ -107,7 +107,7 @@ export function NotificationCenter({
         <div
           role="dialog"
           aria-label="Notifications panel"
-          className="absolute right-0 mt-2 w-80 sm:w-96 rounded-[18px] border border-cream-border bg-cream-surface shadow-xl z-40 overflow-hidden"
+          className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] sm:w-96 rounded-[18px] border border-cream-border bg-cream-surface shadow-xl z-40 overflow-hidden"
         >
           <div className="flex items-center justify-between border-b border-cream-border bg-cream-tint/60 px-4 py-3">
             <div>

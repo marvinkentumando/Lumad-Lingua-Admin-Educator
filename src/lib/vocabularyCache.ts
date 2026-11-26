@@ -4,11 +4,17 @@ const DB_NAME = 'lumad_lingua_cache';
 const DB_VERSION = 1;
 const STORE_NAME = 'collections';
 const VOCAB_KEY = 'vocabulary_v1';
-const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours hard cache expiry
+const SOFT_REVALIDATE_MS = 5 * 60 * 1000; // 5 minutes background revalidation window
 
 interface CachedVocabularyPayload {
   updatedAt: number;
   entries: VocabularyEntry[];
+}
+
+export interface CachedVocabularyResult {
+  entries: VocabularyEntry[];
+  isStale: boolean;
 }
 
 function openCacheDb(): Promise<IDBDatabase | null> {
@@ -34,9 +40,10 @@ function openCacheDb(): Promise<IDBDatabase | null> {
   });
 }
 
-export async function readCachedVocabulary(
-  maxAgeMs = DEFAULT_TTL_MS
-): Promise<VocabularyEntry[] | null> {
+export async function readCachedVocabularyWithMeta(
+  maxAgeMs = DEFAULT_TTL_MS,
+  revalidateAfterMs = SOFT_REVALIDATE_MS
+): Promise<CachedVocabularyResult | null> {
   const db = await openCacheDb();
   if (!db) return null;
 
@@ -55,7 +62,10 @@ export async function readCachedVocabulary(
           payload.entries.length > 0 &&
           Date.now() - payload.updatedAt < maxAgeMs
         ) {
-          resolve(payload.entries);
+          resolve({
+            entries: payload.entries,
+            isStale: Date.now() - payload.updatedAt >= revalidateAfterMs,
+          });
         } else {
           resolve(null);
         }
@@ -71,6 +81,13 @@ export async function readCachedVocabulary(
       resolve(null);
     }
   });
+}
+
+export async function readCachedVocabulary(
+  maxAgeMs = DEFAULT_TTL_MS
+): Promise<VocabularyEntry[] | null> {
+  const result = await readCachedVocabularyWithMeta(maxAgeMs);
+  return result ? result.entries : null;
 }
 
 export async function writeCachedVocabulary(entries: VocabularyEntry[]): Promise<void> {

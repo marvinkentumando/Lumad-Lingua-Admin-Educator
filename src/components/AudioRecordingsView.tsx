@@ -60,6 +60,8 @@ import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
 import type {
   AudioRecordingMetadata,
   LearningActivity,
+  Lesson,
+  LessonFlashcard,
   VocabularyAudioReference,
   VocabularyEntry,
 } from '../types/lumad';
@@ -69,6 +71,7 @@ import { SlideOverDrawer } from './SlideOverDrawer';
 interface AudioRecordingsViewProps {
   vocabulary: VocabularyEntry[];
   activities: LearningActivity[];
+  lessons?: Lesson[];
   readOnly?: boolean;
   onSyncVocabularyAudio: (
     updates: Array<{
@@ -79,6 +82,9 @@ interface AudioRecordingsViewProps {
   ) => Promise<void>;
   onSyncActivityAudio: (
     updates: Array<{ activityId: string; audioAssetPath: string }>
+  ) => Promise<void>;
+  onSyncLessonFlashcardAudio?: (
+    updates: Array<{ lessonId: string; flashcards: LessonFlashcard[] }>
   ) => Promise<void>;
   onLogAudioEvent?: (input: {
     action: 'create' | 'update' | 'delete';
@@ -107,9 +113,11 @@ const PAGE_SIZE_OPTIONS = [15, 25, 50, 100] as const;
 export function AudioRecordingsView({
   vocabulary,
   activities,
+  lessons = [],
   readOnly = false,
   onSyncVocabularyAudio,
   onSyncActivityAudio,
+  onSyncLessonFlashcardAudio,
   onLogAudioEvent,
   onNotify,
 }: AudioRecordingsViewProps) {
@@ -773,6 +781,22 @@ export function AudioRecordingsView({
         affectedActivities.map((a) => ({ activityId: a.activityId, audioAssetPath: newPath }))
       );
     }
+
+    if (onSyncLessonFlashcardAudio && lessons.length > 0) {
+      const affectedLessons = lessons.filter((l) =>
+        l.flashcards?.some((fc) => (fc.audioPath ?? '').trim() === oldPath)
+      );
+      if (affectedLessons.length > 0) {
+        await onSyncLessonFlashcardAudio(
+          affectedLessons.map((lesson) => ({
+            lessonId: lesson.lessonId,
+            flashcards: (lesson.flashcards ?? []).map((fc) =>
+              (fc.audioPath ?? '').trim() === oldPath ? { ...fc, audioPath: newPath } : fc
+            ),
+          }))
+        );
+      }
+    }
   };
 
   const handleReplaceFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -914,6 +938,24 @@ export function AudioRecordingsView({
         await onSyncActivityAudio(
           linkedActs.map((a) => ({ activityId: a.activityId, audioAssetPath: '' }))
         );
+      }
+
+      if (onSyncLessonFlashcardAudio && lessons.length > 0) {
+        const affectedLessons = lessons.filter((l) =>
+          l.flashcards?.some((fc) => (fc.audioPath ?? '').trim() === deleteTarget.assetPath)
+        );
+        if (affectedLessons.length > 0) {
+          await onSyncLessonFlashcardAudio(
+            affectedLessons.map((lesson) => ({
+              lessonId: lesson.lessonId,
+              flashcards: (lesson.flashcards ?? []).map((fc) =>
+                (fc.audioPath ?? '').trim() === deleteTarget.assetPath
+                  ? { ...fc, audioPath: '' }
+                  : fc
+              ),
+            }))
+          );
+        }
       }
 
       setInventory((prev) => prev.filter((item) => item.assetPath !== deleteTarget.assetPath));
@@ -1063,8 +1105,8 @@ export function AudioRecordingsView({
 
       {/* Filter & Actions Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
-          <div className="relative flex-1 min-w-[210px] max-w-sm">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0 w-full sm:w-auto sm:flex-1 sm:min-w-[260px]">
+          <div className="relative w-full sm:flex-1 sm:min-w-[210px] sm:max-w-sm">
             <Search
               className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
               aria-hidden="true"

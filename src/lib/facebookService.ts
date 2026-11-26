@@ -66,6 +66,7 @@ export interface ApifyConfigStatus {
   source: 'settings' | 'env' | 'none';
   maskedToken: string | null;
   tokenCount: number;
+  ephemeralRuntime?: boolean;
   tokens: ApifyTokenSummary[];
   updatedAt?: string;
 }

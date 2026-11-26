@@ -1,6 +1,5 @@
 import {
   Award,
-  BarChart3,
   BookA,
   BookOpen,
   Database,
@@ -71,7 +70,7 @@ export function Sidebar({
             label: 'Console',
             items: [
               { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-              { id: 'analytics_dashboard', label: 'Analytics Dashboard', icon: TrendingUp },
+              { id: 'analytics_dashboard', label: 'Analytics & Mastery', icon: TrendingUp },
             ],
           },
           {
@@ -134,12 +133,6 @@ export function Sidebar({
                 icon: Users,
                 count: totalUsersCount ?? db.users.length,
               },
-              {
-                id: 'user_progress',
-                label: 'Progress & Mastery',
-                icon: BarChart3,
-                count: db.user_progress.length,
-              },
             ],
           },
           {
@@ -168,18 +161,12 @@ export function Sidebar({
             label: 'Teaching',
             items: [
               { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-              { id: 'analytics_dashboard', label: 'Analytics Dashboard', icon: TrendingUp },
+              { id: 'analytics_dashboard', label: 'Analytics & Mastery', icon: TrendingUp },
               {
                 id: 'classrooms',
                 label: 'My Classrooms',
                 icon: GraduationCap,
                 count: db.classrooms.length,
-              },
-              {
-                id: 'user_progress',
-                label: 'Student Progress',
-                icon: BarChart3,
-                count: db.user_progress.length,
               },
             ],
           },
@@ -398,7 +385,7 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden w-64 shrink-0 lg:block">{navContent}</aside>
+      <aside className="hidden w-64 shrink-0 lg:block lg:sticky lg:top-0 lg:h-screen">{navContent}</aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-40 flex lg:hidden">
           <div className="fixed inset-0 bg-forest-900/60" onClick={onCloseMobile} aria-hidden="true" />

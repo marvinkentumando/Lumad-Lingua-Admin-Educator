@@ -113,7 +113,7 @@ export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('user_progress')}
+              onClick={() => onNavigate('analytics_dashboard')}
               className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-forest-500 hover:text-forest-400 whitespace-nowrap"
             >
               <span>Inspect student progress</span>
@@ -248,10 +248,10 @@ export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
               </div>
               <button
                 type="button"
-                onClick={() => onNavigate('user_progress')}
+                onClick={() => onNavigate('analytics_dashboard')}
                 className="whitespace-nowrap shrink-0 text-xs font-bold text-forest-500 hover:text-forest-400"
               >
-                Full progress
+                Full analytics
               </button>
             </div>
             <div className="divide-y divide-cream-border/60">
@@ -289,7 +289,7 @@ export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
                         </span>
                         <button
                           type="button"
-                          onClick={() => onNavigate('user_progress', student.userId)}
+                          onClick={() => onNavigate('analytics_dashboard', student.userId)}
                           className="brand-btn-secondary whitespace-nowrap px-2.5 py-1 text-xs"
                         >
                           Inspect
@@ -389,10 +389,10 @@ export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
           </div>
           <button
             type="button"
-            onClick={() => onNavigate('user_progress')}
+            onClick={() => onNavigate('analytics_dashboard')}
             className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-forest-500 hover:text-forest-400 whitespace-nowrap"
           >
-            <span>View telemetry</span>
+            <span>Open analytics</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
@@ -497,10 +497,10 @@ export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('user_progress')}
+              onClick={() => onNavigate('analytics_dashboard')}
               className="whitespace-nowrap shrink-0 text-xs font-bold text-forest-500 hover:text-forest-400"
             >
-              Full telemetry
+              Full analytics
             </button>
           </div>
           <div className="divide-y divide-cream-border/60">

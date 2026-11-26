@@ -145,7 +145,7 @@ export function AchievementsView({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="relative flex-1 max-w-sm min-w-[220px]">
+        <div className="relative w-full sm:flex-1 sm:max-w-sm sm:min-w-[220px]">
           <Search
             className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
             aria-hidden="true"
@@ -360,7 +360,7 @@ export function AchievementsView({
               )}
             </div>
 
-            <div className="mt-2 grid grid-cols-6 gap-2">
+            <div className="mt-2 grid grid-cols-4 sm:grid-cols-6 gap-2">
               {ACHIEVEMENT_EMOJI_PRESETS.map((preset) => {
                 const resolvedCurrent = resolveAchievementEmoji(formState.iconName);
                 const selected = resolvedCurrent === preset.emoji;

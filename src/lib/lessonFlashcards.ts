@@ -120,10 +120,27 @@ export function resolveLessonFlashcards(
   if (!lesson) return [];
 
   if (Array.isArray(lesson.flashcards) && lesson.flashcards.length > 0) {
-    return lesson.flashcards.map((card) => ({
-      ...card,
-      source: 'curated',
-    }));
+    const vocabById = new Map(vocabulary.map((v) => [v.wordId, v]));
+    return lesson.flashcards.map((card) => {
+      const linked = card.vocabularyWordId ? vocabById.get(card.vocabularyWordId) : undefined;
+      if (!linked) {
+        return {
+          ...card,
+          source: 'curated',
+        };
+      }
+      return {
+        ...card,
+        mansaka: linked.mansakaWord || card.mansaka,
+        english: linked.englishTranslation || card.english,
+        pronunciation: linked.pronunciation ?? card.pronunciation,
+        partOfSpeech: linked.partOfSpeech || card.partOfSpeech,
+        exampleMansaka: linked.exampleSentenceMansaka || card.exampleMansaka,
+        exampleEnglish: linked.exampleSentenceEnglish || card.exampleEnglish,
+        audioPath: linked.audioUrl || card.audioPath,
+        source: 'curated',
+      };
+    });
   }
 
   return deriveAutoFlashcards(lesson, unit, lessonActivities, vocabulary);

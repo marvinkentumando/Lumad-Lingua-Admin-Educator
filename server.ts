@@ -534,6 +534,7 @@ function buildApifyConfigPayload() {
     source: primary?.source ?? ('none' as const),
     maskedToken: primary ? maskToken(primary.token) : null,
     tokenCount: tokens.length,
+    ephemeralRuntime: IS_SERVERLESS_RUNTIME,
     tokens: tokens.map((t) => ({
       id: t.id,
       label: t.label,

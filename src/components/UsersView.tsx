@@ -280,18 +280,32 @@ export function UsersView({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!formState.userId.trim() || !formState.name.trim() || !formState.email.trim()) {
+    const cleanId = formState.userId.trim();
+    const cleanName = formState.name.trim();
+    const cleanEmail = formState.email.trim();
+    if (!cleanId || !cleanName || !cleanEmail) {
       setFormError('User ID, name, and email are required.');
       return;
+    }
+    if (!editingUser) {
+      const duplicateByEmail = unifiedUsers.find(
+        (u) => u.email.trim().toLowerCase() === cleanEmail.toLowerCase()
+      );
+      if (duplicateByEmail) {
+        setFormError(
+          `An account with email "${cleanEmail}" already exists (${duplicateByEmail.userId}). Edit that record instead of creating a duplicate.`
+        );
+        return;
+      }
     }
     setSaving(true);
     setFormError(null);
     try {
       const payload: LearnerUser = {
         ...formState,
-        userId: formState.userId.trim(),
-        name: formState.name.trim(),
-        email: formState.email.trim(),
+        userId: cleanId,
+        name: cleanName,
+        email: cleanEmail,
         totalXp: Math.max(0, Number(formState.totalXp) || 0),
         level: Math.max(1, Number(formState.level) || 1),
         streakDays: Math.max(0, Number(formState.streakDays) || 0),
@@ -483,8 +497,8 @@ export function UsersView({
 
       {/* Filters & Actions Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
-          <div className="relative flex-1 max-w-sm min-w-[220px]">
+        <div className="flex flex-wrap items-center gap-3 min-w-0 w-full sm:w-auto sm:flex-1 sm:min-w-[260px]">
+          <div className="relative w-full sm:flex-1 sm:max-w-sm sm:min-w-[220px]">
             <Search
               className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
               aria-hidden="true"
@@ -831,6 +845,11 @@ export function UsersView({
               className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
               required
             />
+            {!editingUser && (
+              <p className="mt-1 text-[11px] text-cream-text2">
+                Paste the user&apos;s Firebase Auth UID so their profile matches app sign-in. Creating a Firestore profile does not create Firebase Auth login credentials.
+              </p>
+            )}
           </div>
 
           <div>
@@ -879,7 +898,7 @@ export function UsersView({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label htmlFor="user-xp" className="block text-xs font-bold text-cream-text">
                 Total XP
@@ -1043,7 +1062,7 @@ export function UsersView({
         description={
           deletingUser
             ? deletingUser.hasLearnerProfile
-              ? `Permanently delete ${deletingUser.name} (${deletingUser.email}) and their linked progress telemetry and role records?`
+              ? `Permanently delete ${deletingUser.name} (${deletingUser.email}) and their Firestore progress and role records? Note: Firebase Authentication login access must be disabled or removed separately in Firebase Console.`
               : `Remove role entry for ${deletingUser.name} (${deletingUser.email}) from the admins directory?`
             : ''
         }
