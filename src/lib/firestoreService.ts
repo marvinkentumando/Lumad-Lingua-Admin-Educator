@@ -24,6 +24,7 @@ import type {
   AdminRole,
   AppNotification,
   AppSettings,
+  AudioRecordingMetadata,
   AuditActionType,
   AuditLogEntry,
   Classroom,
@@ -36,14 +37,27 @@ import type {
   LumadDatabase,
   NotificationCategory,
   PronunciationAlgorithm,
+  PronunciationAttemptRecord,
+  QuizAttemptRecord,
   SentimentAnalysisModel,
   SentimentDataset,
   SentimentLog,
   UserProgress,
+  VocabularyAudioReference,
   VocabularyEntry,
   VocabularyExample,
 } from '../types/lumad';
+import {
+  normalizeVocabularyAudioRefs,
+  syncVocabularyPrimaryAudio,
+  toAudioMetadataDocId,
+} from './audioHelpers';
 import { auth, db } from './firebase';
+import {
+  clearCachedVocabulary,
+  readCachedVocabulary,
+  writeCachedVocabulary,
+} from './vocabularyCache';
 
 export enum OperationType {
   CREATE = 'create',
@@ -371,6 +385,8 @@ const KNOWN_VOCAB_KEYS = new Set([
   'translations',
   'meanings',
   'examples',
+  'audioRecordings',
+  'audio_recordings',
 ]);
 
 function pickFirstString(data: DocumentData, keys: string[], fallback = ''): string {
@@ -457,6 +473,11 @@ function mapVocabularyDoc(id: string, data: DocumentData): VocabularyEntry {
 
   const pronunciation = pickFirstString(data, VOCAB_PRONUNCIATION_KEYS);
   const notes = pickFirstString(data, VOCAB_NOTES_KEYS);
+  const rawAudioUrl = pickFirstString(data, VOCAB_AUDIO_KEYS);
+  const syncedAudio = syncVocabularyPrimaryAudio(
+    normalizeVocabularyAudioRefs(data.audioRecordings ?? data.audio_recordings, rawAudioUrl),
+    rawAudioUrl
+  );
 
   const extraFields: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(data)) {
@@ -475,7 +496,10 @@ function mapVocabularyDoc(id: string, data: DocumentData): VocabularyEntry {
     exampleSentenceMansaka,
     exampleSentenceEnglish,
     ...(examples.length > 0 ? { examples } : {}),
-    audioUrl: pickFirstString(data, VOCAB_AUDIO_KEYS),
+    audioUrl: syncedAudio.audioUrl,
+    ...(syncedAudio.audioRecordings.length > 0
+      ? { audioRecordings: syncedAudio.audioRecordings }
+      : {}),
     ...(notes ? { notes } : {}),
     ...(Object.keys(extraFields).length > 0 ? { extraFields } : {}),
   };
@@ -569,6 +593,16 @@ function stripIdField<T extends object>(
       copy.exampleSentenceMansaka = normalizedExamples[0]?.mansaka ?? '';
       copy.exampleSentenceEnglish = normalizedExamples[0]?.english ?? '';
     }
+    if ('audioRecordings' in copy || 'audioUrl' in copy) {
+      const synced = syncVocabularyPrimaryAudio(
+        Array.isArray(copy.audioRecordings)
+          ? (copy.audioRecordings as VocabularyAudioReference[])
+          : [],
+        typeof copy.audioUrl === 'string' ? copy.audioUrl : ''
+      );
+      copy.audioUrl = synced.audioUrl;
+      copy.audioRecordings = synced.audioRecordings;
+    }
   }
   if (collectionName === 'lessons' && Array.isArray(copy.flashcards)) {
     copy.flashcards = normalizeLessonFlashcards(copy.flashcards) ?? [];
@@ -617,6 +651,8 @@ export function subscribeToLumadDatabase(
     }
   };
 
+  let disposed = false;
+
   const unsubscribers = [
     onSnapshot(
       collection(db, 'learning_units'),
@@ -644,15 +680,6 @@ export function subscribeToLumadDatabase(
         emitIfReady();
       },
       (err) => handleErr('learning_activities', err)
-    ),
-    onSnapshot(
-      collection(db, 'vocabulary'),
-      (snap) => {
-        state.vocabulary = snap.docs.map((d) => mapVocabularyDoc(d.id, d.data()));
-        loaded.add('vocabulary');
-        emitIfReady();
-      },
-      (err) => handleErr('vocabulary', err)
     ),
     onSnapshot(
       collection(db, 'achievements'),
@@ -700,11 +727,56 @@ export function subscribeToLumadDatabase(
     ),
   ];
 
+  // Vocabulary has 5,100+ documents: hydrate from IndexedDB cache first or one-shot fetch instead of an always-open listener.
+  void (async () => {
+    try {
+      const cached = await readCachedVocabulary();
+      if (disposed) return;
+      if (cached && cached.length > 0) {
+        state.vocabulary = cached;
+        loaded.add('vocabulary');
+        emitIfReady();
+        return;
+      }
+      const snap = await getDocs(collection(db, 'vocabulary'));
+      if (disposed) return;
+      const fresh = snap.docs.map((d) => mapVocabularyDoc(d.id, d.data()));
+      state.vocabulary = fresh;
+      void writeCachedVocabulary(fresh);
+      loaded.add('vocabulary');
+      emitIfReady();
+    } catch (err) {
+      if (!disposed) {
+        handleErr('vocabulary', err);
+      }
+    }
+  })();
+
   return () => {
+    disposed = true;
     for (const unsub of unsubscribers) {
       unsub();
     }
   };
+}
+
+export async function fetchVocabularyEntries(forceServer = false): Promise<VocabularyEntry[]> {
+  if (!forceServer) {
+    const cached = await readCachedVocabulary();
+    if (cached && cached.length > 0) return cached;
+  }
+  try {
+    const snap = await getDocs(collection(db, 'vocabulary'));
+    const entries = snap.docs.map((d) => mapVocabularyDoc(d.id, d.data()));
+    await writeCachedVocabulary(entries);
+    return entries;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'vocabulary');
+  }
+}
+
+export async function updateVocabularyCache(entries: VocabularyEntry[]): Promise<void> {
+  await writeCachedVocabulary(entries);
 }
 
 export async function fetchLumadSnapshot(_role: AdminRole): Promise<LumadDatabase> {
@@ -729,12 +801,15 @@ export async function fetchLumadSnapshot(_role: AdminRole): Promise<LumadDatabas
       getDocs(collection(db, 'classrooms')).catch(() => null),
     ]);
 
+    const vocabulary = vocabSnap.docs.map((d) => mapVocabularyDoc(d.id, d.data()));
+    void writeCachedVocabulary(vocabulary);
+
     return {
       users: usersSnap.docs.map((d) => mapUserDoc(d.id, d.data())),
       learning_units: unitsSnap.docs.map((d) => mapUnitDoc(d.id, d.data())),
       lessons: lessonsSnap.docs.map((d) => mapLessonDoc(d.id, d.data())),
       learning_activities: activitiesSnap.docs.map((d) => mapActivityDoc(d.id, d.data())),
-      vocabulary: vocabSnap.docs.map((d) => mapVocabularyDoc(d.id, d.data())),
+      vocabulary,
       achievements: achSnap.docs.map((d) => mapAchievementDoc(d.id, d.data())),
       user_progress: progressSnap.docs.map((d) => mapUserProgressDoc(d.id, d.data())),
       classrooms: classroomsSnap
@@ -780,6 +855,9 @@ export async function createFirestoreDocument<K extends CollectionName>(
     }
 
     await batch.commit();
+    if (collectionName === 'vocabulary') {
+      void clearCachedVocabulary();
+    }
   } catch (error) {
     if (error instanceof Error && error.message.includes('already exists')) {
       throw error;
@@ -798,6 +876,9 @@ export async function updateFirestoreDocument<K extends CollectionName>(
   try {
     const cleanPatch = stripIdField(patch as Record<string, unknown>, idField, collectionName);
     await updateDoc(doc(db, collectionName, id), cleanPatch);
+    if (collectionName === 'vocabulary') {
+      void clearCachedVocabulary();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
   }
@@ -969,6 +1050,9 @@ export async function deleteFirestoreDocument(
     }
 
     await commitBatchedOps(ops);
+    if (collectionName === 'vocabulary') {
+      void clearCachedVocabulary();
+    }
     return cascaded;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
@@ -1035,6 +1119,7 @@ export async function importDatasetToFirestore(
       }
       await batch.commit();
     }
+    void clearCachedVocabulary();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'batch_import');
   }
@@ -1147,6 +1232,7 @@ export async function bulkImportVocabulary(
       await batch.commit();
     }
 
+    void clearCachedVocabulary();
     return { created, updated, skipped };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'vocabulary/bulk_csv_import');
@@ -1371,6 +1457,7 @@ export async function bulkDeleteVocabulary(): Promise<number> {
       ref: doc(db, 'vocabulary', id),
     }));
     await commitBatchedOps(ops);
+    void clearCachedVocabulary();
     return targetIds.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'vocabulary/bulk_delete');
@@ -1954,7 +2041,7 @@ export async function logSentimentResult(
 
 export async function fetchSentimentLogs(): Promise<SentimentLog[]> {
   try {
-    const colRef = collection(db, 'sentiment_logs');
+    const colRef = query(collection(db, 'sentiment_logs'), limit(250));
     const snap = await getDocs(colRef);
     const logs: SentimentLog[] = [];
     snap.forEach((d) => {
@@ -2414,6 +2501,320 @@ export async function recordAuditLog(input: {
     handleFirestoreError(error, OperationType.CREATE, 'audit_logs');
   }
 }
+
+function parseTelemetryTimestamp(raw: unknown): string {
+  if (typeof raw === 'string' && raw.trim()) return raw;
+  if (raw && typeof raw === 'object' && 'toDate' in raw) {
+    try {
+      return (raw as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return new Date().toISOString();
+    }
+  }
+  return new Date().toISOString();
+}
+
+export async function fetchQuizAttempts(): Promise<{
+  records: QuizAttemptRecord[];
+  restricted: boolean;
+}> {
+  try {
+    const snap = await getDocs(query(collection(db, 'quiz_attempts'), limit(500)));
+    const records: QuizAttemptRecord[] = snap.docs.map((d) => {
+      const data = d.data();
+      const totalQuestions = Math.max(
+        1,
+        normalizeNumber(data.totalQuestions ?? data.total_questions ?? data.total, 1)
+      );
+      const correctCount = Math.max(
+        0,
+        normalizeNumber(data.correctCount ?? data.correct_count ?? data.correct, 0)
+      );
+      const rawScore =
+        typeof data.scorePercentage === 'number'
+          ? data.scorePercentage
+          : typeof data.score_percentage === 'number'
+            ? data.score_percentage
+            : typeof data.score === 'number'
+              ? data.score
+              : typeof data.accuracy === 'number'
+                ? data.accuracy
+                : Math.round((correctCount / totalQuestions) * 100);
+      const scorePercentage = Math.min(100, Math.max(0, Number(rawScore) || 0));
+      const rawType = data.activityType ?? data.activity_type ?? data.type;
+      const activityType = VALID_ACTIVITY_TYPES.has(rawType as ActivityType)
+        ? (rawType as ActivityType)
+        : undefined;
+
+      return {
+        attemptId: d.id,
+        userId: normalizeString(data.userId ?? data.user_id ?? data.uid),
+        lessonId: normalizeString(data.lessonId ?? data.lesson_id),
+        activityId:
+          typeof (data.activityId ?? data.activity_id) === 'string'
+            ? String(data.activityId ?? data.activity_id)
+            : undefined,
+        activityType,
+        scorePercentage,
+        correctCount,
+        totalQuestions,
+        xpEarned: Math.max(0, normalizeNumber(data.xpEarned ?? data.xp_earned ?? data.xp, 0)),
+        durationSeconds:
+          typeof (data.durationSeconds ?? data.duration_seconds) === 'number'
+            ? Number(data.durationSeconds ?? data.duration_seconds)
+            : undefined,
+        passed:
+          typeof data.passed === 'boolean' ? data.passed : scorePercentage >= 70,
+        createdAt: parseTelemetryTimestamp(data.createdAt ?? data.created_at ?? data.timestamp),
+      };
+    });
+    return { records, restricted: false };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const restricted =
+      msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient');
+    return { records: [], restricted };
+  }
+}
+
+export async function fetchPronunciationAttempts(): Promise<{
+  records: PronunciationAttemptRecord[];
+  restricted: boolean;
+}> {
+  try {
+    const snap = await getDocs(query(collection(db, 'pronunciation_attempts'), limit(500)));
+    const records: PronunciationAttemptRecord[] = snap.docs.map((d) => {
+      const data = d.data();
+      const rawAcc =
+        data.accuracyScore ?? data.accuracy_score ?? data.accuracy ?? data.score ?? 0;
+      const numericAcc = Number(rawAcc);
+      // Support both 0..1 ratios and 0..100 percentages cleanly
+      const scaledAcc =
+        Number.isFinite(numericAcc) && numericAcc > 0 && numericAcc <= 1
+          ? numericAcc * 100
+          : numericAcc;
+      const accuracyScore = Math.min(100, Math.max(0, Number(scaledAcc) || 0));
+
+      return {
+        attemptId: d.id,
+        userId: normalizeString(data.userId ?? data.user_id ?? data.uid),
+        lessonId:
+          typeof (data.lessonId ?? data.lesson_id) === 'string'
+            ? String(data.lessonId ?? data.lesson_id)
+            : undefined,
+        activityId:
+          typeof (data.activityId ?? data.activity_id) === 'string'
+            ? String(data.activityId ?? data.activity_id)
+            : undefined,
+        targetMansaka: normalizeString(
+          data.targetMansaka ?? data.target_mansaka ?? data.targetWord ?? data.word ?? data.phrase,
+          'Unknown phrase'
+        ),
+        accuracyScore,
+        algorithm:
+          typeof (data.algorithm ?? data.pronunciationAlgorithm ?? data.model) === 'string'
+            ? String(data.algorithm ?? data.pronunciationAlgorithm ?? data.model)
+            : undefined,
+        durationMs:
+          typeof (data.durationMs ?? data.duration_ms) === 'number'
+            ? Number(data.durationMs ?? data.duration_ms)
+            : undefined,
+        createdAt: parseTelemetryTimestamp(data.createdAt ?? data.created_at ?? data.timestamp),
+      };
+    });
+    return { records, restricted: false };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const restricted =
+      msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient');
+    return { records: [], restricted };
+  }
+}
+
+const LOCAL_AUDIO_META_KEY = 'lumad_audio_recordings_meta_v1';
+
+function readLocalAudioMetadata(): Record<string, AudioRecordingMetadata> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(LOCAL_AUDIO_META_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, AudioRecordingMetadata>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalAudioMetadata(map: Record<string, AudioRecordingMetadata>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LOCAL_AUDIO_META_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota errors
+  }
+}
+
+export async function fetchAudioRecordingsMetadata(): Promise<{
+  records: Record<string, AudioRecordingMetadata>;
+  restricted: boolean;
+}> {
+  const localMap = readLocalAudioMetadata();
+  try {
+    const snap = await getDocs(query(collection(db, 'audio_recordings'), limit(2000)));
+    const merged: Record<string, AudioRecordingMetadata> = { ...localMap };
+    for (const d of snap.docs) {
+      const data = d.data();
+      const assetPath = normalizeString(data.assetPath).trim();
+      if (!assetPath) continue;
+      const durationRaw = Number(data.durationSeconds);
+      merged[assetPath] = {
+        recordingId: d.id,
+        assetPath,
+        speakerName: normalizeString(data.speakerName),
+        dialect: normalizeString(data.dialect),
+        durationSeconds:
+          Number.isFinite(durationRaw) && durationRaw >= 0 ? durationRaw : undefined,
+        notes: typeof data.notes === 'string' && data.notes.trim() ? data.notes.trim() : undefined,
+        isArchived: Boolean(data.isArchived),
+        uploadedBy: typeof data.uploadedBy === 'string' ? data.uploadedBy : undefined,
+        createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
+        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+      };
+    }
+    writeLocalAudioMetadata(merged);
+    return { records: merged, restricted: false };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const restricted =
+      msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient');
+    return { records: localMap, restricted };
+  }
+}
+
+export async function saveAudioRecordingMetadata(
+  input: Omit<AudioRecordingMetadata, 'recordingId' | 'updatedAt'> & {
+    recordingId?: string;
+    updatedAt?: string;
+  }
+): Promise<{ record: AudioRecordingMetadata; restricted: boolean }> {
+  const assetPath = input.assetPath.trim();
+  const recordingId = input.recordingId?.trim() || toAudioMetadataDocId(assetPath);
+  const nowIso = new Date().toISOString();
+  const record: AudioRecordingMetadata = {
+    recordingId,
+    assetPath,
+    speakerName: input.speakerName.trim(),
+    dialect: input.dialect.trim(),
+    ...(typeof input.durationSeconds === 'number' && Number.isFinite(input.durationSeconds)
+      ? { durationSeconds: Math.round(input.durationSeconds * 10) / 10 }
+      : {}),
+    ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+    isArchived: Boolean(input.isArchived),
+    uploadedBy: input.uploadedBy ?? auth.currentUser?.email ?? undefined,
+    createdAt: input.createdAt ?? nowIso,
+    updatedAt: nowIso,
+  };
+
+  const localMap = readLocalAudioMetadata();
+  localMap[assetPath] = record;
+  writeLocalAudioMetadata(localMap);
+
+  try {
+    const firestorePayload: Record<string, unknown> = {
+      assetPath: record.assetPath,
+      speakerName: record.speakerName,
+      dialect: record.dialect,
+      isArchived: record.isArchived,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      notes: record.notes ?? '',
+      ...(typeof record.durationSeconds === 'number'
+        ? { durationSeconds: record.durationSeconds }
+        : {}),
+      ...(record.uploadedBy ? { uploadedBy: record.uploadedBy } : {}),
+    };
+    await setDoc(doc(db, 'audio_recordings', recordingId), firestorePayload, { merge: true });
+    return { record, restricted: false };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const restricted =
+      msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient');
+    if (restricted) {
+      return { record, restricted: true };
+    }
+    throw err;
+  }
+}
+
+export async function deleteAudioRecordingMetadata(assetPath: string): Promise<void> {
+  const cleanPath = assetPath.trim();
+  if (!cleanPath) return;
+
+  const localMap = readLocalAudioMetadata();
+  if (cleanPath in localMap) {
+    delete localMap[cleanPath];
+    writeLocalAudioMetadata(localMap);
+  }
+
+  try {
+    await deleteDoc(doc(db, 'audio_recordings', toAudioMetadataDocId(cleanPath)));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.toLowerCase().includes('permission') && !msg.toLowerCase().includes('insufficient')) {
+      throw err;
+    }
+  }
+}
+
+export async function bulkUpdateVocabularyAudioReferences(
+  updates: Array<{
+    wordId: string;
+    audioUrl: string;
+    audioRecordings: VocabularyAudioReference[];
+  }>
+): Promise<void> {
+  if (updates.length === 0) return;
+  try {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+      const chunk = updates.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const synced = syncVocabularyPrimaryAudio(item.audioRecordings, item.audioUrl);
+        batch.update(doc(db, 'vocabulary', item.wordId), {
+          audioUrl: synced.audioUrl,
+          audioRecordings: synced.audioRecordings,
+        });
+      }
+      await batch.commit();
+    }
+    void clearCachedVocabulary();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'vocabulary/audio_references');
+  }
+}
+
+export async function bulkUpdateActivityAudioPaths(
+  updates: Array<{ activityId: string; audioAssetPath: string }>
+): Promise<void> {
+  if (updates.length === 0) return;
+  try {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+      const chunk = updates.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        batch.update(doc(db, 'learning_activities', item.activityId), {
+          audioAssetPath: item.audioAssetPath,
+        });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'learning_activities/audio_paths');
+  }
+}
+
 
 
 

@@ -1,7 +1,25 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { AlertCircle, ChevronLeft, ChevronRight, Pencil, Plus, Search, Trash2, Upload, Volume2 } from 'lucide-react';
+import {
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  Mic,
+  Pencil,
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  Upload,
+  Volume2,
+} from 'lucide-react';
+import {
+  formatAudioDuration,
+  getAudioAssetFileName,
+  normalizeVocabularyAudioRefs,
+  syncVocabularyPrimaryAudio,
+} from '../lib/audioHelpers';
 import type { BulkVocabularyImportResult } from '../lib/firestoreService';
-import type { VocabularyEntry, VocabularyExample } from '../types/lumad';
+import type { VocabularyAudioReference, VocabularyEntry, VocabularyExample } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { VocabularyCsvImportModal } from './VocabularyCsvImportModal';
@@ -76,7 +94,8 @@ export function VocabularyView({
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [speakingKey, setSpeakingKey] = useState<string | null>(null);
+  const [pendingAudioPath, setPendingAudioPath] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
@@ -98,6 +117,7 @@ export function VocabularyView({
     exampleSentenceEnglish: '',
     examples: [{ mansaka: '', english: '' }],
     audioUrl: '',
+    audioRecordings: [],
     notes: '',
   });
 
@@ -158,6 +178,7 @@ export function VocabularyView({
   const openCreate = () => {
     setEditingWord(null);
     setFormError(null);
+    setPendingAudioPath('');
     setFormState({
       wordId: `word_${String(vocabulary.length + 1).padStart(3, '0')}`,
       mansakaWord: '',
@@ -168,6 +189,7 @@ export function VocabularyView({
       exampleSentenceEnglish: '',
       examples: [{ mansaka: '', english: '' }],
       audioUrl: '',
+      audioRecordings: [],
       notes: '',
     });
     setDrawerOpen(true);
@@ -176,19 +198,28 @@ export function VocabularyView({
   const openEdit = (entry: VocabularyEntry) => {
     setEditingWord(entry);
     setFormError(null);
+    setPendingAudioPath('');
     const existingExamples = getVocabularyExamples(entry);
+    const syncedAudio = syncVocabularyPrimaryAudio(
+      normalizeVocabularyAudioRefs(entry.audioRecordings, entry.audioUrl),
+      entry.audioUrl
+    );
     setFormState({
       ...entry,
       examples:
         existingExamples.length > 0
           ? existingExamples.map((ex) => ({ ...ex }))
           : [{ mansaka: '', english: '' }],
+      audioUrl: syncedAudio.audioUrl,
+      audioRecordings: syncedAudio.audioRecordings,
       notes: entry.notes ?? '',
     });
     setDrawerOpen(true);
   };
 
-  const handlePlayAudio = (entry: VocabularyEntry) => {
+  const handlePlayAudio = (entry: VocabularyEntry, overridePath?: string) => {
+    const rawTarget = (overridePath ?? entry.audioUrl).trim();
+    const activeKey = `${entry.wordId}::${rawTarget}`;
     audioRef.current?.pause();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -198,14 +229,14 @@ export function VocabularyView({
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         const utterance = new SpeechSynthesisUtterance(entry.mansakaWord);
         utterance.rate = 0.85;
-        utterance.onend = () => setSpeakingId(null);
-        utterance.onerror = () => setSpeakingId(null);
-        setSpeakingId(entry.wordId);
+        utterance.onend = () => setSpeakingKey(null);
+        utterance.onerror = () => setSpeakingKey(null);
+        setSpeakingKey(activeKey);
         window.speechSynthesis.speak(utterance);
       }
     };
 
-    const path = resolveSupabaseAudioUrl(entry.audioUrl);
+    const path = resolveSupabaseAudioUrl(rawTarget);
     if (!path) {
       speakFallback();
       return;
@@ -214,19 +245,86 @@ export function VocabularyView({
     if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('/')) {
       const audio = new Audio(path);
       audioRef.current = audio;
-      setSpeakingId(entry.wordId);
-      audio.onended = () => setSpeakingId(null);
+      setSpeakingKey(activeKey);
+      audio.onended = () => setSpeakingKey(null);
       audio.onerror = () => {
-        setSpeakingId(null);
+        setSpeakingKey(null);
         speakFallback();
       };
       void audio.play().catch(() => {
-        setSpeakingId(null);
+        setSpeakingKey(null);
         speakFallback();
       });
     } else {
       speakFallback();
     }
+  };
+
+  const handlePreviewPath = (rawPath: string) => {
+    const clean = rawPath.trim();
+    if (!clean) return;
+    const key = `preview::${clean}`;
+    audioRef.current?.pause();
+    const resolved = resolveSupabaseAudioUrl(clean);
+    if (!resolved) return;
+    const audio = new Audio(resolved);
+    audioRef.current = audio;
+    setSpeakingKey(key);
+    audio.onended = () => setSpeakingKey(null);
+    audio.onerror = () => setSpeakingKey(null);
+    void audio.play().catch(() => setSpeakingKey(null));
+  };
+
+  const handleAddRecordingToForm = (makePrimary = false) => {
+    const clean = pendingAudioPath.trim();
+    if (!clean) return;
+    setFormState((prev) => {
+      const existing = prev.audioRecordings ?? [];
+      const alreadyExists = existing.some((ref) => ref.path === clean);
+      const nextList: VocabularyAudioReference[] = alreadyExists
+        ? existing.map((ref) => ({
+            ...ref,
+            isPrimary: makePrimary ? ref.path === clean : ref.isPrimary,
+          }))
+        : [
+            ...existing.map((ref) => (makePrimary ? { ...ref, isPrimary: false } : ref)),
+            { path: clean, isPrimary: makePrimary || existing.length === 0 },
+          ];
+      const synced = syncVocabularyPrimaryAudio(nextList);
+      return {
+        ...prev,
+        audioUrl: synced.audioUrl,
+        audioRecordings: synced.audioRecordings,
+      };
+    });
+    setPendingAudioPath('');
+  };
+
+  const handleSetPrimaryFormRecording = (path: string) => {
+    setFormState((prev) => {
+      const nextList = (prev.audioRecordings ?? []).map((ref) => ({
+        ...ref,
+        isPrimary: ref.path === path,
+      }));
+      const synced = syncVocabularyPrimaryAudio(nextList, path);
+      return {
+        ...prev,
+        audioUrl: synced.audioUrl,
+        audioRecordings: synced.audioRecordings,
+      };
+    });
+  };
+
+  const handleRemoveFormRecording = (path: string) => {
+    setFormState((prev) => {
+      const filtered = (prev.audioRecordings ?? []).filter((ref) => ref.path !== path);
+      const synced = syncVocabularyPrimaryAudio(filtered);
+      return {
+        ...prev,
+        audioUrl: synced.audioUrl,
+        audioRecordings: synced.audioRecordings,
+      };
+    });
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -245,6 +343,13 @@ export function VocabularyView({
         }))
         .filter((ex) => ex.mansaka.length > 0 || ex.english.length > 0);
 
+      const pendingClean = pendingAudioPath.trim();
+      const baseRefs = [...(formState.audioRecordings ?? [])];
+      if (pendingClean && !baseRefs.some((ref) => ref.path === pendingClean)) {
+        baseRefs.push({ path: pendingClean, isPrimary: baseRefs.length === 0 });
+      }
+      const syncedAudio = syncVocabularyPrimaryAudio(baseRefs, formState.audioUrl);
+
       const payload: VocabularyEntry = {
         wordId: formState.wordId.trim(),
         mansakaWord: formState.mansakaWord.trim(),
@@ -254,7 +359,8 @@ export function VocabularyView({
         exampleSentenceMansaka: cleanedExamples[0]?.mansaka ?? '',
         exampleSentenceEnglish: cleanedExamples[0]?.english ?? '',
         examples: cleanedExamples,
-        audioUrl: formState.audioUrl.trim(),
+        audioUrl: syncedAudio.audioUrl,
+        audioRecordings: syncedAudio.audioRecordings,
         notes: (formState.notes ?? '').trim(),
       };
       if (editingWord) {
@@ -415,7 +521,10 @@ export function VocabularyView({
                 </tr>
               ) : (
                 paginatedVocabulary.map((entry) => {
-                  const hasAudio = entry.audioUrl.trim().length > 0;
+                  const audioRefs = normalizeVocabularyAudioRefs(entry.audioRecordings, entry.audioUrl);
+                  const primaryPath = audioRefs[0]?.path ?? entry.audioUrl;
+                  const primaryKey = `${entry.wordId}::${primaryPath}`;
+                  const extraRefs = audioRefs.slice(1);
                   return (
                     <tr key={entry.wordId} className="transition-colors hover:bg-gold-50">
                       <td className="px-4 py-3 align-top">
@@ -477,21 +586,58 @@ export function VocabularyView({
                         })()}
                       </td>
                       <td className="px-4 py-3 align-top">
-                        {hasAudio ? (
-                          <button
-                            type="button"
-                            onClick={() => handlePlayAudio(entry)}
-                            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-[12px] border px-3 py-1.5 text-xs font-bold transition-colors ${
-                              speakingId === entry.wordId
-                                ? 'border-forest-300 bg-forest-50 text-forest-500'
-                                : 'border-cream-border bg-cream-surface text-cream-text hover:bg-gold-50 hover:text-forest-500'
-                            }`}
-                            title="Play pronunciation audio"
-                            aria-label={`Play audio for ${entry.mansakaWord}`}
-                          >
-                            <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{speakingId === entry.wordId ? 'Playing...' : 'Play'}</span>
-                          </button>
+                        {audioRefs.length > 0 ? (
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handlePlayAudio(entry, primaryPath)}
+                                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-[12px] border px-3 py-1.5 text-xs font-bold transition-colors ${
+                                  speakingKey === primaryKey
+                                    ? 'border-forest-300 bg-forest-50 text-forest-500'
+                                    : 'border-cream-border bg-cream-surface text-cream-text hover:bg-gold-50 hover:text-forest-500'
+                                }`}
+                                title={`Play primary audio: ${getAudioAssetFileName(primaryPath)}`}
+                                aria-label={`Play primary audio for ${entry.mansakaWord}`}
+                              >
+                                <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>{speakingKey === primaryKey ? 'Playing...' : 'Play'}</span>
+                              </button>
+
+                              {extraRefs.map((ref, idx) => {
+                                const refKey = `${entry.wordId}::${ref.path}`;
+                                const labelTitle = [
+                                  getAudioAssetFileName(ref.path),
+                                  ref.speakerName ? `Speaker: ${ref.speakerName}` : '',
+                                  ref.dialect ? `Dialect: ${ref.dialect}` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' • ');
+                                return (
+                                  <button
+                                    key={ref.path}
+                                    type="button"
+                                    onClick={() => handlePlayAudio(entry, ref.path)}
+                                    className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[10px] border px-2 py-1 text-[11px] font-bold tabular-nums transition-colors ${
+                                      speakingKey === refKey
+                                        ? 'border-forest-400 bg-forest-50 text-forest-700'
+                                        : 'border-cream-border bg-cream-tint/50 text-cream-text2 hover:bg-gold-50 hover:text-forest-700'
+                                    }`}
+                                    title={labelTitle}
+                                    aria-label={`Play reference recording ${idx + 2} for ${entry.mansakaWord}`}
+                                  >
+                                    <Mic className="h-3 w-3" aria-hidden="true" />
+                                    <span>#{idx + 2}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {audioRefs.length > 1 && (
+                              <div className="text-[11px] font-medium text-cream-text2 tabular-nums">
+                                {audioRefs.length} linked recordings
+                              </div>
+                            )}
+                          </div>
                         ) : (
                           <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-bold text-terracotta">
                             <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
@@ -705,17 +851,149 @@ export function VocabularyView({
             </div>
           </div>
 
-          <div>
-            <label htmlFor="vocab-audio" className="block text-xs font-bold text-cream-text">
-              Audio URL / Dataset Path
-            </label>
-            <div className="mt-1.5">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="block text-xs font-bold text-cream-text">
+                Reference Audio Recordings ({(formState.audioRecordings ?? []).length})
+              </span>
+              <span className="text-[11px] text-cream-text2">
+                Primary plays by default in mobile lessons
+              </span>
+            </div>
+
+            {(formState.audioRecordings ?? []).length > 0 && (
+              <div className="space-y-2">
+                {(formState.audioRecordings ?? []).map((ref, idx) => {
+                  const isPlayingRef = speakingKey === `preview::${ref.path}`;
+                  return (
+                    <div
+                      key={ref.path}
+                      className={`rounded-[14px] border p-3 space-y-2 ${
+                        ref.isPrimary
+                          ? 'border-forest-300 bg-forest-50/40'
+                          : 'border-cream-border bg-cream-tint/35'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[11px] font-extrabold uppercase tracking-[0.6px] text-forest-700">
+                            {ref.isPrimary ? 'Primary' : `Reference #${idx + 1}`}
+                          </span>
+                          <span className="truncate font-mono text-xs text-cream-text" title={ref.path}>
+                            {getAudioAssetFileName(ref.path)}
+                          </span>
+                          {typeof ref.durationSeconds === 'number' && (
+                            <span className="text-[11px] font-medium text-cream-text2 tabular-nums">
+                              ({formatAudioDuration(ref.durationSeconds)})
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handlePreviewPath(ref.path)}
+                            className="inline-flex items-center gap-1 rounded-[10px] border border-cream-border bg-cream-surface px-2.5 py-1 text-[11px] font-bold text-forest-700 hover:bg-gold-50 whitespace-nowrap"
+                          >
+                            <Volume2 className="h-3 w-3" aria-hidden="true" />
+                            <span>{isPlayingRef ? 'Playing...' : 'Play'}</span>
+                          </button>
+                          {!ref.isPrimary && (
+                            <button
+                              type="button"
+                              onClick={() => handleSetPrimaryFormRecording(ref.path)}
+                              className="inline-flex items-center gap-1 rounded-[10px] border border-forest-300 bg-cream-surface px-2.5 py-1 text-[11px] font-bold text-forest-700 hover:bg-forest-50 whitespace-nowrap"
+                              title="Make this the primary pronunciation recording"
+                            >
+                              <Star className="h-3 w-3" aria-hidden="true" />
+                              <span>Set Primary</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveFormRecording(ref.path)}
+                            className="inline-flex items-center gap-1 rounded-[10px] px-2 py-1 text-[11px] font-bold text-semantic-red-dark hover:bg-semantic-red/10 whitespace-nowrap"
+                            aria-label={`Remove recording ${getAudioAssetFileName(ref.path)}`}
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="font-mono text-[11px] text-cream-text2 break-all">{ref.path}</div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={ref.speakerName ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setFormState((prev) => ({
+                              ...prev,
+                              audioRecordings: (prev.audioRecordings ?? []).map((item) =>
+                                item.path === ref.path ? { ...item, speakerName: val } : item
+                              ),
+                            }));
+                          }}
+                          placeholder="Speaker name (optional)"
+                          aria-label={`Speaker name for ${getAudioAssetFileName(ref.path)}`}
+                          className="brand-input px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          value={ref.dialect ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setFormState((prev) => ({
+                              ...prev,
+                              audioRecordings: (prev.audioRecordings ?? []).map((item) =>
+                                item.path === ref.path ? { ...item, dialect: val } : item
+                              ),
+                            }));
+                          }}
+                          placeholder="Dialect / variant (optional)"
+                          aria-label={`Dialect for ${getAudioAssetFileName(ref.path)}`}
+                          className="brand-input px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="space-y-2 rounded-[14px] border border-cream-border bg-cream-tint/25 p-3">
+              <label htmlFor="vocab-audio" className="block text-xs font-bold text-cream-text">
+                {(formState.audioRecordings ?? []).length === 0
+                  ? 'Select or Upload Pronunciation Audio'
+                  : 'Link Another Reference Recording'}
+              </label>
               <AudioAssetSelect
                 id="vocab-audio"
-                value={formState.audioUrl}
-                onChange={(val) => setFormState((prev) => ({ ...prev, audioUrl: val }))}
+                value={pendingAudioPath}
+                onChange={setPendingAudioPath}
                 placeholder="audio/dataset/..."
               />
+              {pendingAudioPath.trim() && (
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleAddRecordingToForm(true)}
+                    className="brand-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap"
+                  >
+                    <Star className="h-3.5 w-3.5 text-gold-600" aria-hidden="true" />
+                    <span>Set as Primary</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddRecordingToForm(false)}
+                    className="brand-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5 text-gold-400" aria-hidden="true" />
+                    <span>Add Reference</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

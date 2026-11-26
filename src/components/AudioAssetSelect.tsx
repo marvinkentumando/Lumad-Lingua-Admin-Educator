@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Music, RefreshCw, Search, Volume2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { Music, RefreshCw, Search, Upload, Volume2, X } from 'lucide-react';
 import { MANSAKA_AUDIO_CATALOG, type AudioCatalogItem } from '../lib/audioCatalog';
-import { fetchSupabaseAudioFiles } from '../lib/supabaseClient';
+import { fetchSupabaseAudioFiles, uploadSupabaseAudioFile } from '../lib/supabaseClient';
 import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
 
 interface AudioAssetSelectProps {
@@ -22,6 +22,13 @@ export function AudioAssetSelect({
   const [loading, setLoading] = useState(false);
   const [supabaseFiles, setSupabaseFiles] = useState<string[]>([]);
   const [fetchError, setFetchError] = useState<string | null>(null);
+
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadFolder, setUploadFolder] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadSupabaseAudio = async (forceRefresh = false) => {
     setLoading(true);
@@ -101,6 +108,27 @@ export function AudioAssetSelect({
     }
   };
 
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploading(true);
+    setUploadError(null);
+    setUploadSuccess(null);
+    try {
+      const uploadedPath = await uploadSupabaseAudioFile(file, uploadFolder);
+      setSupabaseFiles((prev) => Array.from(new Set([uploadedPath, ...prev])).sort());
+      onChange(uploadedPath);
+      setUploadSuccess(`Uploaded ${uploadedPath}`);
+      setUploadFolder('');
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Unable to upload audio file.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2">
@@ -126,8 +154,8 @@ export function AudioAssetSelect({
       </div>
 
       <div className="rounded-[16px] border border-cream-border bg-cream-surface p-2.5 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="relative flex-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="relative flex-1 min-w-[160px]">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3"
               aria-hidden="true"
@@ -150,22 +178,76 @@ export function AudioAssetSelect({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadSupabaseAudio(true)}
-            disabled={loading}
-            className="brand-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1.5 text-xs text-forest-500 disabled:opacity-50"
-            title="Refresh audio list from Supabase Storage"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setUploadOpen((prev) => !prev);
+                setUploadError(null);
+                setUploadSuccess(null);
+              }}
+              className="brand-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1.5 text-xs text-forest-700"
+              title="Upload pronunciation audio to Supabase Storage"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Upload</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadSupabaseAudio(true)}
+              disabled={loading}
+              className="brand-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1.5 text-xs text-forest-500 disabled:opacity-50"
+              title="Refresh audio list from Supabase Storage"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
 
+        {uploadOpen && (
+          <div className="rounded-[12px] border border-cream-border bg-cream-tint/50 p-2.5 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={uploadFolder}
+                onChange={(e) => setUploadFolder(e.target.value)}
+                placeholder="Word folder (optional, e.g. madyaw)"
+                className="brand-input flex-1 min-w-[160px] px-2.5 py-1.5 text-xs"
+                disabled={uploading}
+              />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".mp3,.wav,.m4a,.ogg,.webm,audio/*"
+                onChange={(e) => void handleFileChange(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploading}
+                className="brand-btn-primary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5 text-gold-400" aria-hidden="true" />
+                <span>{uploading ? 'Uploading...' : 'Choose Audio File'}</span>
+              </button>
+            </div>
+            {uploadError && (
+              <p className="text-[11px] font-semibold text-semantic-red-dark" role="alert">
+                {uploadError}
+              </p>
+            )}
+            {uploadSuccess && (
+              <p className="text-[11px] font-semibold text-semantic-green-dark" role="status">
+                {uploadSuccess}
+              </p>
+            )}
+          </div>
+        )}
+
         {fetchError && (
-          <p className="text-[11px] font-medium text-terracotta px-1">
-            {fetchError}
-          </p>
+          <p className="text-[11px] font-medium text-terracotta px-1">{fetchError}</p>
         )}
 
         <div className="max-h-40 space-y-1 overflow-y-auto pr-1">

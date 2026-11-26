@@ -11,8 +11,11 @@ import {
   ListChecks,
   LogIn,
   LogOut,
+  Mic,
   SlidersHorizontal,
   Smile,
+  TrendingUp,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -26,6 +29,7 @@ interface SidebarProps {
   activeRole: AdminRole;
   onSwitchRolePreview?: (role: AdminRole) => void;
   onOpenPortability: () => void;
+  onOpenAccount?: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   userEmail?: string | null;
@@ -52,6 +56,7 @@ export function Sidebar({
   activeRole,
   onSwitchRolePreview,
   onOpenPortability,
+  onOpenAccount,
   mobileOpen,
   onCloseMobile,
   userEmail,
@@ -64,7 +69,10 @@ export function Sidebar({
       ? [
           {
             label: 'Console',
-            items: [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }],
+            items: [
+              { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+              { id: 'analytics_dashboard', label: 'Analytics Dashboard', icon: TrendingUp },
+            ],
           },
           {
             label: 'Curriculum',
@@ -97,6 +105,11 @@ export function Sidebar({
                 label: 'Vocabulary',
                 icon: BookA,
                 count: db.vocabulary.length,
+              },
+              {
+                id: 'audio_recordings',
+                label: 'Audio Recordings',
+                icon: Mic,
               },
               {
                 id: 'achievements',
@@ -155,6 +168,7 @@ export function Sidebar({
             label: 'Teaching',
             items: [
               { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+              { id: 'analytics_dashboard', label: 'Analytics Dashboard', icon: TrendingUp },
               {
                 id: 'classrooms',
                 label: 'My Classrooms',
@@ -195,6 +209,11 @@ export function Sidebar({
                 label: 'Mansaka Dictionary',
                 icon: BookA,
                 count: db.vocabulary.length,
+              },
+              {
+                id: 'audio_recordings',
+                label: 'Audio Recordings',
+                icon: Mic,
               },
             ],
           },
@@ -331,21 +350,37 @@ export function Sidebar({
         )}
 
         {userEmail ? (
-          <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
+          <div className="space-y-2.5 px-1 pt-0.5">
             <div className="min-w-0">
               <div className="truncate text-xs font-semibold text-forest-50" title={userEmail}>
                 {userEmail}
               </div>
               <div className="text-[11px] font-medium text-gold-300">{roleLabel}</div>
             </div>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="inline-flex shrink-0 items-center gap-1 rounded-[12px] border border-forest-400/60 bg-forest-500/70 px-2.5 py-1.5 text-xs font-bold text-forest-50 hover:bg-forest-400 whitespace-nowrap"
-            >
-              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Sign out</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {onOpenAccount && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenAccount();
+                    onCloseMobile();
+                  }}
+                  aria-label="Open account and security settings"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-[12px] border border-forest-400/60 bg-forest-500/70 px-2.5 py-1.5 text-xs font-bold text-forest-50 hover:bg-forest-400 whitespace-nowrap"
+                >
+                  <UserCog className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Account</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-[12px] border border-forest-400/60 bg-forest-500/70 px-2.5 py-1.5 text-xs font-bold text-forest-50 hover:bg-forest-400 whitespace-nowrap"
+              >
+                <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Sign out</span>
+              </button>
+            </div>
           </div>
         ) : (
           <button

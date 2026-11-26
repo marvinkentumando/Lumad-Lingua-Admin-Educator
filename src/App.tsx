@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   updateProfile,
   type User,
 } from 'firebase/auth';
 import { Database, MailCheck, Menu, RefreshCw } from 'lucide-react';
+import { AccountModal } from './components/AccountModal';
 import { AchievementsView } from './components/AchievementsView';
 import { ActivitiesView } from './components/ActivitiesView';
+import { AnalyticsDashboardView } from './components/AnalyticsDashboardView';
+import { AudioRecordingsView } from './components/AudioRecordingsView';
 import { AuditLogsView } from './components/AuditLogsView';
 import { DataPortabilityModal } from './components/DataPortabilityModal';
 import { EducatorClassroomsView } from './components/EducatorClassroomsView';
@@ -38,6 +44,8 @@ import {
   bulkImportLessons,
   bulkImportUnits,
   bulkImportVocabulary,
+  bulkUpdateActivityAudioPaths,
+  bulkUpdateVocabularyAudioReferences,
   createAppNotification,
   createFirestoreDocument,
   DEFAULT_APP_SETTINGS,
@@ -49,6 +57,7 @@ import {
   fetchAppSettings,
   fetchAuditLogs,
   fetchLumadSnapshot,
+  fetchVocabularyEntries,
   importDatasetToFirestore,
   markAllNotificationsRead,
   markNotificationRead,
@@ -64,6 +73,7 @@ import {
   subscribeToLumadDatabase,
   subscribeToNotifications,
   updateFirestoreDocument,
+  updateVocabularyCache,
 } from './lib/firestoreService';
 import { createSeedDatabase } from './shared/seedData';
 import type {
@@ -84,6 +94,7 @@ import type {
   LumadDatabase,
   NavSection,
   NotificationCategory,
+  VocabularyAudioReference,
   VocabularyEntry,
 } from './types/lumad';
 
@@ -91,6 +102,10 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
   overview: {
     title: 'Overview',
     subtitle: 'Mansaka curriculum hierarchy, dictionary coverage, and learner telemetry.',
+  },
+  analytics_dashboard: {
+    title: 'Analytics Dashboard',
+    subtitle: 'Track learner mastery, lesson completion, quiz scores, XP impact, and speaking accuracy in one place.',
   },
   classrooms: {
     title: 'Classrooms & Cohorts',
@@ -110,7 +125,11 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
   },
   vocabulary: {
     title: 'Mansaka-English Dictionary',
-    subtitle: 'Curate Mansaka terms, translations, example sentences, and audio links.',
+    subtitle: 'Curate Mansaka terms, translations, example sentences, and reference audio links.',
+  },
+  audio_recordings: {
+    title: 'Audio Recordings',
+    subtitle: 'Manage native-speaker recordings in Supabase Storage, speaker metadata, archiving, and word links.',
   },
   achievements: {
     title: 'Achievements',
@@ -214,6 +233,7 @@ export default function App() {
   const [lessonFilterForActivities, setLessonFilterForActivities] = useState<string>('all');
   const [progressFocusUserId, setProgressFocusUserId] = useState<string | undefined>(undefined);
   const [portabilityOpen, setPortabilityOpen] = useState(false);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -703,9 +723,73 @@ export default function App() {
     }
   };
 
+  const handleUpdateAccountProfile = async (displayName: string) => {
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error('You must be signed in to update your profile.');
+    }
+    try {
+      await updateProfile(user, { displayName });
+      await user.reload();
+      setCurrentUser(auth.currentUser);
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              users: prev.users.map((u) =>
+                u.userId === user.uid ? { ...u, name: displayName } : u
+              ),
+            }
+          : prev
+      );
+      if (db?.users.some((u) => u.userId === user.uid)) {
+        void updateFirestoreDocument('users', user.uid, { name: displayName }).catch(() => {});
+      }
+      logAdminEvent({
+        action: 'auth_action',
+        collection: 'auth_users',
+        targetId: user.uid,
+        summary: `Updated display name to "${displayName}"`,
+        notificationTitle: 'Profile updated',
+        notificationMessage: `${user.email ?? user.uid} updated their display name.`,
+        category: 'users',
+      });
+      showToast('Profile display name updated.');
+    } catch (err) {
+      const msg = formatAuthError(err);
+      throw new Error(msg);
+    }
+  };
+
+  const handleChangeAccountPassword = async (currentPassword: string, newPassword: string) => {
+    const user = auth.currentUser;
+    if (!user || !user.email) {
+      throw new Error('Password changes require an email-based signed-in account.');
+    }
+    try {
+      const credential = EmailAuthProvider.credential(user.email, currentPassword);
+      await reauthenticateWithCredential(user, credential);
+      await updatePassword(user, newPassword);
+      logAdminEvent({
+        action: 'auth_action',
+        collection: 'auth_users',
+        targetId: user.uid,
+        summary: `Changed account password for ${user.email}`,
+        notificationTitle: 'Password changed',
+        notificationMessage: `Account password updated for ${user.email}.`,
+        category: 'security',
+      });
+      showToast('Password updated.');
+    } catch (err) {
+      const msg = formatAuthError(err);
+      throw new Error(msg);
+    }
+  };
+
   const handleSignOut = async () => {
     setDb(null);
     setPreviewRole(null);
+    setAccountModalOpen(false);
     setAppSettings(DEFAULT_APP_SETTINGS);
     setNotifications([]);
     setNotificationsSyncNotice(null);
@@ -739,6 +823,18 @@ export default function App() {
   ) => {
     try {
       await createFirestoreDocument(collection, payload);
+      if (collection === 'vocabulary') {
+        const newEntry = payload as VocabularyEntry;
+        setDb((prev) => {
+          if (!prev) return prev;
+          const nextVocab = [
+            newEntry,
+            ...prev.vocabulary.filter((w) => w.wordId !== newEntry.wordId),
+          ];
+          void updateVocabularyCache(nextVocab);
+          return { ...prev, vocabulary: nextVocab };
+        });
+      }
       const record = payload as unknown as Record<string, unknown>;
       const targetId = String(
         record.unitId ??
@@ -775,6 +871,17 @@ export default function App() {
   ) => {
     try {
       await updateFirestoreDocument(collection, id, patch);
+      if (collection === 'vocabulary') {
+        const vocabPatch = patch as Partial<VocabularyEntry>;
+        setDb((prev) => {
+          if (!prev) return prev;
+          const nextVocab = prev.vocabulary.map((w) =>
+            w.wordId === id ? { ...w, ...vocabPatch } : w
+          );
+          void updateVocabularyCache(nextVocab);
+          return { ...prev, vocabulary: nextVocab };
+        });
+      }
       logAdminEvent({
         action: 'update',
         collection,
@@ -862,6 +969,14 @@ export default function App() {
     if (!db) return;
     try {
       const cascaded = await deleteFirestoreDocument(collection, id, db);
+      if (collection === 'vocabulary') {
+        setDb((prev) => {
+          if (!prev) return prev;
+          const nextVocab = prev.vocabulary.filter((w) => w.wordId !== id);
+          void updateVocabularyCache(nextVocab);
+          return { ...prev, vocabulary: nextVocab };
+        });
+      }
       if (collection === 'users') {
         setAdminRecords((prev) => prev.filter((r) => r.userId !== id));
         setAdminRoles((prev) => {
@@ -892,6 +1007,8 @@ export default function App() {
   const handleImport = async (incoming: LumadDatabase) => {
     try {
       await importDatasetToFirestore(incoming, activeRole, true);
+      const freshVocab = await fetchVocabularyEntries(true);
+      setDb((prev) => (prev ? { ...prev, vocabulary: freshVocab } : prev));
       logAdminEvent({
         action: 'bulk_import',
         collection: 'database',
@@ -914,6 +1031,8 @@ export default function App() {
   ) => {
     try {
       const summary = await bulkImportVocabulary(entries, mode);
+      const freshVocab = await fetchVocabularyEntries(true);
+      setDb((prev) => (prev ? { ...prev, vocabulary: freshVocab } : prev));
       const parts: string[] = [];
       if (summary.created > 0) parts.push(`${summary.created} added`);
       if (summary.updated > 0) parts.push(`${summary.updated} updated`);
@@ -1124,6 +1243,8 @@ export default function App() {
     try {
       const deletedCount = await bulkDeleteVocabulary();
       if (deletedCount > 0) {
+        setDb((prev) => (prev ? { ...prev, vocabulary: [] } : prev));
+        void updateVocabularyCache([]);
         logAdminEvent({
           action: 'bulk_delete',
           collection: 'vocabulary',
@@ -1184,6 +1305,8 @@ export default function App() {
     setSeeding(true);
     try {
       await seedMissingFirestoreData(createSeedDatabase());
+      const freshVocab = await fetchVocabularyEntries(true);
+      setDb((prev) => (prev ? { ...prev, vocabulary: freshVocab } : prev));
       logAdminEvent({
         action: 'seed_reset',
         collection: 'database',
@@ -1372,6 +1495,7 @@ export default function App() {
           activeRole={activeRole}
           onSwitchRolePreview={(role) => setPreviewRole(role === 'admin' ? null : 'educator')}
           onOpenPortability={() => setPortabilityOpen(true)}
+          onOpenAccount={() => setAccountModalOpen(true)}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
           userEmail={currentUser?.email}
@@ -1533,6 +1657,14 @@ export default function App() {
                   <OverviewView db={db} adminRole={activeRole} onNavigate={handleNavigate} />
                 )}
 
+                {activeSection === 'analytics_dashboard' && (
+                  <AnalyticsDashboardView
+                    db={db}
+                    configuredPronunciationAlgorithm={appSettings.pronunciationAlgorithm}
+                    onNavigate={handleNavigate}
+                  />
+                )}
+
                 {activeSection === 'classrooms' && (
                   <EducatorClassroomsView
                     classrooms={db.classrooms}
@@ -1655,6 +1787,73 @@ export default function App() {
                   />
                 )}
 
+                {activeSection === 'audio_recordings' && (
+                  <AudioRecordingsView
+                    vocabulary={db.vocabulary}
+                    activities={db.learning_activities}
+                    readOnly={isEducatorView}
+                    onSyncVocabularyAudio={async (
+                      updates: Array<{
+                        wordId: string;
+                        audioUrl: string;
+                        audioRecordings: VocabularyAudioReference[];
+                      }>
+                    ) => {
+                      await bulkUpdateVocabularyAudioReferences(updates);
+                      const updateMap = new Map(updates.map((u) => [u.wordId, u]));
+                      setDb((prev) => {
+                        if (!prev) return prev;
+                        const nextVocab = prev.vocabulary.map((w) => {
+                          const upd = updateMap.get(w.wordId);
+                          return upd
+                            ? {
+                                ...w,
+                                audioUrl: upd.audioUrl,
+                                audioRecordings: upd.audioRecordings,
+                              }
+                            : w;
+                        });
+                        void updateVocabularyCache(nextVocab);
+                        return { ...prev, vocabulary: nextVocab };
+                      });
+                    }}
+                    onSyncActivityAudio={async (
+                      updates: Array<{ activityId: string; audioAssetPath: string }>
+                    ) => {
+                      await bulkUpdateActivityAudioPaths(updates);
+                      const updateMap = new Map(
+                        updates.map((u) => [u.activityId, u.audioAssetPath])
+                      );
+                      setDb((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              learning_activities: prev.learning_activities.map((a) =>
+                                updateMap.has(a.activityId)
+                                  ? { ...a, audioAssetPath: updateMap.get(a.activityId)! }
+                                  : a
+                              ),
+                            }
+                          : prev
+                      );
+                    }}
+                    onLogAudioEvent={(evt) =>
+                      logAdminEvent({
+                        action: evt.action,
+                        collection: 'audio_recordings',
+                        targetId: evt.targetId,
+                        summary: evt.summary,
+                        notificationTitle: 'Audio library updated',
+                        notificationMessage: evt.summary,
+                        category: 'curriculum',
+                        targetSection: 'audio_recordings',
+                        details: evt.details,
+                      })
+                    }
+                    onNotify={showToast}
+                  />
+                )}
+
                 {activeSection === 'achievements' && activeRole === 'admin' && (
                   <AchievementsView
                     achievements={db.achievements}
@@ -1714,6 +1913,26 @@ export default function App() {
           onClose={() => setPortabilityOpen(false)}
           onImport={handleImport}
           onResetSeed={handleResetSeed}
+        />
+      )}
+
+      {currentUser && (
+        <AccountModal
+          open={accountModalOpen}
+          email={currentUser.email ?? ''}
+          uid={currentUser.uid}
+          displayName={currentUser.displayName ?? ''}
+          emailVerified={emailVerified}
+          providers={currentUser.providerData.map((p) => p.providerId).filter(Boolean)}
+          role={activeRole}
+          verificationSending={verificationSending}
+          verificationRefreshing={verificationRefreshing}
+          onClose={() => setAccountModalOpen(false)}
+          onUpdateProfile={handleUpdateAccountProfile}
+          onChangePassword={handleChangeAccountPassword}
+          onSendPasswordReset={handlePasswordReset}
+          onResendVerification={handleResendVerificationEmail}
+          onRefreshVerification={handleRefreshVerificationStatus}
         />
       )}
 

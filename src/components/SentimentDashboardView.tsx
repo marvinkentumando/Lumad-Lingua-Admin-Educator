@@ -26,7 +26,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import type {
   SentimentAnalysisModel,
@@ -853,10 +853,10 @@ export function SentimentDashboardView({
     }
   };
 
-  // Real-time listener for sentiment_logs
+  // Real-time listener for sentiment_logs (bounded for Spark quota safety)
   useEffect(() => {
     setLoadingLogs(true);
-    const colRef = collection(db, 'sentiment_logs');
+    const colRef = query(collection(db, 'sentiment_logs'), limit(250));
     const unsubscribe = onSnapshot(
       colRef,
       (snapshot) => {

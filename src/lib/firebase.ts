@@ -9,14 +9,16 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 
+const env = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
+
 export const firebaseConfig = {
-  apiKey: 'AIzaSyAEoX3tPYhWij_6g6p8BbfBwlY8fa0DwNk',
-  authDomain: 'lumad-lingua.firebaseapp.com',
-  projectId: 'lumad-lingua',
-  storageBucket: 'lumad-lingua.firebasestorage.app',
-  messagingSenderId: '840659847924',
-  appId: '1:840659847924:web:0af933d15d677009796ca1',
-  measurementId: 'G-JN3PLZE40E',
+  apiKey: env.VITE_FIREBASE_API_KEY?.trim() || 'AIzaSyAEoX3tPYhWij_6g6p8BbfBwlY8fa0DwNk',
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || 'lumad-lingua.firebaseapp.com',
+  projectId: env.VITE_FIREBASE_PROJECT_ID?.trim() || 'lumad-lingua',
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || 'lumad-lingua.firebasestorage.app',
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || '840659847924',
+  appId: env.VITE_FIREBASE_APP_ID?.trim() || '1:840659847924:web:0af933d15d677009796ca1',
+  measurementId: env.VITE_FIREBASE_MEASUREMENT_ID?.trim() || 'G-JN3PLZE40E',
 };
 
 export const app = initializeApp(firebaseConfig);

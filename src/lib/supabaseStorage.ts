@@ -9,10 +9,9 @@ export function resolveSupabaseAudioUrl(pathOrUrl: string): string {
     return trimmed;
   }
 
-  const supabaseUrl =
-    (import.meta.env.VITE_SUPABASE_URL as string | undefined) ||
-    'https://ovdwgowtnlujnbcyldkk.supabase.co';
-  const bucketName = (import.meta.env.VITE_SUPABASE_BUCKET_NAME as string | undefined) || 'audio';
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
+  const supabaseUrl = env.VITE_SUPABASE_URL?.trim() || 'https://ovdwgowtnlujnbcyldkk.supabase.co';
+  const bucketName = env.VITE_SUPABASE_BUCKET_NAME?.trim() || 'audio';
 
   if (supabaseUrl) {
     const cleanBase = supabaseUrl.replace(/\/$/, '');

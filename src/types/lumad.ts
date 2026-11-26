@@ -73,6 +73,15 @@ export interface VocabularyExample {
   english: string;
 }
 
+export interface VocabularyAudioReference {
+  path: string;
+  label?: string;
+  speakerName?: string;
+  dialect?: string;
+  durationSeconds?: number;
+  isPrimary?: boolean;
+}
+
 export interface VocabularyEntry {
   wordId: string;
   mansakaWord: string;
@@ -84,8 +93,22 @@ export interface VocabularyEntry {
   exampleSentenceEnglish: string;
   examples?: VocabularyExample[];
   audioUrl: string;
+  audioRecordings?: VocabularyAudioReference[];
   notes?: string;
   extraFields?: Record<string, unknown>;
+}
+
+export interface AudioRecordingMetadata {
+  recordingId: string;
+  assetPath: string;
+  speakerName: string;
+  dialect: string;
+  durationSeconds?: number;
+  notes?: string;
+  isArchived: boolean;
+  uploadedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Achievement {
@@ -160,11 +183,13 @@ export interface SentimentDataset {
 
 export type NavSection =
   | 'overview'
+  | 'analytics_dashboard'
   | 'users'
   | 'learning_units'
   | 'lessons'
   | 'learning_activities'
   | 'vocabulary'
+  | 'audio_recordings'
   | 'achievements'
   | 'user_progress'
   | 'classrooms'
@@ -228,6 +253,33 @@ export interface AuditLogEntry {
   actorEmail: string;
   actorRole: AdminRole;
   details?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface QuizAttemptRecord {
+  attemptId: string;
+  userId: string;
+  lessonId: string;
+  activityId?: string;
+  activityType?: ActivityType;
+  scorePercentage: number;
+  correctCount: number;
+  totalQuestions: number;
+  xpEarned: number;
+  durationSeconds?: number;
+  passed: boolean;
+  createdAt: string;
+}
+
+export interface PronunciationAttemptRecord {
+  attemptId: string;
+  userId: string;
+  lessonId?: string;
+  activityId?: string;
+  targetMansaka: string;
+  accuracyScore: number;
+  algorithm?: PronunciationAlgorithm | string;
+  durationMs?: number;
   createdAt: string;
 }
 

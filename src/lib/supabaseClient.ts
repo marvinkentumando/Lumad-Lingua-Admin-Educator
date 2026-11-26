@@ -1,27 +1,250 @@
 import { createClient } from '@supabase/supabase-js';
+import {
+  getArchivedAssetPath,
+  getAudioAssetFileName,
+  getAudioFolderLabel,
+  getAudioFolderPath,
+  getRestoredAssetPath,
+  isArchivedAssetPath,
+  toAssetPath,
+  toSupabaseObjectKey,
+} from './audioHelpers';
+import { resolveSupabaseAudioUrl } from './supabaseStorage';
 
-const SUPABASE_URL = 'https://ovdwgowtnlujnbcyldkk.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_rMQ9kc8SVsba4_p-aPrOPg_3XDgAbR8';
+const SUPABASE_URL =
+  (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
+  'https://ovdwgowtnlujnbcyldkk.supabase.co';
+const SUPABASE_ANON_KEY =
+  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ||
+  'sb_publishable_rMQ9kc8SVsba4_p-aPrOPg_3XDgAbR8';
+export const SUPABASE_AUDIO_BUCKET =
+  (import.meta.env.VITE_SUPABASE_BUCKET_NAME as string | undefined)?.trim() || 'audio';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
+export interface SupabaseAudioObject {
+  assetPath: string;
+  objectKey: string;
+  fileName: string;
+  folder: string;
+  folderPath: string;
+  isArchived: boolean;
+  sizeBytes?: number;
+  mimeType?: string;
+  updatedAt?: string;
+  createdAt?: string;
+}
+
+interface StorageListItem {
+  id: string | null;
+  name: string;
+  created_at?: string;
+  updated_at?: string;
+  metadata?: {
+    size?: number;
+    mimetype?: string;
+  } | null;
+}
+
 let inMemoryAudioCache: string[] | null = null;
+let inMemoryInventoryCache: SupabaseAudioObject[] | null = null;
 const CACHE_KEY = 'lumad_supabase_audio_cache_v2';
+const INVENTORY_CACHE_KEY = 'lumad_supabase_audio_inventory_v1';
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const ALLOWED_AUDIO_EXTS = ['.mp3', '.wav', '.m4a', '.ogg', '.webm'];
+const MAX_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB
+
+function isAudioFilename(name: string): boolean {
+  const lower = name.toLowerCase();
+  return ALLOWED_AUDIO_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+function validateAudioFile(file: File): string {
+  if (!isAudioFilename(file.name)) {
+    throw new Error('Supported audio formats: .mp3, .wav, .m4a, .ogg, .webm');
+  }
+  if (file.size <= 0) {
+    throw new Error('Selected audio file is empty.');
+  }
+  if (file.size > MAX_AUDIO_BYTES) {
+    throw new Error('Audio file exceeds the 15 MB upload limit.');
+  }
+  const extMatch = file.name.toLowerCase().match(/\.(mp3|wav|m4a|ogg|webm)$/);
+  return extMatch ? extMatch[0] : '.mp3';
+}
+
+function saveInventoryCache(items: SupabaseAudioObject[]): SupabaseAudioObject[] {
+  const deduped = new Map<string, SupabaseAudioObject>();
+  for (const item of items) {
+    if (item.assetPath) {
+      deduped.set(item.assetPath, item);
+    }
+  }
+  const sorted = Array.from(deduped.values()).sort((a, b) =>
+    a.assetPath.localeCompare(b.assetPath)
+  );
+  inMemoryInventoryCache = sorted;
+
+  const activePaths = sorted.filter((item) => !item.isArchived).map((item) => item.assetPath);
+  inMemoryAudioCache = activePaths;
+
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(
+        INVENTORY_CACHE_KEY,
+        JSON.stringify({ timestamp: Date.now(), items: sorted })
+      );
+      if (activePaths.length > 0) {
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ timestamp: Date.now(), files: activePaths }));
+      } else {
+        localStorage.removeItem(CACHE_KEY);
+      }
+    } catch {
+      // Ignore localStorage quota errors
+    }
+  }
+  return sorted;
+}
+
+function toStorageObject(
+  objectKey: string,
+  item?: Partial<StorageListItem>,
+  fileOverride?: File
+): SupabaseAudioObject {
+  const assetPath = toAssetPath(objectKey, SUPABASE_AUDIO_BUCKET);
+  const cleanKey = toSupabaseObjectKey(assetPath, SUPABASE_AUDIO_BUCKET);
+  const nowIso = new Date().toISOString();
+  return {
+    assetPath,
+    objectKey: cleanKey,
+    fileName: getAudioAssetFileName(assetPath),
+    folder: getAudioFolderLabel(assetPath, SUPABASE_AUDIO_BUCKET),
+    folderPath: getAudioFolderPath(assetPath, SUPABASE_AUDIO_BUCKET),
+    isArchived: isArchivedAssetPath(assetPath, SUPABASE_AUDIO_BUCKET),
+    sizeBytes:
+      fileOverride?.size ??
+      (typeof item?.metadata?.size === 'number' ? item.metadata.size : undefined),
+    mimeType:
+      fileOverride?.type ||
+      (typeof item?.metadata?.mimetype === 'string' ? item.metadata.mimetype : undefined),
+    updatedAt: item?.updated_at ?? (fileOverride ? nowIso : undefined),
+    createdAt: item?.created_at ?? (fileOverride ? nowIso : undefined),
+  };
+}
+
+async function listBucketPathAll(bucket: string, prefix: string): Promise<StorageListItem[]> {
+  const PAGE_SIZE = 100;
+  let offset = 0;
+  const results: StorageListItem[] = [];
+
+  while (true) {
+    const { data, error } = await supabase.storage
+      .from(bucket)
+      .list(prefix, { limit: PAGE_SIZE, offset });
+    if (error || !data || data.length === 0) break;
+    results.push(...(data as StorageListItem[]));
+    if (data.length < PAGE_SIZE) break;
+    offset += PAGE_SIZE;
+    if (offset >= 5000) break;
+  }
+
+  return results;
+}
+
+export async function fetchSupabaseAudioInventory(
+  forceRefresh = false
+): Promise<SupabaseAudioObject[]> {
+  if (!forceRefresh && inMemoryInventoryCache && inMemoryInventoryCache.length > 0) {
+    return inMemoryInventoryCache;
+  }
+
+  if (!forceRefresh && typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(INVENTORY_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { timestamp: number; items: SupabaseAudioObject[] };
+        if (
+          Date.now() - parsed.timestamp < CACHE_TTL_MS &&
+          Array.isArray(parsed.items) &&
+          parsed.items.length > 0
+        ) {
+          const normalized = parsed.items.map((item) => ({
+            ...item,
+            folderPath: item.folderPath || getAudioFolderPath(item.assetPath, SUPABASE_AUDIO_BUCKET),
+          }));
+          inMemoryInventoryCache = normalized;
+          inMemoryAudioCache = normalized
+            .filter((item) => !item.isArchived)
+            .map((item) => item.assetPath);
+          return normalized;
+        }
+      }
+    } catch {
+      // Ignore localStorage read errors
+    }
+  }
+
+  try {
+    const allObjects: SupabaseAudioObject[] = [];
+    const visitedPrefixes = new Set<string>();
+    const queue: string[] = [''];
+    const MAX_DIRS = 1200;
+    const BATCH_SIZE = 15;
+
+    // Breadth-first scan from bucket root so every folder (dataset/, custom top-level, nested, archived/) is discovered
+    while (queue.length > 0 && visitedPrefixes.size < MAX_DIRS) {
+      const batch: string[] = [];
+      while (queue.length > 0 && batch.length < BATCH_SIZE && visitedPrefixes.size + batch.length < MAX_DIRS) {
+        const nextPrefix = queue.shift()!;
+        if (!visitedPrefixes.has(nextPrefix)) {
+          visitedPrefixes.add(nextPrefix);
+          batch.push(nextPrefix);
+        }
+      }
+      if (batch.length === 0) break;
+
+      const listings = await Promise.all(
+        batch.map((prefix) => listBucketPathAll(SUPABASE_AUDIO_BUCKET, prefix))
+      );
+
+      listings.forEach((items, idx) => {
+        const prefix = batch[idx];
+        for (const item of items) {
+          if (!item.name || item.name.startsWith('.')) continue;
+          const fullKey = prefix ? `${prefix}/${item.name}` : item.name;
+          if (item.id === null || !item.metadata) {
+            if (!visitedPrefixes.has(fullKey)) {
+              queue.push(fullKey);
+            }
+          } else if (isAudioFilename(item.name)) {
+            allObjects.push(toStorageObject(fullKey, item));
+          }
+        }
+      });
+    }
+
+    return saveInventoryCache(allObjects);
+  } catch (err) {
+    console.error('Failed to list Supabase storage audio:', err);
+    return inMemoryInventoryCache ?? [];
+  }
+}
 
 export async function fetchSupabaseAudioFiles(forceRefresh = false): Promise<string[]> {
-  // Check in-memory cache
   if (!forceRefresh && inMemoryAudioCache && inMemoryAudioCache.length > 0) {
     return inMemoryAudioCache;
   }
 
-  // Check localStorage cache in browser
   if (!forceRefresh && typeof window !== 'undefined') {
     try {
       const raw = localStorage.getItem(CACHE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as { timestamp: number; files: string[] };
-        if (Date.now() - parsed.timestamp < CACHE_TTL_MS && Array.isArray(parsed.files) && parsed.files.length > 0) {
+        if (
+          Date.now() - parsed.timestamp < CACHE_TTL_MS &&
+          Array.isArray(parsed.files) &&
+          parsed.files.length > 0
+        ) {
           inMemoryAudioCache = parsed.files;
           return parsed.files;
         }
@@ -31,85 +254,257 @@ export async function fetchSupabaseAudioFiles(forceRefresh = false): Promise<str
     }
   }
 
-  try {
-    const allPaths: string[] = [];
+  const inventory = await fetchSupabaseAudioInventory(forceRefresh);
+  return inventory.filter((item) => !item.isArchived).map((item) => item.assetPath);
+}
 
-    // 1. List folders inside 'dataset'
-    const { data: datasetItems, error: datasetErr } = await supabase.storage
-      .from('audio')
-      .list('dataset', { limit: 300 });
+function sanitizeSegment(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-z0-9._-]/g, '')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[._-]+|[._-]+$/g, '');
+}
 
-    if (!datasetErr && datasetItems) {
-      const folders: string[] = [];
-
-      for (const item of datasetItems) {
-        if (item.id === null || !item.metadata) {
-          folders.push(item.name);
-        } else if (
-          item.name &&
-          (item.name.endsWith('.mp3') || item.name.endsWith('.wav') || item.name.endsWith('.m4a'))
-        ) {
-          allPaths.push(`audio/dataset/${item.name}`);
-        }
-      }
-
-      // Parallel fetch subfiles in batches of 15
-      const BATCH_SIZE = 15;
-      for (let i = 0; i < folders.length; i += BATCH_SIZE) {
-        const chunk = folders.slice(i, i + BATCH_SIZE);
-        const subResults = await Promise.all(
-          chunk.map((folderName) =>
-            supabase.storage.from('audio').list(`dataset/${folderName}`, { limit: 100 })
-          )
-        );
-
-        subResults.forEach((res, idx) => {
-          const folderName = chunk[idx];
-          if (res.data) {
-            for (const sub of res.data) {
-              if (
-                sub.name &&
-                !sub.name.startsWith('.') &&
-                (sub.name.endsWith('.mp3') || sub.name.endsWith('.wav') || sub.name.endsWith('.m4a'))
-              ) {
-                allPaths.push(`audio/dataset/${folderName}/${sub.name}`);
-              }
-            }
-          }
-        });
-      }
-    }
-
-    // 2. List root 'audio' bucket
-    const { data: rootItems } = await supabase.storage.from('audio').list('', { limit: 100 });
-    if (rootItems) {
-      for (const item of rootItems) {
-        if (
-          item.name &&
-          (item.name.endsWith('.mp3') || item.name.endsWith('.wav') || item.name.endsWith('.m4a'))
-        ) {
-          allPaths.push(`audio/${item.name}`);
-        }
-      }
-    }
-
-    const uniquePaths = Array.from(new Set(allPaths)).sort();
-    inMemoryAudioCache = uniquePaths;
-
-    if (typeof window !== 'undefined' && uniquePaths.length > 0) {
-      try {
-        localStorage.setItem(
-          CACHE_KEY,
-          JSON.stringify({ timestamp: Date.now(), files: uniquePaths })
-        );
-      } catch {
-        // Ignore localStorage quota errors
-      }
-    }
-
-    return uniquePaths;
-  } catch (err) {
-    console.error('Failed to list Supabase storage audio:', err);
-    return inMemoryAudioCache ?? [];
+function formatSupabasePolicyError(
+  rawMessage: string,
+  operation: 'upload' | 'replace' | 'move' | 'delete'
+): Error {
+  if (/row-level security|policy|unauthorized|permission|forbidden/i.test(rawMessage)) {
+    const verb =
+      operation === 'upload'
+        ? 'INSERT'
+        : operation === 'replace'
+          ? 'INSERT/UPDATE'
+          : operation === 'move'
+            ? 'SELECT/INSERT/UPDATE/DELETE'
+            : 'DELETE';
+    return new Error(
+      `Supabase Storage policy blocked client ${operation} (${rawMessage}). Allow ${verb} on bucket "${SUPABASE_AUDIO_BUCKET}" in Supabase Storage Policies.`
+    );
   }
+  return new Error(rawMessage || `Audio ${operation} failed.`);
+}
+
+export async function uploadSupabaseAudioFile(
+  file: File,
+  folderName?: string
+): Promise<string> {
+  const ext = validateAudioFile(file);
+  const baseRaw = file.name.slice(0, file.name.length - ext.length);
+  const safeBase = sanitizeSegment(baseRaw) || `audio_${Date.now().toString(36)}`;
+  const safeFileName = `${safeBase}${ext}`;
+
+  const rawFolder = (folderName ?? '').trim().replace(/^\/+|\/+$/g, '');
+  let objectPath = `dataset/${safeFileName}`;
+  if (rawFolder && rawFolder.toLowerCase() !== 'root') {
+    if (rawFolder.includes('/')) {
+      const segments = rawFolder
+        .split('/')
+        .map((seg) => sanitizeSegment(seg))
+        .filter((seg) => seg.length > 0 && seg !== 'archived');
+      if (segments.length > 0) {
+        objectPath = `${segments.join('/')}/${safeFileName}`;
+      }
+    } else {
+      const cleanFolder = sanitizeSegment(rawFolder);
+      if (cleanFolder) {
+        objectPath = `dataset/${cleanFolder}/${safeFileName}`;
+      }
+    }
+  }
+
+  const { error } = await supabase.storage.from(SUPABASE_AUDIO_BUCKET).upload(objectPath, file, {
+    contentType: file.type || 'audio/mpeg',
+    upsert: true,
+  });
+
+  if (error) {
+    throw formatSupabasePolicyError(error.message, 'upload');
+  }
+
+  const created = toStorageObject(objectPath, undefined, file);
+  saveInventoryCache([...(inMemoryInventoryCache ?? []), created]);
+  return created.assetPath;
+}
+
+export async function replaceSupabaseAudioFile(
+  existingAssetPath: string,
+  newFile: File
+): Promise<{ assetPath: string; previousAssetPath: string; replacedInPlace: boolean }> {
+  const newExt = validateAudioFile(newFile);
+  const oldKey = toSupabaseObjectKey(existingAssetPath, SUPABASE_AUDIO_BUCKET);
+  if (!oldKey) {
+    throw new Error('Existing audio path is invalid.');
+  }
+
+  const oldExtMatch = oldKey.toLowerCase().match(/\.(mp3|wav|m4a|ogg|webm)$/);
+  const oldExt = oldExtMatch ? oldExtMatch[0] : '';
+  const sameExtension = !oldExt || oldExt === newExt;
+  const targetKey = sameExtension
+    ? oldKey
+    : `${oldKey.slice(0, oldKey.length - oldExt.length)}${newExt}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from(SUPABASE_AUDIO_BUCKET)
+    .upload(targetKey, newFile, {
+      contentType: newFile.type || 'audio/mpeg',
+      upsert: true,
+    });
+
+  if (uploadError) {
+    throw formatSupabasePolicyError(uploadError.message, 'replace');
+  }
+
+  if (!sameExtension) {
+    const { error: removeOldError } = await supabase.storage
+      .from(SUPABASE_AUDIO_BUCKET)
+      .remove([oldKey]);
+    if (removeOldError) {
+      throw formatSupabasePolicyError(removeOldError.message, 'delete');
+    }
+  }
+
+  const newObj = toStorageObject(targetKey, undefined, newFile);
+  const previousList = (inMemoryInventoryCache ?? []).filter(
+    (item) => item.assetPath !== existingAssetPath && item.assetPath !== newObj.assetPath
+  );
+  saveInventoryCache([newObj, ...previousList]);
+
+  return {
+    assetPath: newObj.assetPath,
+    previousAssetPath: existingAssetPath,
+    replacedInPlace: sameExtension,
+  };
+}
+
+export async function archiveSupabaseAudioFile(assetPath: string): Promise<string> {
+  const fromKey = toSupabaseObjectKey(assetPath, SUPABASE_AUDIO_BUCKET);
+  const archivedPath = getArchivedAssetPath(assetPath, SUPABASE_AUDIO_BUCKET);
+  const toKey = toSupabaseObjectKey(archivedPath, SUPABASE_AUDIO_BUCKET);
+
+  if (!fromKey || !toKey) {
+    throw new Error('Audio path is invalid.');
+  }
+  if (fromKey === toKey) {
+    return archivedPath;
+  }
+
+  const { error } = await supabase.storage.from(SUPABASE_AUDIO_BUCKET).move(fromKey, toKey);
+  if (error) {
+    throw formatSupabasePolicyError(error.message, 'move');
+  }
+
+  const current = inMemoryInventoryCache ?? [];
+  const existing = current.find((item) => item.assetPath === assetPath);
+  const updatedObj: SupabaseAudioObject = {
+    ...(existing ?? toStorageObject(toKey)),
+    assetPath: archivedPath,
+    objectKey: toKey,
+    isArchived: true,
+    updatedAt: new Date().toISOString(),
+  };
+  saveInventoryCache([
+    updatedObj,
+    ...current.filter((item) => item.assetPath !== assetPath && item.assetPath !== archivedPath),
+  ]);
+  return archivedPath;
+}
+
+export async function restoreSupabaseAudioFile(assetPath: string): Promise<string> {
+  const fromKey = toSupabaseObjectKey(assetPath, SUPABASE_AUDIO_BUCKET);
+  const restoredPath = getRestoredAssetPath(assetPath, SUPABASE_AUDIO_BUCKET);
+  const toKey = toSupabaseObjectKey(restoredPath, SUPABASE_AUDIO_BUCKET);
+
+  if (!fromKey || !toKey) {
+    throw new Error('Audio path is invalid.');
+  }
+  if (fromKey === toKey) {
+    return restoredPath;
+  }
+
+  const { error } = await supabase.storage.from(SUPABASE_AUDIO_BUCKET).move(fromKey, toKey);
+  if (error) {
+    throw formatSupabasePolicyError(error.message, 'move');
+  }
+
+  const current = inMemoryInventoryCache ?? [];
+  const existing = current.find((item) => item.assetPath === assetPath);
+  const updatedObj: SupabaseAudioObject = {
+    ...(existing ?? toStorageObject(toKey)),
+    assetPath: restoredPath,
+    objectKey: toKey,
+    isArchived: false,
+    updatedAt: new Date().toISOString(),
+  };
+  saveInventoryCache([
+    updatedObj,
+    ...current.filter((item) => item.assetPath !== assetPath && item.assetPath !== restoredPath),
+  ]);
+  return restoredPath;
+}
+
+export async function deleteSupabaseAudioFile(assetPath: string): Promise<void> {
+  const objectKey = toSupabaseObjectKey(assetPath, SUPABASE_AUDIO_BUCKET);
+  if (!objectKey) {
+    throw new Error('Audio path is invalid.');
+  }
+
+  const { data, error } = await supabase.storage.from(SUPABASE_AUDIO_BUCKET).remove([objectKey]);
+  if (error) {
+    throw formatSupabasePolicyError(error.message, 'delete');
+  }
+  if (!data || data.length === 0) {
+    throw new Error(
+      `Supabase Storage did not delete "${objectKey}". Verify that a DELETE policy is enabled on bucket "${SUPABASE_AUDIO_BUCKET}" in Supabase Storage Policies.`
+    );
+  }
+
+  const remaining = (inMemoryInventoryCache ?? []).filter((item) => item.assetPath !== assetPath);
+  saveInventoryCache(remaining);
+}
+
+export async function probeAudioDurationSeconds(source: File | string): Promise<number | null> {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') {
+    return null;
+  }
+
+  const isFile = typeof source !== 'string';
+  const srcUrl = isFile ? URL.createObjectURL(source) : resolveSupabaseAudioUrl(source);
+  if (!srcUrl) return null;
+
+  return new Promise<number | null>((resolve) => {
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    let settled = false;
+
+    const cleanup = () => {
+      if (isFile) {
+        URL.revokeObjectURL(srcUrl);
+      }
+      audio.removeAttribute('src');
+    };
+
+    const finish = (duration: number | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      resolve(duration);
+    };
+
+    const timer = window.setTimeout(() => finish(null), 6000);
+
+    audio.onloadedmetadata = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        finish(Math.round(audio.duration * 10) / 10);
+      } else {
+        finish(null);
+      }
+    };
+    audio.onerror = () => finish(null);
+    audio.src = srcUrl;
+  });
 }

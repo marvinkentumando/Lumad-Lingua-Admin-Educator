@@ -3,16 +3,7 @@ import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import {
-  createDocument,
-  deleteDocument,
-  isValidCollection,
-  readDatabase,
-  resetDatabase,
-  updateDocument,
-  writeDatabase,
-} from './server/store.ts';
-import type { LumadDatabase } from './src/types/lumad.ts';
+import { fileURLToPath } from 'node:url';
 
 interface ApifyNormalizedPost {
   id: string;
@@ -45,7 +36,7 @@ interface ApifyRunMeta {
   itemCount?: number;
 }
 
-const FIREBASE_PROJECT_ID = 'lumad-lingua';
+const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID?.trim() || 'lumad-lingua';
 const FIREBASE_WEB_API_KEY =
   process.env.FIREBASE_WEB_API_KEY?.trim() || 'AIzaSyAEoX3tPYhWij_6g6p8BbfBwlY8fa0DwNk';
 const BOOTSTRAP_ADMIN_EMAILS = new Set(['marvinkentumando@gmail.com']);
@@ -1209,101 +1200,6 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.get('/api/snapshot', requireAdminAuth, (_req, res) => {
-    try {
-      const db = readDatabase();
-      res.json(db);
-    } catch (error) {
-      res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to read database.' });
-    }
-  });
-
-  app.post('/api/reset-seed', requireAdminAuth, (_req, res) => {
-    try {
-      const db = resetDatabase();
-      res.json(db);
-    } catch (error) {
-      res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to reset database.' });
-    }
-  });
-
-  app.post('/api/import', requireAdminAuth, (req, res) => {
-    try {
-      const incoming = req.body as Partial<LumadDatabase>;
-      const requiredKeys: (keyof LumadDatabase)[] = [
-        'users',
-        'learning_units',
-        'lessons',
-        'learning_activities',
-        'vocabulary',
-        'achievements',
-        'user_progress',
-      ];
-      for (const key of requiredKeys) {
-        if (!Array.isArray(incoming[key])) {
-          res.status(400).json({ error: `Invalid import payload: "${key}" must be an array.` });
-          return;
-        }
-      }
-      writeDatabase(incoming as LumadDatabase);
-      res.json(readDatabase());
-    } catch (error) {
-      res.status(400).json({ error: error instanceof Error ? error.message : 'Failed to import dataset.' });
-    }
-  });
-
-  app.get('/api/:collection', requireAdminAuth, (req, res) => {
-    const { collection } = req.params;
-    if (!isValidCollection(collection)) {
-      res.status(404).json({ error: `Unknown collection: ${collection}` });
-      return;
-    }
-    const db = readDatabase();
-    res.json(db[collection]);
-  });
-
-  app.post('/api/:collection', requireAdminAuth, (req, res) => {
-    const { collection } = req.params;
-    if (!isValidCollection(collection)) {
-      res.status(404).json({ error: `Unknown collection: ${collection}` });
-      return;
-    }
-    try {
-      const created = createDocument(collection, req.body ?? {});
-      res.status(201).json(created);
-    } catch (error) {
-      res.status(400).json({ error: error instanceof Error ? error.message : 'Failed to create document.' });
-    }
-  });
-
-  app.put('/api/:collection/:id', requireAdminAuth, (req, res) => {
-    const { collection, id } = req.params;
-    if (!isValidCollection(collection)) {
-      res.status(404).json({ error: `Unknown collection: ${collection}` });
-      return;
-    }
-    try {
-      const updated = updateDocument(collection, id, req.body ?? {});
-      res.json(updated);
-    } catch (error) {
-      res.status(404).json({ error: error instanceof Error ? error.message : 'Failed to update document.' });
-    }
-  });
-
-  app.delete('/api/:collection/:id', requireAdminAuth, (req, res) => {
-    const { collection, id } = req.params;
-    if (!isValidCollection(collection)) {
-      res.status(404).json({ error: `Unknown collection: ${collection}` });
-      return;
-    }
-    try {
-      const result = deleteDocument(collection, id);
-      res.json(result);
-    } catch (error) {
-      res.status(404).json({ error: error instanceof Error ? error.message : 'Failed to delete document.' });
-    }
-  });
-
   return app;
 }
 
@@ -1335,7 +1231,11 @@ async function startServer() {
   });
 }
 
-if (!IS_SERVERLESS_RUNTIME) {
+const IS_DIRECT_ENTRY =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (!IS_SERVERLESS_RUNTIME && IS_DIRECT_ENTRY) {
   startServer().catch((err) => {
     console.error('Failed to start server:', err);
     process.exit(1);
