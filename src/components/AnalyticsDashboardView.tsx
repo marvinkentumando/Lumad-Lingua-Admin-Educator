@@ -17,10 +17,10 @@ import {
   ZAxis,
 } from 'recharts';
 import { fetchPronunciationAttempts, fetchQuizAttempts } from '../lib/firestoreService';
+import { toCsvRow } from '../lib/csvExport';
 import {
   buildLearningAnalytics,
   SPEECH_ALGORITHM_LABELS,
-  type DescriptiveStats,
 } from '../lib/learningAnalytics';
 import type {
   LumadDatabase,
@@ -30,6 +30,7 @@ import type {
   QuizAttemptRecord,
 } from '../types/lumad';
 import { SlideOverDrawer } from './SlideOverDrawer';
+import { ChartCardSkeleton } from './SkeletonLoaders';
 
 interface AnalyticsDashboardViewProps {
   db: LumadDatabase;
@@ -37,6 +38,7 @@ interface AnalyticsDashboardViewProps {
   initialFocusUserId?: string;
   onClearFocusUser?: () => void;
   onNavigate: (section: NavSection, filterId?: string) => void;
+  onNotify?: (message: string) => void;
 }
 
 type DimensionTab = 'all' | 'progress' | 'quiz' | 'xp' | 'pronunciation';
@@ -140,20 +142,13 @@ function formatStatValue(val: number | null, unit = '', decimals = 1): string {
   return unit ? `${formatted}${unit}` : formatted;
 }
 
-function escapeCsvCell(value: string | number | null): string {
-  const str = value === null ? '' : String(value);
-  if (/[",\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
 export function AnalyticsDashboardView({
   db,
   configuredPronunciationAlgorithm = 'dtw_hmm',
   initialFocusUserId,
   onClearFocusUser,
   onNavigate,
+  onNotify,
 }: AnalyticsDashboardViewProps) {
   const [classroomId, setClassroomId] = useState<string>('all');
   const [unitId, setUnitId] = useState<string>('all');
@@ -164,7 +159,8 @@ export function AnalyticsDashboardView({
 
   const [quizAttempts, setQuizAttempts] = useState<QuizAttemptRecord[]>([]);
   const [pronunciationAttempts, setPronunciationAttempts] = useState<PronunciationAttemptRecord[]>([]);
-  const [telemetryLoading, setTelemetryLoading] = useState(false);
+  const [telemetryLoading, setTelemetryLoading] = useState(true);
+  const [telemetryInitialized, setTelemetryInitialized] = useState(false);
 
   useEffect(() => {
     if (initialFocusUserId) {
@@ -183,6 +179,7 @@ export function AnalyticsDashboardView({
       setPronunciationAttempts(pronRes.records);
     } finally {
       setTelemetryLoading(false);
+      setTelemetryInitialized(true);
     }
   }, []);
 
@@ -221,84 +218,11 @@ export function AnalyticsDashboardView({
     });
   }, [analytics.learnerRows, tierFilter, search]);
 
-  const descriptiveRows: Array<{
-    metric: string;
-    scopeNote: string;
-    stats: DescriptiveStats;
-    unit: string;
-    decimals: number;
-  }> = [
-    {
-      metric: 'Overall Mastery (%)',
-      scopeNote: 'Across learners with saved progress',
-      stats: analytics.progressStats,
-      unit: '%',
-      decimals: 1,
-    },
-    {
-      metric: 'Completed Lessons',
-      scopeNote: 'Finished lessons per learner',
-      stats: analytics.completedLessonsStats,
-      unit: '',
-      decimals: 1,
-    },
-    {
-      metric: 'Quiz Score (%)',
-      scopeNote:
-        analytics.quizPerformance.source === 'quiz_attempts'
-          ? 'From recorded quiz attempts'
-          : 'Estimated from lesson star ratings',
-      stats: analytics.quizPerformance.stats,
-      unit: '%',
-      decimals: 1,
-    },
-    {
-      metric: 'Experience Points (XP)',
-      scopeNote: 'Total XP earned per learner',
-      stats: analytics.xpAnalytics.stats,
-      unit: ' XP',
-      decimals: 0,
-    },
-    {
-      metric: 'Study Streak (Days)',
-      scopeNote: 'Active daily study streaks',
-      stats: analytics.xpAnalytics.streakStats,
-      unit: 'd',
-      decimals: 1,
-    },
-    {
-      metric: 'Pronunciation Accuracy (%)',
-      scopeNote: 'From recorded speaking attempts',
-      stats: analytics.pronunciationAnalytics.stats,
-      unit: '%',
-      decimals: 1,
-    },
-  ];
-
   const handleExportCsv = () => {
     const lines: string[] = [
-      'Section,Metric,Count,Average,Median,Spread (StdDev),Min,Max,Middle 25% (Q1),Middle 75% (Q3),IQR',
-      ...descriptiveRows.map((r) =>
-        [
-          'Summary Statistics',
-          r.metric,
-          r.stats.count,
-          r.stats.mean ?? '',
-          r.stats.median ?? '',
-          r.stats.stdDev ?? '',
-          r.stats.min ?? '',
-          r.stats.max ?? '',
-          r.stats.q1 ?? '',
-          r.stats.q3 ?? '',
-          r.stats.iqr ?? '',
-        ]
-          .map(escapeCsvCell)
-          .join(',')
-      ),
-      '',
       'Lesson ID,Unit Number,Lesson Code,Lesson Title,Completed Learners,Attempted Learners,Completion Rate (%),Full 3-Star Rate (%),Below-3-Star Rate (%),Average Stars,Quiz Avg Score (%),Paused Learners',
       ...analytics.lessonMetrics.map((m) =>
-        [
+        toCsvRow([
           m.lessonId,
           m.unitNumber,
           m.shortLabel,
@@ -311,9 +235,7 @@ export function AnalyticsDashboardView({
           m.avgStars ?? '',
           m.quizAvgScore ?? '',
           m.stalledLearners,
-        ]
-          .map(escapeCsvCell)
-          .join(',')
+        ])
       ),
     ];
 
@@ -327,6 +249,7 @@ export function AnalyticsDashboardView({
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+    onNotify?.(`Analytics report exported to CSV (${analytics.lessonMetrics.length} lessons).`);
   };
 
   const showProgress = dimensionTab === 'all' || dimensionTab === 'progress';
@@ -460,15 +383,22 @@ export function AnalyticsDashboardView({
 
         <div className="brand-card p-4 sm:p-5">
           <div className="text-xs font-bold text-cream-text2">Average Quiz Score</div>
-          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-            <span className="font-display text-3xl font-bold text-cream-text tabular-nums">
-              {formatStatValue(analytics.quizPerformance.stats.mean, '%', 1)}
-            </span>
-            <span className="font-mono text-xs font-medium text-cream-text2 tabular-nums">
-              {analytics.quizPerformance.passRatePct}% passed ·{' '}
-              {analytics.meanStars !== null ? `${analytics.meanStars.toFixed(2)}★ avg` : '—'}
-            </span>
-          </div>
+          {telemetryLoading && !telemetryInitialized ? (
+            <div className="mt-2.5 flex items-baseline justify-between gap-3 animate-pulse">
+              <div className="h-8 w-20 rounded-lg bg-cream-tint" />
+              <div className="h-3.5 w-28 rounded-md bg-cream-tint/80" />
+            </div>
+          ) : (
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <span className="font-display text-3xl font-bold text-cream-text tabular-nums">
+                {formatStatValue(analytics.quizPerformance.stats.mean, '%', 1)}
+              </span>
+              <span className="font-mono text-xs font-medium text-cream-text2 tabular-nums">
+                {analytics.quizPerformance.passRatePct}% passed ·{' '}
+                {analytics.meanStars !== null ? `${analytics.meanStars.toFixed(2)}★ avg` : '—'}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="brand-card p-4 sm:p-5">
@@ -485,88 +415,26 @@ export function AnalyticsDashboardView({
 
         <div className="brand-card p-4 sm:p-5">
           <div className="text-xs font-bold text-cream-text2">Speaking Accuracy</div>
-          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-            <span className="font-display text-3xl font-bold text-terracotta tabular-nums">
-              {formatStatValue(analytics.pronunciationAnalytics.stats.mean, '%', 1)}
-            </span>
-            <span className="font-mono text-xs font-medium text-cream-text2 tabular-nums">
-              {analytics.pronunciationAnalytics.stats.count > 0
-                ? `${analytics.pronunciationAnalytics.stats.count} tries · ${analytics.pronunciationAnalytics.passRatePct}% scored 75%+`
-                : 'No speaking data yet'}
-            </span>
-          </div>
+          {telemetryLoading && !telemetryInitialized ? (
+            <div className="mt-2.5 flex items-baseline justify-between gap-3 animate-pulse">
+              <div className="h-8 w-20 rounded-lg bg-cream-tint" />
+              <div className="h-3.5 w-28 rounded-md bg-cream-tint/80" />
+            </div>
+          ) : (
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <span className="font-display text-3xl font-bold text-terracotta tabular-nums">
+                {formatStatValue(analytics.pronunciationAnalytics.stats.mean, '%', 1)}
+              </span>
+              <span className="font-mono text-xs font-medium text-cream-text2 tabular-nums">
+                {analytics.pronunciationAnalytics.stats.count > 0
+                  ? `${analytics.pronunciationAnalytics.stats.count} tries · ${analytics.pronunciationAnalytics.passRatePct}% scored 75%+`
+                  : 'No speaking data yet'}
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Plain-English Summary Statistics Matrix */}
-      <section className="brand-card overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cream-border bg-cream-tint/40 px-4 py-3.5 sm:px-5 sm:py-4">
-          <div>
-            <h2 className="font-display text-lg font-semibold text-cream-text">
-              Summary Statistics
-            </h2>
-            <p className="mt-0.5 text-xs text-cream-text2">
-              Averages, typical middle scores, and score ranges across progress, quizzes, XP, and speaking.
-            </p>
-          </div>
-          <span className="font-mono text-xs font-medium text-cream-text2 tabular-nums">
-            XP &amp; Mastery Link:{' '}
-            <strong className="text-cream-text">
-              {analytics.xpAnalytics.pearsonR !== null
-                ? `${analytics.xpAnalytics.pearsonR.toFixed(2)} / 1.0`
-                : '—'}
-            </strong>
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[660px] border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
-                <th className="px-3 py-3 sm:px-4">Metric</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">Count</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">Average</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">Middle</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">Spread</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">Low – High</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">Middle 50%</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-cream-border/60">
-              {descriptiveRows.map((row) => (
-                <tr key={row.metric} className="transition-colors hover:bg-gold-50">
-                  <td className="px-3 py-2.5 sm:px-4">
-                    <div className="font-semibold text-cream-text">{row.metric}</div>
-                    <div className="text-xs text-cream-text2">{row.scopeNote}</div>
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono text-xs font-medium text-cream-text tabular-nums sm:px-4">
-                    {row.stats.count}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono text-xs font-bold text-cream-text tabular-nums whitespace-nowrap sm:px-4">
-                    {formatStatValue(row.stats.mean, row.unit, row.decimals)}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono text-xs font-semibold text-forest-500 tabular-nums whitespace-nowrap sm:px-4">
-                    {formatStatValue(row.stats.median, row.unit, row.decimals)}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono text-xs text-cream-text2 tabular-nums whitespace-nowrap sm:px-4">
-                    {formatStatValue(row.stats.stdDev, row.unit, row.decimals)}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono text-xs text-cream-text2 tabular-nums whitespace-nowrap sm:px-4">
-                    {row.stats.min !== null && row.stats.max !== null
-                      ? `${formatStatValue(row.stats.min, row.unit, row.decimals)} – ${formatStatValue(row.stats.max, row.unit, row.decimals)}`
-                      : '—'}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono text-xs text-cream-text2 tabular-nums whitespace-nowrap sm:px-4">
-                    {row.stats.q1 !== null && row.stats.q3 !== null
-                      ? `${formatStatValue(row.stats.q1, '', row.decimals)} – ${formatStatValue(row.stats.q3, row.unit, row.decimals)}`
-                      : '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
 
       {/* Learning Progress & Completion Charts */}
       {showProgress && (
@@ -1092,7 +960,25 @@ export function AnalyticsDashboardView({
             </button>
           </div>
 
-          {analytics.pronunciationAnalytics.stats.count === 0 ? (
+          {telemetryLoading && !telemetryInitialized ? (
+            <div className="mt-5 grid grid-cols-1 gap-6 xl:grid-cols-12" aria-busy="true">
+              <div className="xl:col-span-5">
+                <ChartCardSkeleton heightClass="h-52" />
+              </div>
+              <div className="xl:col-span-3 brand-card p-4 animate-pulse space-y-3">
+                <div className="h-3.5 w-32 rounded-md bg-cream-tint" />
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="h-10 rounded-lg bg-cream-tint/70" />
+                ))}
+              </div>
+              <div className="xl:col-span-4 brand-card p-4 animate-pulse space-y-3">
+                <div className="h-3.5 w-44 rounded-md bg-cream-tint" />
+                {[1, 2, 3, 4].map((i) => (
+                  <div key={i} className="h-9 rounded-lg bg-cream-tint/70" />
+                ))}
+              </div>
+            </div>
+          ) : analytics.pronunciationAnalytics.stats.count === 0 ? (
             <div className="px-2 py-8 text-center">
               <p className="text-sm font-semibold text-cream-text">
                 No speaking practice attempts recorded yet
@@ -1254,8 +1140,20 @@ export function AnalyticsDashboardView({
             <tbody className="divide-y divide-cream-border/60">
               {filteredLearners.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-xs text-cream-text2">
-                    No learners match your current filter.
+                  <td colSpan={8} className="px-4 py-12 text-center text-xs text-cream-text2 space-y-3">
+                    <p className="font-semibold">No learners match your current filters.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClassroomId('all');
+                        setUnitId('all');
+                        setTierFilter('all');
+                        setSearch('');
+                      }}
+                      className="brand-btn-secondary px-3.5 py-1.5 text-xs font-bold"
+                    >
+                      Reset All Filters
+                    </button>
                   </td>
                 </tr>
               ) : (
@@ -1277,7 +1175,7 @@ export function AnalyticsDashboardView({
                       {row.totalXp.toLocaleString()} XP
                     </td>
                     <td className="px-3 py-3 text-right font-mono text-xs font-medium text-cream-text tabular-nums whitespace-nowrap sm:px-4">
-                      {row.completedLessons} / {db.lessons.length}
+                      {row.completedLessons} / {analytics.scopedLessonCount}
                     </td>
                     <td className="px-3 py-3 text-right font-mono text-xs font-bold text-cream-text tabular-nums whitespace-nowrap sm:px-4">
                       {row.avgStars !== null ? `${row.avgStars.toFixed(1)} / 3.0` : '—'}

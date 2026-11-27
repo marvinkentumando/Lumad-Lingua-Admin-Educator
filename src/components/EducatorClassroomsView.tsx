@@ -15,6 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { Classroom, LearnerUser, LearningUnit, Lesson, UserProgress } from '../types/lumad';
+import { toCsvRow } from '../lib/csvExport';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
@@ -31,6 +32,7 @@ interface EducatorClassroomsViewProps {
   onUpdate: (classId: string, patch: Partial<Classroom>) => Promise<void>;
   onDelete: (classId: string) => Promise<void>;
   onInspectProgress: (userId: string) => void;
+  onNotify?: (message: string) => void;
 }
 
 function generateJoinCode(name: string): string {
@@ -55,6 +57,7 @@ export function EducatorClassroomsView({
   onUpdate,
   onDelete,
   onInspectProgress,
+  onNotify,
 }: EducatorClassroomsViewProps) {
   const [search, setSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -66,6 +69,7 @@ export function EducatorClassroomsView({
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
   const [studentSearch, setStudentSearch] = useState('');
   const [enrollCandidateId, setEnrollCandidateId] = useState('');
+  const [manualStudentUid, setManualStudentUid] = useState('');
 
   const userMap = useMemo(() => new Map(users.map((u) => [u.userId, u])), [users]);
   const progressMap = useMemo(
@@ -250,22 +254,15 @@ export function EducatorClassroomsView({
       .map((id) => userMap.get(id))
       .filter((u): u is LearnerUser => Boolean(u));
 
-    const escapeCsv = (val: string | number) => {
-      const str = String(val);
-      return str.includes(',') || str.includes('"') || str.includes('\n')
-        ? `"${str.replace(/"/g, '""')}"`
-        : str;
-    };
-
     const lines = [
       'Student Name,Level,Total XP,Streak Days,Lessons Completed,Total Lessons,Overall Mastery %,Status',
       ...enrolled.map((student) => {
         const prog = progressMap.get(student.userId);
         const mastery = prog?.overallMasteryPercentage ?? 0;
         const completed = prog?.totalLessonsCompleted ?? 0;
-        const needsSupport = mastery < 40 || student.streakDays === 0;
-        return [
-          escapeCsv(student.name),
+        const needsSupport = mastery < 50 || student.streakDays === 0;
+        return toCsvRow([
+          student.name,
           student.level,
           student.totalXp,
           student.streakDays,
@@ -273,7 +270,7 @@ export function EducatorClassroomsView({
           lessons.length,
           mastery,
           needsSupport ? 'Needs Support' : 'On Track',
-        ].join(',');
+        ]);
       }),
     ];
 
@@ -287,6 +284,7 @@ export function EducatorClassroomsView({
     anchor.click();
     anchor.remove();
     URL.revokeObjectURL(url);
+    onNotify?.(`Exported progress report for "${classroom.name}" to CSV.`);
   };
 
   const filteredModalStudents = useMemo(() => {
@@ -369,7 +367,7 @@ export function EducatorClassroomsView({
                 : 0;
             const atRiskCount = enrolled.filter((u) => {
               const mastery = progressMap.get(u.userId)?.overallMasteryPercentage ?? 0;
-              return mastery < 40 || u.streakDays === 0;
+              return mastery < 50 || u.streakDays === 0;
             }).length;
 
             return (
@@ -575,34 +573,59 @@ export function EducatorClassroomsView({
                 <h3 className="font-display text-sm font-semibold text-cream-text">
                   Enroll Student
                 </h3>
+                {unenrolledRosterCandidates.length > 0 && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <select
+                      value={enrollCandidateId}
+                      onChange={(e) => setEnrollCandidateId(e.target.value)}
+                      aria-label="Select student to enroll"
+                      className="brand-input flex-1 px-3 py-2 text-sm"
+                    >
+                      <option value="">Choose a learner to enroll...</option>
+                      {unenrolledRosterCandidates.map((u) => (
+                        <option key={u.userId} value={u.userId}>
+                          {u.name} (Lvl {u.level} · {u.totalXp.toLocaleString()} XP)
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!enrollCandidateId}
+                      onClick={() => void handleEnrollInRoster(activeRosterClass, enrollCandidateId)}
+                      className="brand-btn-gold inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs disabled:opacity-50"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Enroll</span>
+                    </button>
+                  </div>
+                )}
                 <div className="mt-2 flex items-center gap-2">
-                  <select
-                    value={enrollCandidateId}
-                    onChange={(e) => setEnrollCandidateId(e.target.value)}
-                    aria-label="Select student to enroll"
-                    className="brand-input flex-1 px-3 py-2 text-sm"
-                  >
-                    <option value="">
-                      {unenrolledRosterCandidates.length === 0
-                        ? 'All registered learners enrolled'
-                        : 'Choose a learner to enroll...'}
-                    </option>
-                    {unenrolledRosterCandidates.map((u) => (
-                      <option key={u.userId} value={u.userId}>
-                        {u.name} (Lvl {u.level} · {u.totalXp.toLocaleString()} XP)
-                      </option>
-                    ))}
-                  </select>
+                  <input
+                    type="text"
+                    value={manualStudentUid}
+                    onChange={(e) => setManualStudentUid(e.target.value)}
+                    placeholder="Enroll by Student User ID (UID)..."
+                    aria-label="Enroll student by User ID"
+                    className="brand-input flex-1 px-3 py-2 font-mono text-xs"
+                  />
                   <button
                     type="button"
-                    disabled={!enrollCandidateId}
-                    onClick={() => void handleEnrollInRoster(activeRosterClass, enrollCandidateId)}
-                    className="brand-btn-gold inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs disabled:opacity-50"
+                    disabled={!manualStudentUid.trim()}
+                    onClick={async () => {
+                      const cleanUid = manualStudentUid.trim();
+                      if (!cleanUid) return;
+                      await handleEnrollInRoster(activeRosterClass, cleanUid);
+                      setManualStudentUid('');
+                    }}
+                    className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs disabled:opacity-50"
                   >
                     <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Enroll</span>
+                    <span>Add UID</span>
                   </button>
                 </div>
+                <p className="mt-1.5 text-[11px] text-cream-text2">
+                  Share join code <span className="font-mono font-bold text-gold-800">{activeRosterClass.joinCode}</span> for learners to join from the mobile app, or add a student by User ID.
+                </p>
               </div>
 
               <div>
@@ -611,7 +634,7 @@ export function EducatorClassroomsView({
                 </h3>
                 {enrolled.length === 0 ? (
                   <p className="mt-2 rounded-[16px] border border-cream-border bg-cream-tint/35 px-4 py-6 text-center text-xs text-cream-text2">
-                    No students enrolled in this class yet. Use the selector above to add learners.
+                    No students enrolled in this class yet. Use the controls above or share the join code to add learners.
                   </p>
                 ) : (
                   <div className="mt-2 divide-y divide-cream-border/60 rounded-[20px] border border-cream-border bg-cream-surface">
@@ -619,7 +642,7 @@ export function EducatorClassroomsView({
                       const prog = progressMap.get(student.userId);
                       const mastery = prog?.overallMasteryPercentage ?? 0;
                       const completed = prog?.totalLessonsCompleted ?? 0;
-                      const needsSupport = mastery < 40 || student.streakDays === 0;
+                      const needsSupport = mastery < 50 || student.streakDays === 0;
 
                       return (
                         <div

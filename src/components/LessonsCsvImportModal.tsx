@@ -247,7 +247,6 @@ export function LessonsCsvImportModal({
         title: r.title,
         description: r.description,
         xpReward: r.xpReward,
-        flashcards: [],
       }));
       const summary = await onImport(lessonsToSend, mode);
       setResult(summary);

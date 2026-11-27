@@ -24,6 +24,7 @@ import type {
   Lesson,
   UserProgress,
 } from '../types/lumad';
+import { toCsvRow } from '../lib/csvExport';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
@@ -39,11 +40,17 @@ interface UsersViewProps {
   currentUserEmail?: string | null;
   onCreate: (user: LearnerUser) => Promise<void>;
   onUpdate: (userId: string, patch: Partial<LearnerUser>) => Promise<void>;
-  onUpdateRole: (userId: string, role: AdminRole, email: string) => Promise<void>;
+  onUpdateRole: (
+    userId: string,
+    role: AdminRole,
+    email: string,
+    status?: 'active' | 'suspended'
+  ) => Promise<void>;
   onDelete: (userId: string) => Promise<void>;
   onDeleteAdminOnly?: (userId: string) => Promise<void>;
   onSendPasswordReset?: (email: string) => Promise<void>;
   onInspectProgress: (userId: string) => void;
+  onNotify?: (message: string) => void;
 }
 
 interface UnifiedUserRow extends LearnerUser {
@@ -78,10 +85,12 @@ export function UsersView({
   onDeleteAdminOnly,
   onSendPasswordReset,
   onInspectProgress,
+  onNotify,
 }: UsersViewProps) {
   const [search, setSearch] = useState('');
   const [unitFilter, setUnitFilter] = useState<string>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | AdminRole>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UnifiedUserRow | null>(null);
   const [deletingUser, setDeletingUser] = useState<UnifiedUserRow | null>(null);
@@ -90,6 +99,7 @@ export function UsersView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [selectedRoleState, setSelectedRoleState] = useState<AdminRole>('learner');
+  const [selectedStatusState, setSelectedStatusState] = useState<'active' | 'suspended'>('active');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [resetSending, setResetSending] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<{
@@ -106,10 +116,15 @@ export function UsersView({
     streakDays: 0,
     currentUnitId: units[0]?.unitId ?? '',
     currentLessonId: lessons[0]?.lessonId ?? '',
+    status: 'active',
   });
 
   const unitMap = useMemo(() => new Map(units.map((u) => [u.unitId, u])), [units]);
   const lessonMap = useMemo(() => new Map(lessons.map((l) => [l.lessonId, l])), [lessons]);
+  const adminRecordMap = useMemo(
+    () => new Map(adminRecords.map((r) => [r.userId, r])),
+    [adminRecords]
+  );
 
   // Merge Firestore `users` with `admins` collection records so every registered user appears
   const unifiedUsers = useMemo<UnifiedUserRow[]>(() => {
@@ -117,9 +132,13 @@ export function UsersView({
 
     for (const u of users) {
       const role = userRoles[u.userId] ?? 'learner';
+      const adminRec = adminRecordMap.get(u.userId);
+      const status =
+        u.status === 'suspended' || adminRec?.status === 'suspended' ? 'suspended' : 'active';
       byId.set(u.userId, {
         ...u,
         role,
+        status,
         hasLearnerProfile: true,
       });
     }
@@ -139,6 +158,7 @@ export function UsersView({
           currentUnitId: '',
           currentLessonId: '',
           role: rec.role,
+          status: rec.status === 'suspended' ? 'suspended' : 'active',
           hasLearnerProfile: false,
         });
       }
@@ -156,6 +176,7 @@ export function UsersView({
           currentUnitId: '',
           currentLessonId: '',
           role: userRoles[prog.userId] ?? 'learner',
+          status: adminRecordMap.get(prog.userId)?.status === 'suspended' ? 'suspended' : 'active',
           hasLearnerProfile: false,
           hasProgressOnly: true,
         });
@@ -184,12 +205,13 @@ export function UsersView({
       if (roleDiff !== 0) return roleDiff;
       return a.name.localeCompare(b.name);
     });
-  }, [users, adminRecords, userProgress, userRoles, currentUserId, currentUserEmail]);
+  }, [users, adminRecords, adminRecordMap, userProgress, userRoles, currentUserId, currentUserEmail]);
 
   const roleCounts = useMemo(() => {
-    const counts = { total: unifiedUsers.length, admin: 0, educator: 0, learner: 0 };
+    const counts = { total: unifiedUsers.length, admin: 0, educator: 0, learner: 0, suspended: 0 };
     for (const u of unifiedUsers) {
       counts[u.role] += 1;
+      if (u.status === 'suspended') counts.suspended += 1;
     }
     return counts;
   }, [unifiedUsers]);
@@ -199,6 +221,7 @@ export function UsersView({
     return unifiedUsers.filter((u) => {
       if (unitFilter !== 'all' && u.currentUnitId !== unitFilter) return false;
       if (roleFilter !== 'all' && u.role !== roleFilter) return false;
+      if (statusFilter !== 'all' && (u.status ?? 'active') !== statusFilter) return false;
       if (!q) return true;
       return (
         u.name.toLowerCase().includes(q) ||
@@ -206,7 +229,7 @@ export function UsersView({
         u.userId.toLowerCase().includes(q)
       );
     });
-  }, [unifiedUsers, search, unitFilter, roleFilter]);
+  }, [unifiedUsers, search, unitFilter, roleFilter, statusFilter]);
 
   const openCreate = () => {
     const defaultUnitId = units[0]?.unitId ?? '';
@@ -216,6 +239,7 @@ export function UsersView({
     setFormError(null);
     setResetFeedback(null);
     setSelectedRoleState('learner');
+    setSelectedStatusState('active');
     setFormState({
       userId: `uid_${Date.now().toString(36)}`,
       name: '',
@@ -225,6 +249,7 @@ export function UsersView({
       streakDays: 0,
       currentUnitId: defaultUnitId,
       currentLessonId: defaultLessonId,
+      status: 'active',
     });
     setDrawerOpen(true);
   };
@@ -234,6 +259,7 @@ export function UsersView({
     setFormError(null);
     setResetFeedback(null);
     setSelectedRoleState(user.role);
+    setSelectedStatusState(user.status === 'suspended' ? 'suspended' : 'active');
     setFormState({
       userId: user.userId,
       name: user.name,
@@ -243,6 +269,7 @@ export function UsersView({
       streakDays: user.streakDays,
       currentUnitId: user.currentUnitId,
       currentLessonId: user.currentLessonId,
+      status: user.status === 'suspended' ? 'suspended' : 'active',
     });
     setDrawerOpen(true);
   };
@@ -309,13 +336,14 @@ export function UsersView({
         totalXp: Math.max(0, Number(formState.totalXp) || 0),
         level: Math.max(1, Number(formState.level) || 1),
         streakDays: Math.max(0, Number(formState.streakDays) || 0),
+        status: selectedStatusState,
       };
       if (editingUser && editingUser.hasLearnerProfile) {
         await onUpdate(editingUser.userId, payload);
-      } else {
+      } else if (selectedRoleState === 'learner') {
         await onCreate(payload);
       }
-      await onUpdateRole(payload.userId, selectedRoleState, payload.email);
+      await onUpdateRole(payload.userId, selectedRoleState, payload.email, selectedStatusState);
       setDrawerOpen(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save user record.');
@@ -372,25 +400,31 @@ export function UsersView({
   };
 
   const handleExportCsv = () => {
-    const header = ['userId', 'name', 'email', 'role', 'totalXp', 'level', 'streakDays', 'currentUnitId', 'currentLessonId'];
-    const escapeCell = (val: unknown) => {
-      const str = String(val ?? '');
-      return `"${str.replace(/"/g, '""')}"`;
-    };
+    const header = [
+      'userId',
+      'name',
+      'email',
+      'role',
+      'status',
+      'totalXp',
+      'level',
+      'streakDays',
+      'currentUnitId',
+      'currentLessonId',
+    ];
     const rows = filteredUsers.map((u) =>
-      [
+      toCsvRow([
         u.userId,
         u.name,
         u.email,
         u.role,
+        u.status ?? 'active',
         u.totalXp,
         u.level,
         u.streakDays,
         u.currentUnitId,
         u.currentLessonId,
-      ]
-        .map(escapeCell)
-        .join(',')
+      ])
     );
     const csv = [header.join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -402,6 +436,7 @@ export function UsersView({
     anchor.click();
     anchor.remove();
     URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${filteredUsers.length} user record${filteredUsers.length === 1 ? '' : 's'} to CSV.`);
   };
 
   const lessonsForSelectedUnit = lessons.filter((l) => l.unitId === formState.currentUnitId);
@@ -526,6 +561,17 @@ export function UsersView({
           </select>
 
           <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'suspended')}
+            aria-label="Filter users by account status"
+            className="brand-input px-3.5 py-2 text-sm font-medium"
+          >
+            <option value="all">All Statuses</option>
+            <option value="active">Active ({roleCounts.total - roleCounts.suspended})</option>
+            <option value="suspended">Suspended ({roleCounts.suspended})</option>
+          </select>
+
+          <select
             value={unitFilter}
             onChange={(e) => setUnitFilter(e.target.value)}
             aria-label="Filter users by current unit"
@@ -603,12 +649,13 @@ export function UsersView({
             Showing {filteredUsers.length} of {unifiedUsers.length} user
             {unifiedUsers.length === 1 ? '' : 's'}
           </span>
-          {(search || roleFilter !== 'all' || unitFilter !== 'all') && (
+          {(search || roleFilter !== 'all' || statusFilter !== 'all' || unitFilter !== 'all') && (
             <button
               type="button"
               onClick={() => {
                 setSearch('');
                 setRoleFilter('all');
+                setStatusFilter('all');
                 setUnitFilter('all');
               }}
               className="text-forest-600 hover:underline"
@@ -677,6 +724,11 @@ export function UsersView({
                               {isCurrentUser && (
                                 <span className="rounded-full border border-forest-400/50 bg-forest-50 px-2 py-0.5 text-[10px] font-bold text-forest-700">
                                   You
+                                </span>
+                              )}
+                              {user.status === 'suspended' && (
+                                <span className="rounded-full border border-semantic-red/35 bg-semantic-red/10 px-2 py-0.5 text-[10px] font-bold text-semantic-red-dark">
+                                  Suspended
                                 </span>
                               )}
                               {!user.hasLearnerProfile && !user.hasProgressOnly && (
@@ -852,20 +904,40 @@ export function UsersView({
             )}
           </div>
 
-          <div>
-            <label htmlFor="user-role-select" className="block text-xs font-bold text-cream-text">
-              System Role (role)
-            </label>
-            <select
-              id="user-role-select"
-              value={selectedRoleState}
-              onChange={(e) => setSelectedRoleState(e.target.value as AdminRole)}
-              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm font-semibold"
-            >
-              <option value="learner">Learner (App access only)</option>
-              <option value="educator">Educator (Classrooms &amp; Progress)</option>
-              <option value="admin">Administrator (Full Dashboard Access)</option>
-            </select>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="user-role-select" className="block text-xs font-bold text-cream-text">
+                System Role (role)
+              </label>
+              <select
+                id="user-role-select"
+                value={selectedRoleState}
+                onChange={(e) => setSelectedRoleState(e.target.value as AdminRole)}
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm font-semibold"
+              >
+                <option value="learner">Learner (App access only)</option>
+                <option value="educator">Educator (Classrooms &amp; Progress)</option>
+                <option value="admin">Administrator (Full Dashboard Access)</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="user-status-select" className="block text-xs font-bold text-cream-text">
+                Account Status
+              </label>
+              <select
+                id="user-status-select"
+                value={selectedStatusState}
+                disabled={Boolean(editingUser && currentUserId && editingUser.userId === currentUserId)}
+                onChange={(e) =>
+                  setSelectedStatusState(e.target.value === 'suspended' ? 'suspended' : 'active')
+                }
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm font-semibold disabled:opacity-60"
+              >
+                <option value="active">Active</option>
+                <option value="suspended">Suspended (Blocked)</option>
+              </select>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

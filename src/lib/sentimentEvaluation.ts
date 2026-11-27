@@ -12,6 +12,8 @@ export interface SentimentBenchmarkItem {
   translation: string;
   domain: 'Community' | 'Cultural Heritage' | 'Education' | 'Everyday Life';
   isCustom?: boolean;
+  needsLinguisticReview?: boolean;
+  reviewNote?: string;
 }
 
 export interface ModelPerClassMetrics {
@@ -55,24 +57,151 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const KEYWORD_PATTERN_CACHE = new Map<string, RegExp | null>();
+
+function getKeywordPattern(keyword: string): RegExp | null {
+  const key = keyword.toLowerCase();
+  const cached = KEYWORD_PATTERN_CACHE.get(key);
+  if (cached !== undefined) return cached;
+  let compiled: RegExp | null = null;
+  try {
+    compiled = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(key)}(?![\\p{L}\\p{N}_])`, 'giu');
+  } catch {
+    compiled = null;
+  }
+  if (KEYWORD_PATTERN_CACHE.size < 4000) {
+    KEYWORD_PATTERN_CACHE.set(key, compiled);
+  }
+  return compiled;
+}
+
 export function countKeywordMatches(text: string, keywords: string[] | undefined): number {
   if (!keywords || keywords.length === 0 || !text.trim()) return 0;
   let score = 0;
+  const lower = text.toLowerCase();
   for (const rawKw of keywords) {
     const kw = rawKw.trim();
     if (!kw) continue;
-    try {
-      const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(kw)}(?![\\p{L}\\p{N}_])`, 'giu');
+    const pattern = getKeywordPattern(kw);
+    if (pattern) {
+      pattern.lastIndex = 0;
       const matches = text.match(pattern);
       if (matches && matches.length > 0) {
         score += kw.includes(' ') ? matches.length * 1.5 : matches.length;
       }
-    } catch {
-      const lower = text.toLowerCase();
-      if (lower.includes(kw.toLowerCase())) score += 1;
+    } else if (lower.includes(kw.toLowerCase())) {
+      score += 1;
     }
   }
   return score;
+}
+
+const NEGATION_TOKENS = new Set([
+  'dili',
+  'way',
+  'wara',
+  'waray',
+  'wala',
+  'hindi',
+  'di',
+  'not',
+  'no',
+  'never',
+  'without',
+]);
+
+const INTENSIFIER_TOKENS = new Set([
+  'gayed',
+  'kaayo',
+  'gid',
+  'dako',
+  'very',
+  'really',
+  'grabe',
+  'labaw',
+  'sobra',
+]);
+
+function normalizeKeywordSet(keywords: string[] | undefined): {
+  singleWords: Set<string>;
+  phrases: string[];
+} {
+  const singleWords = new Set<string>();
+  const phrases: string[] = [];
+  for (const raw of keywords ?? []) {
+    const kw = raw.trim().toLowerCase();
+    if (!kw) continue;
+    if (kw.includes(' ')) {
+      phrases.push(kw);
+    } else {
+      singleWords.add(kw);
+    }
+  }
+  return { singleWords, phrases };
+}
+
+function computeBiLstmSequenceSignal(
+  text: string,
+  dataset: SentimentDataset | undefined
+): { polarityScore: number; neutralScore: number; totalSignal: number } {
+  const posDict = normalizeKeywordSet(dataset?.keywordsPositive);
+  const negDict = normalizeKeywordSet(dataset?.keywordsNegative);
+  const neuDict = normalizeKeywordSet(dataset?.keywordsNeutral);
+
+  const tokens = text.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
+  let polarityScore = 0;
+  let neutralScore = 0;
+  let totalSignal = 0;
+  let negationWindow = 0;
+  let intensifierMultiplier = 1;
+
+  for (const token of tokens) {
+    if (NEGATION_TOKENS.has(token)) {
+      negationWindow = 3;
+      continue;
+    }
+    if (INTENSIFIER_TOKENS.has(token)) {
+      intensifierMultiplier = 1.35;
+      continue;
+    }
+
+    const weight = intensifierMultiplier;
+    intensifierMultiplier = 1;
+
+    if (posDict.singleWords.has(token)) {
+      if (negationWindow > 0) {
+        polarityScore -= 1.25 * weight;
+        negationWindow = 0;
+      } else {
+        polarityScore += weight;
+      }
+      totalSignal += weight;
+    } else if (negDict.singleWords.has(token)) {
+      if (negationWindow > 0) {
+        polarityScore += 0.85 * weight;
+        negationWindow = 0;
+      } else {
+        polarityScore -= weight;
+      }
+      totalSignal += weight;
+    } else if (neuDict.singleWords.has(token)) {
+      neutralScore += 1;
+      totalSignal += 0.75;
+      if (negationWindow > 0) negationWindow -= 1;
+    } else if (negationWindow > 0) {
+      negationWindow -= 1;
+    }
+  }
+
+  // Include multi-word phrase matches from the dataset
+  const phrasePos = countKeywordMatches(text, posDict.phrases);
+  const phraseNeg = countKeywordMatches(text, negDict.phrases);
+  const phraseNeu = countKeywordMatches(text, neuDict.phrases);
+  polarityScore += phrasePos - phraseNeg;
+  neutralScore += phraseNeu;
+  totalSignal += phrasePos + phraseNeg + phraseNeu;
+
+  return { polarityScore, neutralScore, totalSignal };
 }
 
 export function classifySentimentText(
@@ -84,30 +213,104 @@ export function classifySentimentText(
   const negScore = countKeywordMatches(text, dataset?.keywordsNegative);
   const neuScore = countKeywordMatches(text, dataset?.keywordsNeutral);
 
-  const margin = Math.abs(posScore - negScore);
-  const totalSignal = posScore + negScore + neuScore;
+  if (model === 'naive_bayes') {
+    // Multinomial log-likelihood with Laplace smoothing (alpha = 1)
+    const vocabSize = Math.max(
+      1,
+      (dataset?.keywordsPositive?.length ?? 0) +
+        (dataset?.keywordsNegative?.length ?? 0) +
+        (dataset?.keywordsNeutral?.length ?? 0)
+    );
+    const alpha = 1;
+    const logTokenHit = Math.log((1 + alpha) / (vocabSize + alpha));
+    const logPrior = Math.log(1 / 3);
+
+    const logPos = logPrior + posScore * Math.abs(logTokenHit) * 1.4;
+    const logNeg = logPrior + negScore * Math.abs(logTokenHit) * 1.4;
+    const logNeu = logPrior + neuScore * Math.abs(logTokenHit) * 1.15;
+
+    const maxLog = Math.max(logPos, logNeg, logNeu);
+    const expPos = Math.exp(logPos - maxLog);
+    const expNeg = Math.exp(logNeg - maxLog);
+    const expNeu = Math.exp(logNeu - maxLog);
+    const denom = expPos + expNeg + expNeu;
+
+    const pPos = expPos / denom;
+    const pNeg = expNeg / denom;
+    const pNeu = expNeu / denom;
+
+    let detected: SentimentType = 'neutral';
+    if (posScore > negScore && pPos >= pNeg) {
+      detected = 'positive';
+    } else if (negScore > posScore && pNeg > pPos) {
+      detected = 'negative';
+    }
+
+    const peakPosterior =
+      detected === 'positive' ? pPos : detected === 'negative' ? pNeg : pNeu;
+    const confidence = Math.min(0.97, Math.max(0.55, 0.52 + peakPosterior * 0.44));
+    return { detected, confidence: Number(confidence.toFixed(2)) };
+  }
+
+  if (model === 'svm') {
+    // Linear hyperplane margin with neutral anchor damping
+    const rawMargin = posScore - negScore;
+    const dampedMargin =
+      rawMargin > 0
+        ? rawMargin - neuScore * 0.25
+        : rawMargin < 0
+          ? rawMargin + neuScore * 0.25
+          : 0;
+
+    let detected: SentimentType = 'neutral';
+    if (dampedMargin >= 0.85) {
+      detected = 'positive';
+    } else if (dampedMargin <= -0.85) {
+      detected = 'negative';
+    }
+
+    const absMargin = Math.abs(dampedMargin);
+    const confidence =
+      detected === 'neutral'
+        ? Math.min(0.94, 0.66 + Math.min(neuScore, 5) * 0.045)
+        : Math.min(0.99, 0.71 + Math.min(absMargin, 5) * 0.055);
+    return { detected, confidence: Number(confidence.toFixed(2)) };
+  }
+
+  if (model === 'bilstm') {
+    const seq = computeBiLstmSequenceSignal(text, dataset);
+    let detected: SentimentType = 'neutral';
+    if (seq.polarityScore >= 0.65) {
+      detected = 'positive';
+    } else if (seq.polarityScore <= -0.65) {
+      detected = 'negative';
+    }
+
+    const absPol = Math.abs(seq.polarityScore);
+    const confidence =
+      detected === 'neutral'
+        ? Math.min(0.95, 0.7 + Math.min(seq.neutralScore, 5) * 0.04)
+        : Math.min(0.98, 0.74 + Math.min(absPol, 4) * 0.05 + Math.min(seq.totalSignal, 5) * 0.01);
+    return { detected, confidence: Number(confidence.toFixed(2)) };
+  }
+
+  // Ensemble: weighted consensus combining bag-of-words balance with sequence-aware BiLSTM polarity
+  const seq = computeBiLstmSequenceSignal(text, dataset);
+  const bowBalance = posScore - negScore;
+  const combinedScore = bowBalance * 0.25 + seq.polarityScore * 0.75;
 
   let detected: SentimentType = 'neutral';
-  if (posScore > negScore) {
+  if (combinedScore >= 0.5) {
     detected = 'positive';
-  } else if (negScore > posScore) {
+  } else if (combinedScore <= -0.5) {
     detected = 'negative';
   }
 
-  let confidence = 0.72;
-  if (detected === 'neutral') {
-    const base = model === 'naive_bayes' ? 0.68 : model === 'svm' ? 0.7 : 0.72;
-    confidence = Math.min(0.95, base + Math.min(neuScore, 6) * 0.035);
-  } else if (model === 'naive_bayes') {
-    const ratio = totalSignal > 0 ? margin / totalSignal : 0.5;
-    confidence = Math.min(0.98, 0.68 + ratio * 0.25 + Math.min(margin, 4) * 0.02);
-  } else if (model === 'svm') {
-    confidence = Math.min(0.99, 0.72 + Math.min(margin, 5) * 0.055);
-  } else if (model === 'bilstm') {
-    confidence = Math.min(0.98, 0.74 + Math.min(margin, 4) * 0.05 + Math.min(totalSignal, 6) * 0.01);
-  } else {
-    confidence = Math.min(0.98, 0.73 + Math.min(margin, 5) * 0.05);
-  }
+  const absCombined = Math.abs(combinedScore);
+  const confidence =
+    detected === 'neutral'
+      ? Math.min(0.95, 0.72 + Math.min(neuScore, 6) * 0.035)
+      : Math.min(0.98, 0.73 + Math.min(absCombined, 5) * 0.05);
 
   return {
     detected,
@@ -209,6 +412,8 @@ export const DEFAULT_MANSAKA_BENCHMARKS: SentimentBenchmarkItem[] = [
     dialect: 'Mixed Mansaka',
     translation: 'The healthcare service at the community clinic is exceptional',
     domain: 'Community',
+    needsLinguisticReview: true,
+    reviewNote: 'Visayan-leaning phrasing; queued for Mansaka speaker verification.',
   },
   {
     id: 'bm_pos_9',
@@ -283,6 +488,8 @@ export const DEFAULT_MANSAKA_BENCHMARKS: SentimentBenchmarkItem[] = [
     dialect: 'Mixed Mansaka',
     translation: 'They demonstrate zero respect for indigenous Lumad traditions',
     domain: 'Cultural Heritage',
+    needsLinguisticReview: true,
+    reviewNote: 'Visayan-leaning phrasing; queued for Mansaka speaker verification.',
   },
   {
     id: 'bm_neg_8',
@@ -357,6 +564,8 @@ export const DEFAULT_MANSAKA_BENCHMARKS: SentimentBenchmarkItem[] = [
     dialect: 'Mixed Mansaka',
     translation: 'The municipal representatives have scheduled a meeting for later this afternoon',
     domain: 'Community',
+    needsLinguisticReview: true,
+    reviewNote: 'Visayan-leaning phrasing; queued for Mansaka speaker verification.',
   },
   {
     id: 'bm_neu_7',
@@ -365,6 +574,8 @@ export const DEFAULT_MANSAKA_BENCHMARKS: SentimentBenchmarkItem[] = [
     dialect: 'Mixed Mansaka',
     translation: 'He inquired about the exact location of the NCIP field office in town',
     domain: 'Community',
+    needsLinguisticReview: true,
+    reviewNote: 'Visayan-leaning phrasing; queued for Mansaka speaker verification.',
   },
   {
     id: 'bm_neu_8',
@@ -373,6 +584,8 @@ export const DEFAULT_MANSAKA_BENCHMARKS: SentimentBenchmarkItem[] = [
     dialect: 'Mixed Mansaka',
     translation: 'Classes in the elementary school commenced at eight o clock',
     domain: 'Education',
+    needsLinguisticReview: true,
+    reviewNote: 'Visayan-leaning phrasing; queued for Mansaka speaker verification.',
   },
   {
     id: 'bm_neu_9',
@@ -381,6 +594,8 @@ export const DEFAULT_MANSAKA_BENCHMARKS: SentimentBenchmarkItem[] = [
     dialect: 'Mixed Mansaka',
     translation: 'They loaded sacks of grain from the cooperative depot for relief supplies',
     domain: 'Everyday Life',
+    needsLinguisticReview: true,
+    reviewNote: 'Visayan-leaning phrasing; queued for Mansaka speaker verification.',
   },
   {
     id: 'bm_neu_10',
@@ -389,6 +604,8 @@ export const DEFAULT_MANSAKA_BENCHMARKS: SentimentBenchmarkItem[] = [
     dialect: 'Mixed Mansaka',
     translation: 'Three days have elapsed since the regional delegation arrived',
     domain: 'Community',
+    needsLinguisticReview: true,
+    reviewNote: 'Visayan-leaning phrasing; queued for Mansaka speaker verification.',
   },
 ];
 

@@ -67,6 +67,7 @@ import type {
 } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
+import { TableRowsSkeleton } from './SkeletonLoaders';
 
 interface AudioRecordingsViewProps {
   vocabulary: VocabularyEntry[];
@@ -1438,8 +1439,23 @@ export function AudioRecordingsView({
 
         if (loading && inventory.length === 0) {
           return (
-            <div className="brand-card px-4 py-12 text-center text-sm text-cream-text2">
-              Loading audio inventory from Supabase Storage...
+            <div className="brand-card overflow-hidden" aria-busy="true" aria-label="Loading audio inventory">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
+                      <th className="px-4 py-3">File</th>
+                      <th className="px-4 py-3">Speaker &amp; Dialect</th>
+                      <th className="px-4 py-3">Linked Items</th>
+                      <th className="px-4 py-3">Duration / Size</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-cream-border/60">
+                    <TableRowsSkeleton rows={6} cols={5} />
+                  </tbody>
+                </table>
+              </div>
             </div>
           );
         }

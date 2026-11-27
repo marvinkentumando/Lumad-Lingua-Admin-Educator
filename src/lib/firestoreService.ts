@@ -120,32 +120,63 @@ export function handleFirestoreError(
 const ADMIN_EMAILS = new Set(['marvinkentumando@gmail.com']);
 const ROLE_CACHE_KEY = 'lumad_admin_role_cache_v1';
 
+export function clearAdminRoleCache(uid?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (uid) {
+      localStorage.removeItem(`${ROLE_CACHE_KEY}_${uid}`);
+      return;
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(ROLE_CACHE_KEY)) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore cache clear errors
+  }
+}
+
+function isTransientFirestoreError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code).toLowerCase()
+      : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  return (
+    code.includes('unavailable') ||
+    code.includes('resource-exhausted') ||
+    code.includes('deadline-exceeded') ||
+    msg.includes('unavailable') ||
+    msg.includes('quota') ||
+    msg.includes('offline') ||
+    msg.includes('network')
+  );
+}
+
 export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
   if (!user) return 'learner';
 
   const emailLower = user.email ? user.email.toLowerCase() : '';
-  if (emailLower && ADMIN_EMAILS.has(emailLower)) {
+  if (emailLower && ADMIN_EMAILS.has(emailLower) && user.emailVerified === true) {
     return 'admin';
-  }
-
-  if (typeof window !== 'undefined' && emailLower) {
-    try {
-      const cached = localStorage.getItem(`${ROLE_CACHE_KEY}_${user.uid}`);
-      if (cached) {
-        const parsed = JSON.parse(cached) as { role: AdminRole; timestamp: number };
-        if (Date.now() - parsed.timestamp < 24 * 60 * 60 * 1000) {
-          return parsed.role;
-        }
-      }
-    } catch {
-      // Ignore cache read error
-    }
   }
 
   try {
     const adminSnap = await getDoc(doc(db, 'admins', user.uid));
     if (adminSnap.exists()) {
-      const roleVal = adminSnap.data()?.role;
+      const data = adminSnap.data();
+      if (data?.status === 'suspended') {
+        clearAdminRoleCache(user.uid);
+        return 'learner';
+      }
+      const roleVal = data?.role;
       let resolved: AdminRole = 'learner';
       if (roleVal === 'admin' || roleVal === 'superAdmin' || roleVal === 'contentAdmin') {
         resolved = 'admin';
@@ -165,19 +196,56 @@ export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
       }
       return resolved;
     }
-  } catch (err: any) {
-    console.warn('Admin role lookup deferred (quota/offline fallback):', err?.message);
-  }
 
-  if (emailLower && ADMIN_EMAILS.has(emailLower)) {
-    return 'admin';
+    clearAdminRoleCache(user.uid);
+    return 'learner';
+  } catch (err: unknown) {
+    if (isTransientFirestoreError(err) && typeof window !== 'undefined' && emailLower) {
+      try {
+        const cached = localStorage.getItem(`${ROLE_CACHE_KEY}_${user.uid}`);
+        if (cached) {
+          const parsed = JSON.parse(cached) as { role: AdminRole; timestamp: number };
+          if (Date.now() - parsed.timestamp < 24 * 60 * 60 * 1000) {
+            console.warn('Admin role lookup deferred to short-lived cache (transient Firestore error):', (err as Error)?.message);
+            return parsed.role;
+          }
+        }
+      } catch {
+        // Ignore cache read error
+      }
+    }
+    return 'learner';
   }
+}
 
-  return 'learner';
+export async function isCurrentUserSuspended(uid: string): Promise<boolean> {
+  if (!uid) return false;
+  try {
+    const [adminSnap, userSnap] = await Promise.all([
+      getDoc(doc(db, 'admins', uid)).catch(() => null),
+      getDoc(doc(db, 'users', uid)).catch(() => null),
+    ]);
+    if (adminSnap?.exists() && adminSnap.data()?.status === 'suspended') {
+      return true;
+    }
+    if (userSnap?.exists() && userSnap.data()?.status === 'suspended') {
+      return true;
+    }
+  } catch {
+    // Non-blocking on transient errors
+  }
+  return false;
 }
 
 export async function ensureAdminBootstrap(user: User | null): Promise<void> {
-  if (!user || !user.email || !ADMIN_EMAILS.has(user.email.toLowerCase())) return;
+  if (
+    !user ||
+    !user.email ||
+    user.emailVerified !== true ||
+    !ADMIN_EMAILS.has(user.email.toLowerCase())
+  ) {
+    return;
+  }
   try {
     const ref = doc(db, 'admins', user.uid);
     const snap = await getDoc(ref);
@@ -187,6 +255,7 @@ export async function ensureAdminBootstrap(user: User | null): Promise<void> {
         {
           role: 'admin',
           email: user.email,
+          status: 'active',
           updatedAt: serverTimestamp(),
         },
         { merge: true }
@@ -232,6 +301,7 @@ function mapUserDoc(id: string, data: DocumentData): LearnerUser {
     streakDays: normalizeNumber(data.streakDays ?? data.streak, 0),
     currentUnitId: normalizeString(data.currentUnitId),
     currentLessonId: normalizeString(data.currentLessonId),
+    status: data.status === 'suspended' ? 'suspended' : 'active',
   };
 }
 
@@ -1807,6 +1877,7 @@ function mapAdminDoc(id: string, data: DocumentData): AdminRecord {
     userId: id,
     role: normalizedRole,
     email: typeof data.email === 'string' ? data.email : '',
+    status: data.status === 'suspended' ? 'suspended' : 'active',
     updatedAt,
   };
 }
@@ -1855,19 +1926,21 @@ export async function fetchAdminRoles(): Promise<Record<string, AdminRole>> {
 export async function setUserRole(
   userId: string,
   role: AdminRole,
-  email?: string
+  email?: string,
+  status?: 'active' | 'suspended'
 ): Promise<void> {
   try {
     const ref = doc(db, 'admins', userId);
-    await setDoc(
-      ref,
-      {
-        role,
-        email: email ?? '',
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const payload: Record<string, unknown> = {
+      role,
+      email: email ?? '',
+      updatedAt: serverTimestamp(),
+    };
+    if (status === 'active' || status === 'suspended') {
+      payload.status = status;
+    }
+    await setDoc(ref, payload, { merge: true });
+    clearAdminRoleCache(userId);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `admins/${userId}`);
   }
@@ -1876,6 +1949,7 @@ export async function setUserRole(
 export async function deleteAdminRecord(userId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'admins', userId));
+    clearAdminRoleCache(userId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `admins/${userId}`);
   }
@@ -2022,6 +2096,15 @@ export async function bulkImportLessons(
         'lessons'
       );
 
+      if (exists) {
+        // Preserve existing lesson flashcards on metadata overwrite unless incoming payload provides flashcards
+        if (!Array.isArray(lesson.flashcards) || lesson.flashcards.length === 0) {
+          delete cleanData.flashcards;
+        }
+      } else if (!Array.isArray(cleanData.flashcards)) {
+        cleanData.flashcards = [];
+      }
+
       ops.push({
         id: docId,
         data: cleanData,
@@ -2084,8 +2167,15 @@ export async function logSentimentResult(
 
 export async function fetchSentimentLogs(): Promise<SentimentLog[]> {
   try {
-    const colRef = query(collection(db, 'sentiment_logs'), limit(250));
-    const snap = await getDocs(colRef);
+    let snap;
+    try {
+      const orderedSnap = await getDocs(
+        query(collection(db, 'sentiment_logs'), orderBy('createdAt', 'desc'), limit(250))
+      );
+      snap = orderedSnap;
+    } catch {
+      snap = await getDocs(query(collection(db, 'sentiment_logs'), limit(250)));
+    }
     const logs: SentimentLog[] = [];
     snap.forEach((d) => {
       const data = d.data();

@@ -852,11 +852,16 @@ export function buildLearningAnalytics(
     }
   ).sort((a, b) => b.impactedAttempts - a.impactedAttempts);
 
+  const isUnitScoped = unitId !== 'all';
   const learnerRows: ScopedLearnerRow[] = scopedIds
     .map((userId) => {
       const user = usersById.get(userId);
       const prog = progressById.get(userId);
-      const starEntries = prog ? Object.values(prog.lessonStars) : [];
+      const starEntries = prog
+        ? Object.entries(prog.lessonStars)
+            .filter(([lid]) => !isUnitScoped || scopedLessonIdSet.has(lid))
+            .map(([, stars]) => stars)
+        : [];
       const avgStars =
         starEntries.length > 0
           ? round2(
@@ -864,7 +869,18 @@ export function buildLearningAnalytics(
             )
           : null;
       const subPerfectCount = starEntries.filter((s) => s < 3).length;
-      const mastery = prog ? Math.min(100, Math.max(0, prog.overallMasteryPercentage)) : 0;
+      const completedLessons = prog
+        ? isUnitScoped
+          ? prog.completedLessonIds.filter((lid) => scopedLessonIdSet.has(lid)).length
+          : prog.totalLessonsCompleted
+        : 0;
+      const mastery = prog
+        ? isUnitScoped
+          ? scopedLessons.length > 0
+            ? Math.min(100, Math.round((completedLessons / scopedLessons.length) * 100))
+            : 0
+          : Math.min(100, Math.max(0, prog.overallMasteryPercentage))
+        : 0;
       const unitTitle =
         (user?.currentUnitId && unitById.get(user.currentUnitId)?.title) || 'Unassigned';
       const lessonTitle =
@@ -879,7 +895,7 @@ export function buildLearningAnalytics(
         streakDays: user?.streakDays ?? 0,
         currentUnitTitle: unitTitle,
         currentLessonTitle: lessonTitle,
-        completedLessons: prog?.totalLessonsCompleted ?? 0,
+        completedLessons,
         overallMasteryPercentage: mastery,
         avgStars,
         subPerfectCount,

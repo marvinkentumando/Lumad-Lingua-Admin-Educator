@@ -141,16 +141,11 @@ export function SignInView({
         {/* Logo & Heading */}
         <div className="text-center">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-[20px] border-2 border-gold-400 bg-forest-700 text-gold-400 shadow-[0_4px_0_0_#1E3A22]">
-            <svg viewBox="0 0 32 32" className="h-8 w-8 text-gold-400" fill="none" aria-hidden="true">
-              <rect width="32" height="32" rx="10" fill="#FFC200" fillOpacity="0.2" />
-              <path
-                d="M16 6L24 16L16 26L8 16L16 6Z"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinejoin="round"
-              />
-              <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
-            </svg>
+            <img
+              src="/assets/aistudio/Untitled_Design__4__64ed2115.png"
+              alt="Lumad Lingua Logo"
+              className="h-12 w-12 rounded-[14px] object-cover border border-gold-400"
+            />
           </div>
 
           <h1 className="mt-5 font-display text-2xl font-extrabold tracking-tight text-cream-text sm:text-3xl">

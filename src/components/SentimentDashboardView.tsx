@@ -33,8 +33,9 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { toCsvRow } from '../lib/csvExport';
 import type {
   SentimentAnalysisModel,
   SentimentDataset,
@@ -60,6 +61,7 @@ import {
 } from '../lib/facebookService';
 import { classifyLanguage } from '../lib/mansakaClassifier';
 import { parseCsvMatrix } from '../lib/csvVocabulary';
+import { FeedCardSkeleton, TableRowsSkeleton } from './SkeletonLoaders';
 import {
   ResponsiveContainer,
   LineChart,
@@ -307,6 +309,9 @@ export function SentimentDashboardView({
   const [sentimentFilter, setSentimentFilter] = useState<string>('all');
   const [languageFilter, setLanguageFilter] = useState<string>('all');
   const [algorithmFilter, setAlgorithmFilter] = useState<string>('all');
+  const [logSortBy, setLogSortBy] = useState<'newest' | 'oldest' | 'confidence_high' | 'confidence_low'>(
+    'newest'
+  );
 
   // Simulator state
   const [simText, setSimText] = useState('');
@@ -910,48 +915,70 @@ export function SentimentDashboardView({
     }
   };
 
-  // Real-time listener for sentiment_logs (bounded for Spark quota safety)
+  // Real-time listener for sentiment_logs (ordered newest-first, bounded for Spark quota safety)
   useEffect(() => {
     setLoadingLogs(true);
-    const colRef = query(collection(db, 'sentiment_logs'), limit(250));
-    const unsubscribe = onSnapshot(
-      colRef,
-      (snapshot) => {
-        const list: SentimentLog[] = [];
-        snapshot.forEach((d) => {
-          const data = d.data();
-          const txt = data.text ?? data.inputText ?? data.input_text ?? '';
-          list.push({
-            id: d.id,
-            logId: d.id,
-            text: txt,
-            inputText: txt,
-            detectedSentiment: data.detectedSentiment ?? data.detected_sentiment ?? 'neutral',
-            confidenceScore: Number(data.confidenceScore ?? data.confidence_score ?? 0.85),
-            languageClassification: data.languageClassification ?? data.language_classification ?? 'Mansaka',
-            modelUsed: data.modelUsed ?? data.model_used ?? 'ensemble',
-            userEmail: data.userEmail ?? data.user_email ?? 'anonymous',
-            timestamp: data.timestamp,
-            createdAt: data.createdAt ?? data.created_at ?? new Date().toISOString(),
-          });
+    let active = true;
+    let fallbackUnsub: (() => void) | null = null;
+
+    const handleSnapshot = (snapshot: { forEach: (cb: (doc: { id: string; data: () => Record<string, unknown> }) => void) => void }) => {
+      if (!active) return;
+      const list: SentimentLog[] = [];
+      snapshot.forEach((d) => {
+        const data = d.data();
+        const txt = String(data.text ?? data.inputText ?? data.input_text ?? '');
+        list.push({
+          id: d.id,
+          logId: d.id,
+          text: txt,
+          inputText: txt,
+          detectedSentiment: (data.detectedSentiment ?? data.detected_sentiment ?? 'neutral') as SentimentType,
+          confidenceScore: Number(data.confidenceScore ?? data.confidence_score ?? 0.85),
+          languageClassification: String(data.languageClassification ?? data.language_classification ?? 'Mansaka'),
+          modelUsed: String(data.modelUsed ?? data.model_used ?? 'ensemble'),
+          userEmail: String(data.userEmail ?? data.user_email ?? 'anonymous'),
+          timestamp: data.timestamp as SentimentLog['timestamp'],
+          createdAt: String(data.createdAt ?? data.created_at ?? new Date().toISOString()),
         });
-        setLogs(
-          list.sort((a, b) => {
-            const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-            const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-            return timeB - timeA;
-          })
+      });
+      setLogs(
+        list.sort((a, b) => {
+          const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+          const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+          return timeB - timeA;
+        })
+      );
+      setLoadingLogs(false);
+    };
+
+    const orderedQuery = query(
+      collection(db, 'sentiment_logs'),
+      orderBy('createdAt', 'desc'),
+      limit(250)
+    );
+    const primaryUnsub = onSnapshot(
+      orderedQuery,
+      handleSnapshot,
+      () => {
+        if (!active) return;
+        const fallbackQuery = query(collection(db, 'sentiment_logs'), limit(250));
+        fallbackUnsub = onSnapshot(
+          fallbackQuery,
+          handleSnapshot,
+          (fallbackErr) => {
+            console.error('Error listening to sentiment_logs:', fallbackErr);
+            setError('Failed to load real-time sentiment logs.');
+            setLoadingLogs(false);
+          }
         );
-        setLoadingLogs(false);
-      },
-      (err) => {
-        console.error('Error listening to sentiment_logs:', err);
-        setError('Failed to load real-time sentiment logs.');
-        setLoadingLogs(false);
       }
     );
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      primaryUnsub();
+      if (fallbackUnsub) fallbackUnsub();
+    };
   }, []);
 
   // Fetch sentiment datasets
@@ -1084,9 +1111,9 @@ export function SentimentDashboardView({
     return Array.from(map.values());
   }, [logs]);
 
-  // Filtered logs
+  // Filtered and sorted logs
   const filteredLogs = useMemo(() => {
-    return logs.filter((log) => {
+    const list = logs.filter((log) => {
       if (sentimentFilter !== 'all' && log.detectedSentiment !== sentimentFilter) return false;
       if (languageFilter !== 'all' && log.languageClassification !== languageFilter) return false;
       if (!matchesAlgorithm(log.modelUsed, algorithmFilter)) return false;
@@ -1098,7 +1125,16 @@ export function SentimentDashboardView({
       }
       return true;
     });
-  }, [logs, sentimentFilter, languageFilter, algorithmFilter, searchQuery]);
+
+    return [...list].sort((a, b) => {
+      const timeA = new Date(a.createdAt ?? 0).getTime();
+      const timeB = new Date(b.createdAt ?? 0).getTime();
+      if (logSortBy === 'oldest') return timeA - timeB;
+      if (logSortBy === 'confidence_high') return (b.confidenceScore ?? 0) - (a.confidenceScore ?? 0);
+      if (logSortBy === 'confidence_low') return (a.confidenceScore ?? 0) - (b.confidenceScore ?? 0);
+      return timeB - timeA; // newest
+    });
+  }, [logs, sentimentFilter, languageFilter, algorithmFilter, searchQuery, logSortBy]);
 
   // Run sentiment simulator against active dataset (or current editor preview)
   const handleRunSimulator = async () => {
@@ -1612,18 +1648,19 @@ export function SentimentDashboardView({
       'ID,Dialect,Domain,Ground Truth,Predicted,Confidence,Status,Text,Translation',
     ];
     for (const pred of activeModelEval.predictions) {
-      const escapeCsv = (str: string) => `"${str.replace(/"/g, '""')}"`;
-      lines.push([
-        pred.item.id,
-        escapeCsv(pred.item.dialect),
-        escapeCsv(pred.item.domain),
-        pred.item.groundTruth,
-        pred.predicted,
-        `${(pred.confidence * 100).toFixed(1)}%`,
-        pred.isCorrect ? 'Correct' : 'Misclassified',
-        escapeCsv(pred.item.text),
-        escapeCsv(pred.item.translation),
-      ].join(','));
+      lines.push(
+        toCsvRow([
+          pred.item.id,
+          pred.item.dialect,
+          pred.item.domain,
+          pred.item.groundTruth,
+          pred.predicted,
+          `${(pred.confidence * 100).toFixed(1)}%`,
+          pred.isCorrect ? 'Correct' : 'Misclassified',
+          pred.item.text,
+          pred.item.translation,
+        ])
+      );
     }
     const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -1816,9 +1853,13 @@ export function SentimentDashboardView({
               <Activity className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-3 font-display text-3xl font-extrabold text-cream-text">
-            {loadingLogs ? '...' : totalAnalyzed}
-          </p>
+          {loadingLogs ? (
+            <div className="mt-3 h-9 w-20 animate-pulse rounded-lg bg-cream-tint" />
+          ) : (
+            <p className="mt-3 font-display text-3xl font-extrabold text-cream-text">
+              {totalAnalyzed}
+            </p>
+          )}
           <p className="mt-1 text-xs text-cream-text2">Logged in sentiment_logs collection</p>
         </div>
 
@@ -1829,11 +1870,18 @@ export function SentimentDashboardView({
               <BarChart2 className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-3 font-display text-3xl font-extrabold text-cream-text">
-            {loadingLogs ? '...' : `${avgConfidence}%`}
-          </p>
+          {loadingLogs ? (
+            <div className="mt-3 h-9 w-20 animate-pulse rounded-lg bg-cream-tint" />
+          ) : (
+            <p className="mt-3 font-display text-3xl font-extrabold text-cream-text">
+              {avgConfidence}%
+            </p>
+          )}
           <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-cream-border/50">
-            <div className="h-full bg-gold-500 rounded-full" style={{ width: `${avgConfidence}%` }} />
+            <div
+              className={`h-full rounded-full ${loadingLogs ? 'w-1/2 animate-pulse bg-cream-tint' : 'bg-gold-500'}`}
+              style={loadingLogs ? undefined : { width: `${avgConfidence}%` }}
+            />
           </div>
         </div>
 
@@ -1844,9 +1892,13 @@ export function SentimentDashboardView({
               <Smile className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-3 font-display text-3xl font-extrabold text-semantic-green">
-            {loadingLogs ? '...' : `${positivePct}%`}
-          </p>
+          {loadingLogs ? (
+            <div className="mt-3 h-9 w-20 animate-pulse rounded-lg bg-cream-tint" />
+          ) : (
+            <p className="mt-3 font-display text-3xl font-extrabold text-semantic-green">
+              {positivePct}%
+            </p>
+          )}
           <p className="mt-1 text-xs text-cream-text2">{sentimentCounts.positive} positive texts</p>
         </div>
 
@@ -1857,9 +1909,13 @@ export function SentimentDashboardView({
               <Frown className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-3 font-display text-3xl font-extrabold text-semantic-red-dark">
-            {loadingLogs ? '...' : `${negativePct}%`}
-          </p>
+          {loadingLogs ? (
+            <div className="mt-3 h-9 w-20 animate-pulse rounded-lg bg-cream-tint" />
+          ) : (
+            <p className="mt-3 font-display text-3xl font-extrabold text-semantic-red-dark">
+              {negativePct}%
+            </p>
+          )}
           <p className="mt-1 text-xs text-cream-text2">{sentimentCounts.negative} negative texts</p>
         </div>
 
@@ -1870,9 +1926,13 @@ export function SentimentDashboardView({
               <Meh className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-3 font-display text-3xl font-extrabold text-gold-700">
-            {loadingLogs ? '...' : `${neutralPct}%`}
-          </p>
+          {loadingLogs ? (
+            <div className="mt-3 h-9 w-20 animate-pulse rounded-lg bg-cream-tint" />
+          ) : (
+            <p className="mt-3 font-display text-3xl font-extrabold text-gold-700">
+              {neutralPct}%
+            </p>
+          )}
           <p className="mt-1 text-xs text-cream-text2">{sentimentCounts.neutral} neutral texts</p>
         </div>
       </div>
@@ -1895,7 +1955,9 @@ export function SentimentDashboardView({
         </div>
 
         <div className="h-72 w-full pt-2">
-          {trendData.length === 0 ? (
+          {loadingLogs ? (
+            <div className="h-full w-full animate-pulse rounded-[14px] bg-cream-tint/60" />
+          ) : trendData.length === 0 ? (
             <div className="flex h-full items-center justify-center text-xs text-cream-text2">
               No timestamped logs available for trend visualization.
             </div>
@@ -2001,6 +2063,22 @@ export function SentimentDashboardView({
                   </option>
                 ))}
               </select>
+
+              <select
+                value={logSortBy}
+                onChange={(e) =>
+                  setLogSortBy(
+                    e.target.value as 'newest' | 'oldest' | 'confidence_high' | 'confidence_low'
+                  )
+                }
+                className="brand-input px-3.5 py-2 text-sm font-medium"
+                aria-label="Sort live logs"
+              >
+                <option value="newest">Newest First</option>
+                <option value="oldest">Oldest First</option>
+                <option value="confidence_high">Highest Confidence</option>
+                <option value="confidence_low">Lowest Confidence</option>
+              </select>
             </div>
 
             <div className="text-xs font-bold text-cream-text2">
@@ -2022,33 +2100,31 @@ export function SentimentDashboardView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-cream-border">
-                {filteredLogs.length === 0 ? (
+                {loadingLogs && filteredLogs.length === 0 ? (
+                  <TableRowsSkeleton rows={5} cols={7} />
+                ) : filteredLogs.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-12 text-center text-sm text-cream-text2">
-                      {loadingLogs ? (
-                        'Loading sentiment logs from Firestore...'
-                      ) : (
-                        <div className="space-y-2">
-                          <p>No sentiment analysis logs found matching your filters.</p>
-                          {(sentimentFilter !== 'all' ||
-                            languageFilter !== 'all' ||
-                            algorithmFilter !== 'all' ||
-                            searchQuery.trim()) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSentimentFilter('all');
-                                setLanguageFilter('all');
-                                setAlgorithmFilter('all');
-                                setSearchQuery('');
-                              }}
-                              className="brand-btn-secondary px-3 py-1.5 text-xs font-bold"
-                            >
-                              Reset All Filters
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      <div className="space-y-2">
+                        <p>No sentiment analysis logs found matching your filters.</p>
+                        {(sentimentFilter !== 'all' ||
+                          languageFilter !== 'all' ||
+                          algorithmFilter !== 'all' ||
+                          searchQuery.trim()) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSentimentFilter('all');
+                              setLanguageFilter('all');
+                              setAlgorithmFilter('all');
+                              setSearchQuery('');
+                            }}
+                            className="brand-btn-secondary px-3 py-1.5 text-xs font-bold"
+                          >
+                            Reset All Filters
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -2886,7 +2962,17 @@ export function SentimentDashboardView({
                     displayedPredictions.map((pred) => (
                       <tr key={pred.item.id} className="hover:bg-cream-tint/25">
                         <td className="px-3.5 py-3 max-w-md">
-                          <p className="font-semibold text-cream-text">{pred.item.text}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-semibold text-cream-text">{pred.item.text}</p>
+                            {pred.item.needsLinguisticReview && (
+                              <span
+                                title={pred.item.reviewNote ?? 'Flagged for Mansaka speaker review'}
+                                className="rounded-full border border-terracotta/40 bg-terracotta/10 px-2 py-0.5 text-[10px] font-bold text-terracotta"
+                              >
+                                Needs Native Review
+                              </span>
+                            )}
+                          </div>
                           <p className="mt-0.5 text-[11px] italic text-cream-text3">{pred.item.translation}</p>
                         </td>
                         <td className="px-3 py-3 whitespace-nowrap">
@@ -3857,15 +3943,17 @@ export function SentimentDashboardView({
 
           <div className="grid grid-cols-1 gap-4">
             {visibleFacebookPosts.length === 0 ? (
-              <div className="p-12 text-center text-sm text-cream-text2">
-                {runningApify
-                  ? `Running Apify Facebook scraper (${activeRunStatus ?? 'STARTING'})... Large scrapes may take 1–3 minutes.`
-                  : loadingFbPosts
-                    ? 'Fetching paginated Apify datasets...'
+              loadingFbPosts && !runningApify ? (
+                <FeedCardSkeleton count={3} />
+              ) : (
+                <div className="p-12 text-center text-sm text-cream-text2">
+                  {runningApify
+                    ? `Running Apify Facebook scraper (${activeRunStatus ?? 'STARTING'})... Large scrapes may take 1–3 minutes.`
                     : facebookPosts.length > 0
                       ? 'No posts match your selected category or filter query.'
                       : 'No scraped posts loaded yet. Click "Run Apify Scraper" to fetch live public posts.'}
-              </div>
+                </div>
+              )
             ) : (
               <>
                 {visibleFacebookPosts.map(({ post, langCheck, category }, idx) => (

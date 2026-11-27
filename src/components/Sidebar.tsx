@@ -223,21 +223,11 @@ export function Sidebar({
       <div className={`flex items-center border-b border-forest-500/70 px-4 py-4 ${collapsed ? 'justify-center' : 'justify-between'}`}>
         {!collapsed && (
           <div className="flex items-center gap-3 min-w-0">
-            <svg
-              viewBox="0 0 32 32"
-              className="h-9 w-9 shrink-0 text-gold-500"
-              fill="none"
-              aria-hidden="true"
-            >
-              <rect width="32" height="32" rx="10" fill="#1E3A22" stroke="#FFC200" strokeOpacity="0.35" />
-              <path
-                d="M16 6L24 16L16 26L8 16L16 6Z"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinejoin="round"
-              />
-              <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
-            </svg>
+            <img
+              src="/assets/aistudio/Untitled_Design__4__64ed2115.png"
+              alt="Lumad Lingua Logo"
+              className="h-9 w-9 shrink-0 rounded-[10px] object-cover"
+            />
             <span className="font-display text-lg font-bold tracking-tight text-gold-50 whitespace-nowrap truncate">
               Lumad Lingua
             </span>
@@ -246,21 +236,11 @@ export function Sidebar({
 
         {collapsed && (
           <div title="Lumad Lingua">
-            <svg
-              viewBox="0 0 32 32"
-              className="h-8 w-8 shrink-0 text-gold-500"
-              fill="none"
-              aria-hidden="true"
-            >
-              <rect width="32" height="32" rx="10" fill="#1E3A22" stroke="#FFC200" strokeOpacity="0.35" />
-              <path
-                d="M16 6L24 16L16 26L8 16L16 6Z"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinejoin="round"
-              />
-              <path d="M16 11L20.5 16L16 21L11.5 16L16 11Z" fill="currentColor" />
-            </svg>
+            <img
+              src="/assets/aistudio/Untitled_Design__4__64ed2115.png"
+              alt="Lumad Lingua Logo"
+              className="h-8 w-8 shrink-0 rounded-[8px] object-cover"
+            />
           </div>
         )}
 

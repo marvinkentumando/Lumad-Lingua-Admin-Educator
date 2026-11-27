@@ -7,6 +7,7 @@ interface ExportUnitsLessonsModalProps {
   units: LearningUnit[];
   lessons: Lesson[];
   onClose: () => void;
+  onNotify?: (message: string) => void;
 }
 
 export function ExportUnitsLessonsModal({
@@ -14,6 +15,7 @@ export function ExportUnitsLessonsModal({
   units,
   lessons,
   onClose,
+  onNotify,
 }: ExportUnitsLessonsModalProps) {
   const [copied, setCopied] = useState(false);
 
@@ -125,6 +127,7 @@ ${lessonsCode}
     anchor.click();
     anchor.remove();
     URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${units.length} units and ${lessons.length} lessons (mock_lessons.dart).`);
   };
 
   return (

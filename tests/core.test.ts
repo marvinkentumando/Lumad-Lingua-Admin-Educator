@@ -28,6 +28,15 @@ import {
   formatAlgorithmName,
   matchesAlgorithm,
 } from '../src/lib/sentimentEvaluation.ts';
+import {
+  IncrementalPostDeduplicator,
+  normalizeApifyPostItem,
+  runWithConcurrencyLimit,
+} from '../src/lib/apifyPostHelpers.ts';
+import { parseActivitiesCsv } from '../src/lib/csvActivities.ts';
+import { sanitizeCsvCell, toCsvRow } from '../src/lib/csvExport.ts';
+import { parseFlashcardsCsv } from '../src/lib/csvFlashcards.ts';
+import { resolveLessonFlashcards } from '../src/lib/lessonFlashcards.ts';
 import type { LumadDatabase } from '../src/types/lumad.ts';
 
 test('classifyLanguage classifies pure Mansaka, Mixed Mansaka, and rejects non-Mansaka', () => {
@@ -408,4 +417,259 @@ test('calculateModelEvaluation evaluates Mansaka benchmark corpus with accuracy,
   assert.equal(matchesAlgorithm('svm', 'svm'), true);
   assert.equal(matchesAlgorithm('naive_bayes', 'ensemble'), false);
 });
+
+test('IncrementalPostDeduplicator and runWithConcurrencyLimit process large post batches with bounded memory and concurrency', async () => {
+  const dedup = new IncrementalPostDeduplicator(3);
+  const p1 = normalizeApifyPostItem(
+    { id: 'post_1', text: 'Madyaw na allaw kanmo!', authorName: 'Aira', time: '2026-11-26T10:00:00Z' },
+    0,
+    'ds_1'
+  );
+  const p1Dup = normalizeApifyPostItem(
+    { id: 'post_1', text: 'Madyaw na allaw kanmo!', authorName: 'Aira', time: '2026-11-26T10:00:00Z' },
+    1,
+    'ds_2'
+  );
+  const p2 = normalizeApifyPostItem(
+    { text: 'Saramat kanmo lomon', authorName: 'Bong', time: '2026-11-27T08:00:00Z', url: 'https://fb.com/p2' },
+    2,
+    'ds_2'
+  );
+  const p2PermalinkDup = normalizeApifyPostItem(
+    { text: 'Saramat kanmo lomon (repost)', authorName: 'Other', url: 'https://fb.com/p2' },
+    3,
+    'ds_2'
+  );
+  const p3 = normalizeApifyPostItem(
+    { id: 'post_3', text: 'Yagapanaw si ama', authorName: 'Cara', time: '2026-11-25T12:00:00Z' },
+    4,
+    'ds_3'
+  );
+  const p4 = normalizeApifyPostItem(
+    { id: 'post_4', text: 'Overflow post beyond limit', authorName: 'Dan', time: '2026-11-27T12:00:00Z' },
+    5,
+    'ds_3'
+  );
+
+  assert.ok(p1 && p1Dup && p2 && p2PermalinkDup && p3 && p4);
+  const batch1 = dedup.addBatch([p1, p1Dup, p2]);
+  assert.equal(batch1.length, 2);
+  assert.equal(dedup.isFull, false);
+
+  const batch2 = dedup.addBatch([p2PermalinkDup, p3, p4]);
+  assert.equal(batch2.length, 1);
+  assert.equal(dedup.isFull, true);
+  assert.equal(dedup.truncated, true);
+
+  const sorted = dedup.toSortedArray();
+  assert.deepEqual(
+    sorted.map((p) => p.author),
+    ['Bong', 'Aira', 'Cara']
+  );
+
+  let active = 0;
+  let peakActive = 0;
+  const results = await runWithConcurrencyLimit([1, 2, 3, 4, 5, 6], 2, async (item) => {
+    active += 1;
+    peakActive = Math.max(peakActive, active);
+    await new Promise((r) => setTimeout(r, 10));
+    active -= 1;
+    return item * 10;
+  });
+
+  assert.ok(peakActive <= 2, `Expected peak concurrency <= 2, got ${peakActive}`);
+  assert.deepEqual(results, [10, 20, 30, 40, 50, 60]);
+});
+
+test('parseActivitiesCsv validates lesson mapping, 1-based options, and pronunciation requirements', () => {
+  const lessons = [
+    {
+      lessonId: 'lesson_01',
+      unitId: 'unit_01',
+      title: 'Greetings & Respect',
+      description: 'Polite phrases',
+      lessonOrder: 1,
+      xpReward: 20,
+    },
+  ];
+  const csv = [
+    'activityId,lesson,type,question,options,correctOption,correctArrangement,targetMansaka,xpReward',
+    'act_1,Greetings & Respect,multipleChoice,"Meaning of Saramat?","Thank you | Goodbye",1,,,15',
+    ',lesson_01,wordArrangement,"Arrange phrase:",,,"Maayad | na | allaw",,20',
+    ',lesson_01,pronunciation,"Speak aloud:",,,,,"",25',
+  ].join('\n');
+
+  const result = parseActivitiesCsv(csv, new Set(), lessons);
+  assert.equal(result.missingRequiredColumns.length, 0);
+  assert.equal(result.rows.length, 3);
+  assert.equal(result.validRows.length, 2);
+  assert.equal(result.invalidCount, 1);
+
+  assert.equal(result.validRows[0].entry.lessonId, 'lesson_01');
+  assert.equal(result.validRows[0].entry.correctOptionIndex, 0);
+  assert.deepEqual(result.validRows[1].entry.correctArrangement, ['Maayad', 'na', 'allaw']);
+  assert.deepEqual(result.validRows[1].entry.options, ['Maayad', 'na', 'allaw']);
+});
+
+test('parseFlashcardsCsv and resolveLessonFlashcards enrich cards from dictionary entries', () => {
+  const lessons = [
+    {
+      lessonId: 'lesson_01',
+      unitId: 'unit_01',
+      title: 'Family & Roots',
+      description: 'Core family words',
+      lessonOrder: 1,
+      xpReward: 20,
+      flashcards: [
+        {
+          id: 'fc_existing',
+          mansaka: 'Ama',
+          english: 'Father',
+          vocabularyWordId: 'word_ama',
+        },
+      ],
+    },
+  ];
+  const vocab = [
+    {
+      wordId: 'word_ama',
+      mansakaWord: 'Ama',
+      englishTranslation: 'Father',
+      pronunciation: 'a-ma',
+      partOfSpeech: 'Noun',
+      category: 'Family',
+      exampleSentenceMansaka: 'Si ama yagapanaw.',
+      exampleSentenceEnglish: 'Father is walking.',
+      audioUrl: 'audio/dataset/ama/ama_1.wav',
+    },
+    {
+      wordId: 'word_ina',
+      mansakaWord: 'Ina',
+      englishTranslation: 'Mother',
+      pronunciation: 'i-na',
+      partOfSpeech: 'Noun',
+      category: 'Family',
+      exampleSentenceMansaka: 'Si ina madyaw.',
+      exampleSentenceEnglish: 'Mother is kind.',
+      audioUrl: 'audio/dataset/ina/ina_1.wav',
+    },
+  ];
+
+  const csv = [
+    'lessonId,mansaka,english',
+    'lesson_01,Ina,Mother',
+    'lesson_01,Ama,Father',
+  ].join('\n');
+
+  const parsed = parseFlashcardsCsv(csv, lessons, { vocabulary: vocab });
+  assert.equal(parsed.validRows.length, 2);
+  assert.equal(parsed.validRows[0].card.vocabularyWordId, 'word_ina');
+  assert.equal(parsed.validRows[0].card.audioPath, 'audio/dataset/ina/ina_1.wav');
+  assert.equal(parsed.validRows[0].isDuplicateInTargetDeck, false);
+  assert.equal(parsed.validRows[1].isDuplicateInTargetDeck, true);
+
+  const resolved = resolveLessonFlashcards(lessons[0], undefined, [], vocab);
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].source, 'curated');
+  assert.equal(resolved[0].audioPath, 'audio/dataset/ama/ama_1.wav');
+  assert.equal(resolved[0].exampleMansaka, 'Si ama yagapanaw.');
+});
+
+test('sanitizeCsvCell and toCsvRow neutralize spreadsheet formula prefixes while preserving numbers', () => {
+  assert.equal(sanitizeCsvCell('=CMD("calc")'), '"\'=CMD(""calc"")"');
+  assert.equal(sanitizeCsvCell('+1+1'), '"\'+1+1"');
+  assert.equal(sanitizeCsvCell('-5'), '"\'-5"');
+  assert.equal(sanitizeCsvCell('@SUM(A1:A2)'), '"\'@SUM(A1:A2)"');
+  assert.equal(sanitizeCsvCell('\t=2*2'), '"\'\t=2*2"');
+  assert.equal(sanitizeCsvCell(-42), '"-42"');
+  assert.equal(sanitizeCsvCell(null), '""');
+  assert.equal(toCsvRow(['Madyaw', '=1+1', 95]), '"Madyaw","\'=1+1","95"');
+});
+
+test('classifyLanguage recognizes Mansaka ako and koman without flagging pure Mansaka as mixed', () => {
+  const res = classifyLanguage('Malipayon ako koman kay madyaw an allaw');
+  assert.equal(res.isAccepted, true);
+  assert.equal(res.language, 'Mansaka');
+  assert.ok(res.mansakaWordsFound.includes('koman'));
+  assert.equal(res.externalWordsFound.includes('ako'), false);
+});
+
+test('classifySentimentText distinguishes models and handles BiLSTM negation reversal', () => {
+  const dataset = {
+    datasetId: 'ds_neg_test',
+    name: 'Negation Test',
+    description: '',
+    keywordsPositive: ['maayo', 'madayaw', 'saramat'],
+    keywordsNegative: ['masakit', 'samok'],
+    keywordsNeutral: ['tigum', 'baray'],
+    isActive: true,
+  };
+
+  // "Dili maayo" reverses positive "maayo" in BiLSTM/Ensemble, while bag-of-words Naive Bayes stays positive
+  const nb = classifySentimentText('Dili maayo an serbisyo', dataset, 'naive_bayes');
+  const bilstm = classifySentimentText('Dili maayo an serbisyo', dataset, 'bilstm');
+  const ensemble = classifySentimentText('Dili maayo an serbisyo', dataset, 'ensemble');
+  assert.equal(nb.detected, 'positive');
+  assert.equal(bilstm.detected, 'negative');
+  assert.equal(ensemble.detected, 'negative');
+
+  // SVM neutral anchor damping differentiates marginal signals from strong positive
+  const svmMarginal = classifySentimentText('Maayo sa baray tigum baray tigum', dataset, 'svm');
+  assert.equal(svmMarginal.detected, 'neutral');
+});
+
+test('buildLearningAnalytics scopes learnerRows completions, stars, and mastery when unitId is set', () => {
+  const db: LumadDatabase = {
+    users: [
+      {
+        userId: 'u1',
+        name: 'Learner 1',
+        email: 'l1@example.com',
+        totalXp: 200,
+        level: 2,
+        streakDays: 3,
+        currentUnitId: 'u_2',
+        currentLessonId: 'l_2',
+      },
+    ],
+    learning_units: [
+      { unitId: 'u_1', unitNumber: 1, title: 'Unit 1', description: '', category: 'Basics', isUnlocked: true },
+      { unitId: 'u_2', unitNumber: 2, title: 'Unit 2', description: '', category: 'Family', isUnlocked: true },
+    ],
+    lessons: [
+      { lessonId: 'l_1', unitId: 'u_1', title: 'L1', description: '', lessonOrder: 1, xpReward: 20 },
+      { lessonId: 'l_2', unitId: 'u_2', title: 'L2', description: '', lessonOrder: 1, xpReward: 20 },
+      { lessonId: 'l_3', unitId: 'u_2', title: 'L3', description: '', lessonOrder: 2, xpReward: 20 },
+    ],
+    learning_activities: [],
+    vocabulary: [],
+    achievements: [],
+    user_progress: [
+      {
+        userId: 'u1',
+        lessonStars: { l_1: 3, l_2: 1 },
+        completedLessonIds: ['l_1', 'l_2'],
+        totalLessonsCompleted: 2,
+        overallMasteryPercentage: 67,
+      },
+    ],
+    classrooms: [],
+  };
+
+  const unit1 = buildLearningAnalytics(db, { unitId: 'u_1' });
+  assert.equal(unit1.scopedLessonCount, 1);
+  assert.equal(unit1.learnerRows[0].completedLessons, 1);
+  assert.equal(unit1.learnerRows[0].avgStars, 3);
+  assert.equal(unit1.learnerRows[0].subPerfectCount, 0);
+  assert.equal(unit1.learnerRows[0].overallMasteryPercentage, 100);
+
+  const unit2 = buildLearningAnalytics(db, { unitId: 'u_2' });
+  assert.equal(unit2.scopedLessonCount, 2);
+  assert.equal(unit2.learnerRows[0].completedLessons, 1);
+  assert.equal(unit2.learnerRows[0].avgStars, 1);
+  assert.equal(unit2.learnerRows[0].subPerfectCount, 1);
+  assert.equal(unit2.learnerRows[0].overallMasteryPercentage, 50);
+});
+
+
 

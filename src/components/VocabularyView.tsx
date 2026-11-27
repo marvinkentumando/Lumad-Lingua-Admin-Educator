@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Code,
+  Download,
   Mic,
   Pencil,
   Plus,
@@ -26,6 +27,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { VocabularyCsvImportModal } from './VocabularyCsvImportModal';
 import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
+import { toCsvRow } from '../lib/csvExport';
 import { AudioAssetSelect } from './AudioAssetSelect';
 
 interface VocabularyViewProps {
@@ -39,6 +41,7 @@ interface VocabularyViewProps {
     entries: VocabularyEntry[],
     mode: 'skipExisting' | 'overwriteExisting'
   ) => Promise<BulkVocabularyImportResult>;
+  onNotify?: (message: string) => void;
 }
 
 const PAGE_SIZE_OPTIONS = [10, 15, 25, 50, 100] as const;
@@ -84,6 +87,7 @@ export function VocabularyView({
   onDelete,
   onDeleteAll,
   onBulkImport,
+  onNotify,
 }: VocabularyViewProps) {
   const [search, setSearch] = useState('');
   const [posFilter, setPosFilter] = useState<string>('all');
@@ -177,7 +181,56 @@ ${entries}
     a.download = 'mansaka_dictionary.dart';
     a.click();
     URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${vocabulary.length} dictionary entries as Dart code.`);
   };
+
+  const handleExportCsv = () => {
+    const lines: string[] = [
+      'wordId,mansakaWord,englishTranslation,partOfSpeech,category,exampleSentenceMansaka,exampleSentenceEnglish,audioUrl,notes',
+      ...vocabulary.map((v) => {
+        const examples = getVocabularyExamples(v);
+        const exMansaka = examples.map((ex) => ex.mansaka).join(' | ');
+        const exEnglish = examples.map((ex) => ex.english).join(' | ');
+        return toCsvRow([
+          v.wordId,
+          v.mansakaWord,
+          v.englishTranslation,
+          v.partOfSpeech,
+          v.category ?? 'General',
+          exMansaka || v.exampleSentenceMansaka,
+          exEnglish || v.exampleSentenceEnglish,
+          v.audioUrl ?? '',
+          v.notes ?? '',
+        ]);
+      }),
+    ];
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `mansaka_dictionary_export_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${vocabulary.length} dictionary entries to CSV.`);
+  };
+
+  const handleExportJson = () => {
+    const jsonStr = JSON.stringify(vocabulary, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `mansaka_dictionary_export_${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${vocabulary.length} dictionary entries to JSON.`);
+  };
+
 
   useEffect(() => {
     return () => {
@@ -260,8 +313,24 @@ ${entries}
     setEditingWord(null);
     setFormError(null);
     setPendingAudioPath('');
+    const existingIds = new Set(vocabulary.map((v) => v.wordId));
+    let nextNum = vocabulary.length + 1;
+    for (const v of vocabulary) {
+      const m = /^word_(\d+)$/i.exec(v.wordId.trim());
+      if (m) {
+        const parsed = Number.parseInt(m[1], 10);
+        if (Number.isFinite(parsed) && parsed >= nextNum) {
+          nextNum = parsed + 1;
+        }
+      }
+    }
+    let nextWordId = `word_${String(nextNum).padStart(3, '0')}`;
+    while (existingIds.has(nextWordId)) {
+      nextNum += 1;
+      nextWordId = `word_${String(nextNum).padStart(3, '0')}`;
+    }
     setFormState({
-      wordId: `word_${String(vocabulary.length + 1).padStart(3, '0')}`,
+      wordId: nextWordId,
       mansakaWord: '',
       englishTranslation: '',
       partOfSpeech: 'Noun',
@@ -410,9 +479,25 @@ ${entries}
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!formState.wordId.trim() || !formState.mansakaWord.trim() || !formState.englishTranslation.trim()) {
+    const cleanWordId = formState.wordId.trim();
+    const cleanHeadword = formState.mansakaWord.trim();
+    const cleanTranslation = formState.englishTranslation.trim();
+    if (!cleanWordId || !cleanHeadword || !cleanTranslation) {
       setFormError('Word ID, headword, and translation are required.');
       return;
+    }
+    if (!editingWord) {
+      const exactDuplicate = vocabulary.find(
+        (v) =>
+          v.mansakaWord.trim().toLowerCase() === cleanHeadword.toLowerCase() &&
+          v.englishTranslation.trim().toLowerCase() === cleanTranslation.toLowerCase()
+      );
+      if (exactDuplicate) {
+        setFormError(
+          `Duplicate dictionary entry: "${exactDuplicate.mansakaWord}" → "${exactDuplicate.englishTranslation}" already exists (${exactDuplicate.wordId}).`
+        );
+        return;
+      }
     }
     setSaving(true);
     setFormError(null);
@@ -542,6 +627,28 @@ ${entries}
             >
               <Code className="h-4 w-4 text-forest-500" aria-hidden="true" />
               <span>Export Flutter Code</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={vocabulary.length === 0}
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap px-3.5 py-2 text-sm disabled:opacity-50"
+              title="Export dictionary as CSV"
+            >
+              <Download className="h-4 w-4 text-forest-500" aria-hidden="true" />
+              <span>Export CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportJson}
+              disabled={vocabulary.length === 0}
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap px-3.5 py-2 text-sm disabled:opacity-50"
+              title="Export dictionary as JSON"
+            >
+              <Download className="h-4 w-4 text-forest-500" aria-hidden="true" />
+              <span>Export JSON</span>
             </button>
 
             <button
@@ -923,6 +1030,17 @@ ${entries}
                 className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
                 required
               />
+              {!editingWord &&
+                formState.mansakaWord.trim().length > 0 &&
+                vocabulary.some(
+                  (v) =>
+                    v.mansakaWord.trim().toLowerCase() ===
+                    formState.mansakaWord.trim().toLowerCase()
+                ) && (
+                  <p className="mt-1 text-[11px] font-semibold text-gold-800">
+                    Note: A dictionary entry for &ldquo;{formState.mansakaWord.trim()}&rdquo; already exists.
+                  </p>
+                )}
             </div>
 
             <div>

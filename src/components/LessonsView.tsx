@@ -36,6 +36,7 @@ interface LessonsViewProps {
     lessons: Lesson[],
     mode: 'skipExisting' | 'overwriteExisting'
   ) => Promise<BulkLessonsImportResult>;
+  onNotify?: (message: string) => void;
 }
 
 export function LessonsView({
@@ -52,6 +53,7 @@ export function LessonsView({
   onImportFlashcards,
   onDeleteAll,
   onImportLessons,
+  onNotify,
 }: LessonsViewProps) {
   const [search, setSearch] = useState('');
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
@@ -600,6 +602,7 @@ export function LessonsView({
         onSave={async (lessonId: string, flashcards: LessonFlashcard[]) => {
           await onUpdate(lessonId, { flashcards });
         }}
+        onNotify={onNotify}
       />
 
       {onImportFlashcards && (
@@ -617,6 +620,7 @@ export function LessonsView({
         units={units}
         lessons={lessons}
         onClose={() => setExportModalOpen(false)}
+        onNotify={onNotify}
       />
 
       <ConfirmDialog

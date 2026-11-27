@@ -36,6 +36,7 @@ interface LessonFlashcardsModalProps {
   vocabulary: VocabularyEntry[];
   onClose: () => void;
   onSave: (lessonId: string, flashcards: LessonFlashcard[]) => Promise<void>;
+  onNotify?: (message: string) => void;
 }
 
 const PARTS_OF_SPEECH = [
@@ -70,6 +71,7 @@ export function LessonFlashcardsModal({
   vocabulary,
   onClose,
   onSave,
+  onNotify,
 }: LessonFlashcardsModalProps) {
   const [cards, setCards] = useState<LessonFlashcard[]>([]);
   const [rightTab, setRightTab] = useState<'editor' | 'dictionary' | 'import'>('editor');
@@ -337,6 +339,7 @@ export function LessonFlashcardsModal({
     anchor.click();
     anchor.remove();
     URL.revokeObjectURL(url);
+    onNotify?.(`Downloaded flashcard template CSV for "${lesson.title}".`);
   };
 
   const handleLoadCsvFile = async (file: File) => {

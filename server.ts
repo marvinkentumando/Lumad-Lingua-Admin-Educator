@@ -5,17 +5,12 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-interface ApifyNormalizedPost {
-  id: string;
-  message: string;
-  created_time: string;
-  author: string;
-  permalink_url?: string;
-  likesCount?: number;
-  commentsCount?: number;
-  sharesCount?: number;
-  datasetId?: string;
-}
+import {
+  IncrementalPostDeduplicator,
+  normalizeApifyPostItem,
+  runWithConcurrencyLimit,
+  type ApifyNormalizedPost,
+} from './src/lib/apifyPostHelpers.ts';
 
 interface ApifyDatasetMeta {
   id: string;
@@ -71,6 +66,62 @@ function safeUpstreamErrorStatus(status: number): number {
   return status >= 400 && status < 600 ? status : 500;
 }
 
+const SAFE_APIFY_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+function isValidApifyId(value: string): boolean {
+  return SAFE_APIFY_ID_PATTERN.test(value);
+}
+
+interface RateLimitOptions {
+  windowMs?: number;
+  maxRequests?: number;
+  maxScraperStarts?: number;
+}
+
+function createApifyRateLimiter(options: RateLimitOptions = {}): express.RequestHandler {
+  const windowMs = options.windowMs ?? 60_000;
+  const maxRequests = options.maxRequests ?? 120;
+  const maxScraperStarts = options.maxScraperStarts ?? 15;
+  const buckets = new Map<string, { count: number; scraperCount: number; resetAt: number }>();
+
+  return (req, res, next) => {
+    const now = Date.now();
+    if (buckets.size > 2000) {
+      for (const [k, entry] of buckets.entries()) {
+        if (entry.resetAt <= now) buckets.delete(k);
+      }
+    }
+    const key =
+      (req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : '') ||
+      req.ip ||
+      'unknown';
+
+    let bucket = buckets.get(key);
+    if (!bucket || bucket.resetAt <= now) {
+      bucket = { count: 0, scraperCount: 0, resetAt: now + windowMs };
+      buckets.set(key, bucket);
+    }
+
+    bucket.count += 1;
+    const isScraperStart = req.method === 'POST' && req.path === '/facebook-posts';
+    if (isScraperStart) {
+      bucket.scraperCount += 1;
+    }
+
+    if (bucket.count > maxRequests || (isScraperStart && bucket.scraperCount > maxScraperStarts)) {
+      const retryAfterSec = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        error: `Too many requests to Apify integration endpoints. Retry in ${retryAfterSec}s.`,
+      });
+      return;
+    }
+
+    next();
+  };
+}
+
 async function requireAdminAuth(
   req: express.Request,
   res: express.Response,
@@ -86,7 +137,10 @@ async function requireAdminAuth(
         : '';
 
   if (!idToken) {
-    res.status(401).json({ error: 'Authentication required. Sign in as an administrator.' });
+    res.status(401).json({
+      code: 'UNAUTHENTICATED',
+      error: 'Authentication required. Sign in as an administrator.',
+    });
     return;
   }
 
@@ -101,7 +155,10 @@ async function requireAdminAuth(
     );
 
     if (!lookupRes.ok) {
-      res.status(401).json({ error: 'Invalid or expired Firebase session.' });
+      res.status(401).json({
+        code: 'INVALID_SESSION',
+        error: 'Invalid or expired Firebase session.',
+      });
       return;
     }
 
@@ -113,7 +170,10 @@ async function requireAdminAuth(
     const email = (fbUser?.email ?? '').toLowerCase();
 
     if (!uid) {
-      res.status(401).json({ error: 'Unable to verify Firebase user identity.' });
+      res.status(401).json({
+        code: 'INVALID_IDENTITY',
+        error: 'Unable to verify Firebase user identity.',
+      });
       return;
     }
 
@@ -129,19 +189,33 @@ async function requireAdminAuth(
 
     if (adminDocRes.ok) {
       const adminDoc = (await adminDocRes.json()) as {
-        fields?: { role?: { stringValue?: string } };
+        fields?: {
+          role?: { stringValue?: string };
+          status?: { stringValue?: string };
+        };
       };
+      if (adminDoc?.fields?.status?.stringValue === 'suspended') {
+        res.status(401).json({
+          code: 'ACCOUNT_SUSPENDED',
+          error: 'This administrator account is currently suspended (HTTP 403).',
+        });
+        return;
+      }
       const role = adminDoc?.fields?.role?.stringValue;
       if (role === 'admin' || role === 'superAdmin' || role === 'contentAdmin') {
         next();
         return;
       }
-      res.status(401).json({ error: 'Administrator privileges are required (HTTP 403).' });
+      res.status(401).json({
+        code: 'FORBIDDEN',
+        error: 'Administrator privileges are required (HTTP 403).',
+      });
       return;
     }
 
     if (adminDocRes.status === 429) {
       res.status(429).json({
+        code: 'QUOTA_EXCEEDED',
         error: 'Firestore quota temporarily exceeded while verifying administrator role. Please retry shortly.',
       });
       return;
@@ -149,86 +223,24 @@ async function requireAdminAuth(
 
     if (BOOTSTRAP_ADMIN_EMAILS.has(email) && fbUser?.emailVerified !== true) {
       res.status(401).json({
+        code: 'UNVERIFIED_ADMIN',
         error: 'Administrator email is not verified yet (HTTP 403). Sign in with Google or verify your email.',
       });
       return;
     }
 
-    res.status(401).json({ error: 'Administrator privileges are required (HTTP 403).' });
+    res.status(401).json({
+      code: 'FORBIDDEN',
+      error: 'Administrator privileges are required (HTTP 403).',
+    });
   } catch (error) {
     res.status(500).json({
+      code: 'AUTH_VERIFICATION_FAILED',
       error: error instanceof Error ? error.message : 'Failed to verify administrator session.',
     });
   }
 }
 
-function normalizeApifyPostItem(
-  raw: Record<string, unknown>,
-  idx: number,
-  datasetId?: string
-): ApifyNormalizedPost | null {
-  const textCandidates = [
-    raw.text,
-    raw.message,
-    raw.postText,
-    raw.caption,
-    raw.description,
-    raw.content,
-    raw.story,
-    raw.title,
-  ];
-  const messageRaw = textCandidates.find((v) => typeof v === 'string' && v.trim().length > 0);
-  if (typeof messageRaw !== 'string') return null;
-
-  const userObj = raw.user && typeof raw.user === 'object' ? (raw.user as Record<string, unknown>) : null;
-  const fromObj = raw.from && typeof raw.from === 'object' ? (raw.from as Record<string, unknown>) : null;
-
-  const authorCandidate = [
-    raw.pageName,
-    raw.authorName,
-    raw.author,
-    userObj?.name,
-    fromObj?.name,
-  ].find((v) => typeof v === 'string' && v.trim().length > 0);
-
-  const timeCandidate = [raw.time, raw.createdAt, raw.created_time, raw.timestamp].find(
-    (v) => typeof v === 'string' || typeof v === 'number'
-  );
-  let createdTime = new Date().toISOString();
-  if (typeof timeCandidate === 'string') {
-    const parsed = new Date(timeCandidate);
-    if (!Number.isNaN(parsed.getTime())) createdTime = parsed.toISOString();
-  } else if (typeof timeCandidate === 'number') {
-    const ms = timeCandidate < 1e12 ? timeCandidate * 1000 : timeCandidate;
-    const parsed = new Date(ms);
-    if (!Number.isNaN(parsed.getTime())) createdTime = parsed.toISOString();
-  }
-
-  const urlCandidate = [raw.url, raw.postUrl, raw.topLevelUrl, raw.permalink_url, raw.link].find(
-    (v) => typeof v === 'string' && v.startsWith('http')
-  );
-
-  const idCandidate = [raw.postId, raw.id, raw.facebookId].find(
-    (v) => typeof v === 'string' && v.trim().length > 0
-  );
-
-  const toCount = (val: unknown): number | undefined => {
-    const n = Number(val);
-    return Number.isFinite(n) && n >= 0 ? n : undefined;
-  };
-
-  return {
-    id: typeof idCandidate === 'string' ? idCandidate : `apify_fb_${idx}_${Date.now()}`,
-    message: messageRaw.trim(),
-    created_time: createdTime,
-    author: typeof authorCandidate === 'string' ? authorCandidate.trim() : 'Mansaka Community Member',
-    permalink_url: typeof urlCandidate === 'string' ? urlCandidate : undefined,
-    likesCount: toCount(raw.likes ?? raw.likesCount),
-    commentsCount: toCount(raw.comments ?? raw.commentsCount),
-    sharesCount: toCount(raw.shares ?? raw.sharesCount),
-    ...(datasetId ? { datasetId } : {}),
-  };
-}
 
 async function fetchApifyDatasetsList(token: string): Promise<ApifyDatasetMeta[]> {
   const all: ApifyDatasetMeta[] = [];
@@ -301,14 +313,14 @@ async function fetchApifyRunsList(
   });
 }
 
-async function fetchAllApifyDatasetItems(
+async function streamApifyDatasetItems(
   datasetId: string,
   token: string,
-  maxItems = 5000
-): Promise<ApifyNormalizedPost[]> {
+  onBatch: (batch: ApifyNormalizedPost[]) => boolean | void | Promise<boolean | void>,
+  maxItems = 25000
+): Promise<void> {
   const PAGE_SIZE = 1000;
   let offset = 0;
-  const collected: ApifyNormalizedPost[] = [];
 
   while (offset < maxItems) {
     const batchLimit = Math.min(PAGE_SIZE, maxItems - offset);
@@ -324,11 +336,13 @@ async function fetchAllApifyDatasetItems(
       );
     }
 
+    const totalHeader = Number(res.headers.get('x-apify-pagination-total'));
     const rawItems = (await res.json()) as unknown;
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
       break;
     }
 
+    const normalizedBatch: ApifyNormalizedPost[] = [];
     for (let i = 0; i < rawItems.length; i += 1) {
       const item = rawItems[i];
       if (item && typeof item === 'object') {
@@ -338,46 +352,50 @@ async function fetchAllApifyDatasetItems(
           datasetId
         );
         if (normalized) {
-          collected.push(normalized);
+          normalizedBatch.push(normalized);
         }
       }
     }
 
-    const totalHeader = Number(res.headers.get('x-apify-pagination-total'));
-    offset += rawItems.length;
-    if (rawItems.length < batchLimit) {
-      break;
+    if (normalizedBatch.length > 0) {
+      const shouldContinue = await onBatch(normalizedBatch);
+      if (shouldContinue === false) {
+        break;
+      }
     }
-    if (Number.isFinite(totalHeader) && offset >= totalHeader) {
-      break;
+
+    // With clean=true, Apify strips empty records after slicing `batchLimit` raw items,
+    // so `rawItems.length` can be < `batchLimit` even when more raw items remain.
+    if (Number.isFinite(totalHeader) && totalHeader > 0) {
+      offset += batchLimit;
+      if (offset >= totalHeader) {
+        break;
+      }
+    } else {
+      offset += rawItems.length;
+      if (rawItems.length < batchLimit) {
+        break;
+      }
     }
   }
-
-  return collected;
 }
 
-function deduplicatePosts(posts: ApifyNormalizedPost[]): ApifyNormalizedPost[] {
-  const seenIds = new Set<string>();
-  const seenKeys = new Set<string>();
-  const result: ApifyNormalizedPost[] = [];
-  for (const post of posts) {
-    const hasRealId = Boolean(post.id) && !post.id.startsWith('apify_fb_');
-    const contentKey = `${post.author.toLowerCase()}::${post.message.slice(0, 140).toLowerCase()}`;
-    if (
-      (hasRealId && seenIds.has(post.id)) ||
-      seenKeys.has(contentKey) ||
-      (post.permalink_url && seenKeys.has(post.permalink_url))
-    ) {
-      continue;
-    }
-    if (hasRealId) seenIds.add(post.id);
-    seenKeys.add(contentKey);
-    if (post.permalink_url) seenKeys.add(post.permalink_url);
-    result.push(post);
-  }
-  return result.sort(
-    (a, b) => new Date(b.created_time).getTime() - new Date(a.created_time).getTime()
+async function fetchAllApifyDatasetItems(
+  datasetId: string,
+  token: string,
+  maxItems = 25000
+): Promise<ApifyNormalizedPost[]> {
+  const dedup = new IncrementalPostDeduplicator(maxItems);
+  await streamApifyDatasetItems(
+    datasetId,
+    token,
+    (batch) => {
+      dedup.addBatch(batch);
+      return !dedup.isFull;
+    },
+    maxItems
   );
+  return dedup.toSortedArray();
 }
 
 const IS_SERVERLESS_RUNTIME = Boolean(
@@ -409,7 +427,20 @@ interface ResolvedApifyToken {
 }
 
 // Tracks which token started each async runId so polling/aborting hits the owning account.
+const MAX_RUN_TOKEN_ENTRIES = 500;
 const runTokenMap = new Map<string, string>();
+
+function setRunToken(runId: string, token: string): void {
+  if (runTokenMap.has(runId)) {
+    runTokenMap.delete(runId);
+  } else if (runTokenMap.size >= MAX_RUN_TOKEN_ENTRIES) {
+    const oldestKey = runTokenMap.keys().next().value;
+    if (oldestKey !== undefined) {
+      runTokenMap.delete(oldestKey);
+    }
+  }
+  runTokenMap.set(runId, token);
+}
 
 let memoryApifyTokens: ApifyTokenEntry[] = [];
 
@@ -558,7 +589,7 @@ function buildApifyConfigPayload() {
 
 const PORT = Number(process.env.PORT) || 3000;
 
-export function createApiApp(): express.Express {
+export function createApiApp(options: { rateLimit?: RateLimitOptions } = {}): express.Express {
   const app = express();
   app.use((req, _res, next) => {
     const maybeParsed = req as express.Request & { _body?: boolean; readableEnded?: boolean };
@@ -573,6 +604,7 @@ export function createApiApp(): express.Express {
     res.json({ status: 'ok', service: 'lumad-lingua-admin' });
   });
 
+  app.use('/api/apify', createApifyRateLimiter(options.rateLimit));
   app.use('/api/apify', requireAdminAuth);
 
   app.get('/api/apify/config', (_req, res) => {
@@ -828,7 +860,38 @@ export function createApiApp(): express.Express {
     const tokens = resolveServerApifyTokens();
     const modeParam = typeof req.query.mode === 'string' ? req.query.mode : 'search';
     const datasetParam = typeof req.query.datasetId === 'string' ? req.query.datasetId.trim() : 'last';
+    if (datasetParam !== 'last' && datasetParam !== 'all' && !isValidApifyId(datasetParam)) {
+      res.status(400).json({ error: 'Invalid Apify datasetId format.' });
+      return;
+    }
+    const streamMode = req.query.stream === 'ndjson';
+    const rawOffset = Number(req.query.offset);
+    const rawLimit = Number(req.query.limit);
+    const pageOffset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+    const pageLimit =
+      Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(10000, Math.floor(rawLimit)) : null;
     const actorId = resolveFacebookActorId(modeParam === 'page');
+
+    const sliceForPagination = (allPosts: ApifyNormalizedPost[]) => {
+      if (pageLimit === null && pageOffset === 0) {
+        return {
+          posts: allPosts,
+          totalCount: allPosts.length,
+          hasMore: false,
+          nextOffset: null as number | null,
+        };
+      }
+      const effectiveLimit = pageLimit ?? allPosts.length;
+      const sliced = allPosts.slice(pageOffset, pageOffset + effectiveLimit);
+      const next = pageOffset + sliced.length;
+      const hasMore = next < allPosts.length;
+      return {
+        posts: sliced,
+        totalCount: allPosts.length,
+        hasMore,
+        nextOffset: hasMore ? next : null,
+      };
+    };
 
     if (tokens.length === 0) {
       res.json({
@@ -844,36 +907,39 @@ export function createApiApp(): express.Express {
     try {
       if (datasetParam === 'all') {
         const datasetTokenMap = new Map<string, string>();
-        await Promise.all(
-          tokens.map(async (entry) => {
-            try {
-              const datasets = await fetchApifyDatasetsList(entry.token);
-              const datasetsMap = new Map(datasets.map((d) => [d.id, d]));
-              const runs = await fetchApifyRunsList(entry.token, datasetsMap);
+        await runWithConcurrencyLimit(tokens, 3, async (entry) => {
+          try {
+            const datasets = await fetchApifyDatasetsList(entry.token);
+            const datasetsMap = new Map(datasets.map((d) => [d.id, d]));
+            const runs = await fetchApifyRunsList(entry.token, datasetsMap);
 
-              for (const d of datasets) {
-                if (d.itemCount > 0 && d.id && !datasetTokenMap.has(d.id)) {
-                  datasetTokenMap.set(d.id, entry.token);
-                }
+            for (const d of datasets) {
+              if (d.itemCount > 0 && d.id && !datasetTokenMap.has(d.id)) {
+                datasetTokenMap.set(d.id, entry.token);
               }
-              for (const r of runs) {
-                if (
-                  r.defaultDatasetId &&
-                  r.status === 'SUCCEEDED' &&
-                  (r.itemCount ?? 1) > 0 &&
-                  !datasetTokenMap.has(r.defaultDatasetId)
-                ) {
-                  datasetTokenMap.set(r.defaultDatasetId, entry.token);
-                }
-              }
-            } catch {
-              // Skip failing/expired token when aggregating across accounts
             }
-          })
-        );
+            for (const r of runs) {
+              if (
+                r.defaultDatasetId &&
+                r.status === 'SUCCEEDED' &&
+                (r.itemCount ?? 1) > 0 &&
+                !datasetTokenMap.has(r.defaultDatasetId)
+              ) {
+                datasetTokenMap.set(r.defaultDatasetId, entry.token);
+              }
+            }
+          } catch {
+            // Skip failing/expired token when aggregating across accounts
+          }
+        });
 
         const entries = Array.from(datasetTokenMap.entries());
         if (entries.length === 0) {
+          if (streamMode) {
+            res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+            res.end();
+            return;
+          }
           res.json({
             configured: true,
             actorId,
@@ -884,15 +950,50 @@ export function createApiApp(): express.Express {
           });
           return;
         }
-        const batches = await Promise.all(
-          entries.map(([id, tok]) => fetchAllApifyDatasetItems(id, tok).catch(() => []))
-        );
-        const merged = deduplicatePosts(batches.flat());
+
+        const dedup = new IncrementalPostDeduplicator(25000);
+        if (streamMode) {
+          res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        }
+
+        await runWithConcurrencyLimit(entries, 3, async ([id, tok]) => {
+          if (dedup.isFull) return;
+          try {
+            await streamApifyDatasetItems(
+              id,
+              tok,
+              (batch) => {
+                const accepted = dedup.addBatch(batch);
+                if (streamMode && accepted.length > 0 && !res.writableEnded) {
+                  for (const post of accepted) {
+                    res.write(`${JSON.stringify(post)}\n`);
+                  }
+                }
+                return !dedup.isFull;
+              },
+              25000
+            );
+          } catch {
+            // Skip failing dataset and continue streaming remaining datasets
+          }
+        });
+
+        if (streamMode) {
+          res.end();
+          return;
+        }
+
+        const merged = dedup.toSortedArray();
+        const paged = sliceForPagination(merged);
         res.json({
           configured: true,
           actorId,
           mode: 'cached',
-          posts: merged,
+          posts: paged.posts,
+          totalCount: paged.totalCount,
+          hasMore: paged.hasMore,
+          nextOffset: paged.nextOffset,
+          truncated: dedup.truncated,
           datasetsCount: entries.length,
         });
         return;
@@ -902,13 +1003,37 @@ export function createApiApp(): express.Express {
         let lastErr: Error | null = null;
         for (const entry of tokens) {
           try {
-            const posts = deduplicatePosts(await fetchAllApifyDatasetItems(datasetParam, entry.token));
+            if (streamMode) {
+              const dedup = new IncrementalPostDeduplicator(25000);
+              res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+              await streamApifyDatasetItems(
+                datasetParam,
+                entry.token,
+                (batch) => {
+                  const accepted = dedup.addBatch(batch);
+                  if (!res.writableEnded) {
+                    for (const post of accepted) {
+                      res.write(`${JSON.stringify(post)}\n`);
+                    }
+                  }
+                  return !dedup.isFull;
+                },
+                25000
+              );
+              res.end();
+              return;
+            }
+            const posts = await fetchAllApifyDatasetItems(datasetParam, entry.token);
+            const paged = sliceForPagination(posts);
             res.json({
               configured: true,
               actorId,
               mode: 'cached',
               datasetId: datasetParam,
-              posts,
+              posts: paged.posts,
+              totalCount: paged.totalCount,
+              hasMore: paged.hasMore,
+              nextOffset: paged.nextOffset,
             });
             return;
           } catch (err) {
@@ -950,6 +1075,11 @@ export function createApiApp(): express.Express {
         .sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime())[0];
 
       if (!newest) {
+        if (streamMode) {
+          res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+          res.end();
+          return;
+        }
         res.json({
           configured: true,
           actorId,
@@ -960,15 +1090,44 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const posts = deduplicatePosts(await fetchAllApifyDatasetItems(newest.datasetId, newest.token));
+      if (streamMode) {
+        const dedup = new IncrementalPostDeduplicator(25000);
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        await streamApifyDatasetItems(
+          newest.datasetId,
+          newest.token,
+          (batch) => {
+            const accepted = dedup.addBatch(batch);
+            if (!res.writableEnded) {
+              for (const post of accepted) {
+                res.write(`${JSON.stringify(post)}\n`);
+              }
+            }
+            return !dedup.isFull;
+          },
+          25000
+        );
+        res.end();
+        return;
+      }
+
+      const posts = await fetchAllApifyDatasetItems(newest.datasetId, newest.token);
+      const paged = sliceForPagination(posts);
       res.json({
         configured: true,
         actorId,
         mode: 'cached',
         datasetId: newest.datasetId,
-        posts,
+        posts: paged.posts,
+        totalCount: paged.totalCount,
+        hasMore: paged.hasMore,
+        nextOffset: paged.nextOffset,
       });
     } catch (error) {
+      if (streamMode && res.headersSent) {
+        res.end();
+        return;
+      }
       res.status(500).json({
         error: error instanceof Error ? error.message : 'Failed to fetch Apify Facebook dataset.',
       });
@@ -1074,7 +1233,7 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        runTokenMap.set(run.id, entry.token);
+        setRunToken(run.id, entry.token);
         res.status(202).json({
           runId: run.id,
           actorId,
@@ -1096,13 +1255,17 @@ export function createApiApp(): express.Express {
   });
 
   app.get('/api/apify/runs/:runId', async (req, res) => {
+    const runId = req.params.runId;
+    if (!isValidApifyId(runId)) {
+      res.status(400).json({ error: 'Invalid Apify runId format.' });
+      return;
+    }
     const tokens = resolveServerApifyTokens();
     if (tokens.length === 0) {
       res.status(412).json({ error: 'APIFY_TOKEN is not configured on the server.' });
       return;
     }
 
-    const runId = req.params.runId;
     const pinnedToken = runTokenMap.get(runId);
     const orderedTokens = pinnedToken
       ? [pinnedToken, ...tokens.map((t) => t.token).filter((t) => t !== pinnedToken)]
@@ -1123,7 +1286,7 @@ export function createApiApp(): express.Express {
           continue;
         }
 
-        runTokenMap.set(runId, tok);
+        setRunToken(runId, tok);
         const payload = (await runRes.json()) as {
           data?: {
             id?: string;
@@ -1141,7 +1304,7 @@ export function createApiApp(): express.Express {
 
         let posts: ApifyNormalizedPost[] | undefined;
         if (status === 'SUCCEEDED' && datasetId) {
-          posts = deduplicatePosts(await fetchAllApifyDatasetItems(datasetId, tok));
+          posts = await fetchAllApifyDatasetItems(datasetId, tok);
         }
 
         res.json({
@@ -1169,13 +1332,17 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/apify/runs/:runId/abort', async (req, res) => {
+    const runId = req.params.runId;
+    if (!isValidApifyId(runId)) {
+      res.status(400).json({ error: 'Invalid Apify runId format.' });
+      return;
+    }
     const tokens = resolveServerApifyTokens();
     if (tokens.length === 0) {
       res.status(412).json({ error: 'APIFY_TOKEN is not configured on the server.' });
       return;
     }
 
-    const runId = req.params.runId;
     const pinnedToken = runTokenMap.get(runId);
     const orderedTokens = pinnedToken
       ? [pinnedToken, ...tokens.map((t) => t.token).filter((t) => t !== pinnedToken)]

@@ -4,23 +4,31 @@ import type { AdminRole, LumadDatabase, NavSection } from '../types/lumad';
 interface OverviewViewProps {
   db: LumadDatabase;
   adminRole: AdminRole;
+  adminRoles?: Record<string, AdminRole>;
   onNavigate: (section: NavSection, filterId?: string) => void;
 }
 
-export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
+export function OverviewView({ db, adminRole, adminRoles, onNavigate }: OverviewViewProps) {
   const isAdmin = adminRole === 'admin';
+  const learnerUsers = db.users.filter((u) => {
+    const r = adminRoles?.[u.userId];
+    return !r || r === 'learner';
+  });
+  const learnerUserIds = new Set(learnerUsers.map((u) => u.userId));
+  const learnerProgress = db.user_progress.filter((p) => learnerUserIds.has(p.userId));
+
   const unlockedUnits = db.learning_units.filter((u) => u.isUnlocked).length;
   const avgMastery =
-    db.user_progress.length > 0
+    learnerProgress.length > 0
       ? Math.round(
-          db.user_progress.reduce((sum, p) => sum + p.overallMasteryPercentage, 0) /
-            db.user_progress.length
+          learnerProgress.reduce((sum, p) => sum + p.overallMasteryPercentage, 0) /
+            learnerProgress.length
         )
       : 0;
-  const totalXpSum = db.users.reduce((sum, u) => sum + u.totalXp, 0);
+  const totalXpSum = learnerUsers.reduce((sum, u) => sum + u.totalXp, 0);
 
   const sortedUnits = [...db.learning_units].sort((a, b) => a.unitNumber - b.unitNumber);
-  const topLearners = [...db.users].sort((a, b) => b.totalXp - a.totalXp).slice(0, 5);
+  const topLearners = [...learnerUsers].sort((a, b) => b.totalXp - a.totalXp).slice(0, 5);
 
   const progressByUserId = new Map(db.user_progress.map((p) => [p.userId, p]));
   const unitTitleById = new Map(db.learning_units.map((u) => [u.unitId, u.title]));
@@ -28,8 +36,8 @@ export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
 
   // Educator cohort metrics
   const enrolledStudentIds = new Set(db.classrooms.flatMap((c) => c.studentIds));
-  const enrolledStudents = db.users.filter((u) => enrolledStudentIds.has(u.userId));
-  const cohortStudents = enrolledStudents.length > 0 ? enrolledStudents : db.users;
+  const enrolledStudents = learnerUsers.filter((u) => enrolledStudentIds.has(u.userId));
+  const cohortStudents = enrolledStudents.length > 0 ? enrolledStudents : learnerUsers;
 
   const avgClassMastery =
     cohortStudents.length > 0
@@ -47,7 +55,7 @@ export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
       const mastery = prog?.overallMasteryPercentage ?? 0;
       return { student, mastery, completed: prog?.totalLessonsCompleted ?? 0 };
     })
-    .filter(({ student, mastery }) => mastery < 40 || student.streakDays === 0)
+    .filter(({ student, mastery }) => mastery < 50 || student.streakDays === 0)
     .sort((a, b) => a.mastery - b.mastery)
     .slice(0, 6);
 
@@ -243,7 +251,7 @@ export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
                   Students Needing Support
                 </h2>
                 <p className="mt-0.5 text-xs text-cream-text2">
-                  Learners under 40% mastery or with an inactive study streak.
+                  Learners under 50% mastery or with an inactive study streak.
                 </p>
               </div>
               <button
@@ -257,7 +265,7 @@ export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
             <div className="divide-y divide-cream-border/60">
               {studentsNeedingSupport.length === 0 ? (
                 <div className="px-5 py-10 text-center text-sm text-cream-text2">
-                  All enrolled learners are on track with active streaks and ≥ 40% mastery.
+                  All enrolled learners are on track with active streaks and ≥ 50% mastery.
                 </div>
               ) : (
                 studentsNeedingSupport.map(({ student, mastery, completed }) => {
@@ -315,7 +323,7 @@ export function OverviewView({ db, adminRole, onNavigate }: OverviewViewProps) {
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-display text-3xl font-bold text-cream-text tabular-nums">
-              {db.users.length}
+              {learnerUsers.length}
             </span>
             <span className="text-xs font-mono font-medium text-cream-text2 tabular-nums">
               {totalXpSum.toLocaleString()} total XP

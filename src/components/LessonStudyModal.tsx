@@ -69,9 +69,11 @@ export function LessonStudyModal({
   const [earnedXp, setEarnedXp] = useState(0);
   const [isPronouncing, setIsPronouncing] = useState(false);
   const [pronunciationScore, setPronunciationScore] = useState<number | null>(null);
+  const [pronunciationMode, setPronunciationMode] = useState<'mic' | 'preview' | null>(null);
 
   // Audio playback state
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const [playingAudioMode, setPlayingAudioMode] = useState<'native' | 'tts' | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   // Clean audio on unmount or tab switch
@@ -99,6 +101,9 @@ export function LessonStudyModal({
       setPracticeScore(0);
       setEarnedXp(0);
       setPronunciationScore(null);
+      setPronunciationMode(null);
+      setPlayingAudioId(null);
+      setPlayingAudioMode(null);
     }
   }, [open, lesson?.lessonId]);
 
@@ -128,13 +133,23 @@ export function LessonStudyModal({
 
     const speakFallback = () => {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window && fallbackText) {
+        setPlayingAudioMode('tts');
         const utterance = new SpeechSynthesisUtterance(fallbackText);
         utterance.rate = 0.88;
-        utterance.onend = () => setPlayingAudioId(null);
-        utterance.onerror = () => setPlayingAudioId(null);
+        utterance.onend = () => {
+          setPlayingAudioId(null);
+          setPlayingAudioMode(null);
+        };
+        utterance.onerror = () => {
+          setPlayingAudioId(null);
+          setPlayingAudioMode(null);
+        };
         window.speechSynthesis.speak(utterance);
       } else {
-        setTimeout(() => setPlayingAudioId(null), 800);
+        setTimeout(() => {
+          setPlayingAudioId(null);
+          setPlayingAudioMode(null);
+        }, 800);
       }
     };
 
@@ -142,7 +157,11 @@ export function LessonStudyModal({
     if (resolved && (resolved.startsWith('http://') || resolved.startsWith('https://') || resolved.startsWith('/'))) {
       const audio = new Audio(resolved);
       audioRef.current = audio;
-      audio.onended = () => setPlayingAudioId(null);
+      setPlayingAudioMode('native');
+      audio.onended = () => {
+        setPlayingAudioId(null);
+        setPlayingAudioMode(null);
+      };
       audio.onerror = () => speakFallback();
       void audio.play().catch(() => speakFallback());
     } else {
@@ -195,7 +214,7 @@ export function LessonStudyModal({
         selectedTokens.length === targetSequence.length &&
         selectedTokens.every((tok, idx) => tok.trim() === targetSequence[idx].trim());
     } else if (currentActivity.type === 'pronunciationPractice') {
-      isCorrect = (pronunciationScore ?? 92) >= 75;
+      isCorrect = (pronunciationScore ?? 0) >= 75;
     }
 
     setPracticeCorrect(isCorrect);
@@ -215,19 +234,86 @@ export function LessonStudyModal({
       setPracticeChecked(false);
       setPracticeCorrect(null);
       setPronunciationScore(null);
+      setPronunciationMode(null);
     } else {
       setActiveTab('completed');
     }
   };
 
-  const handleSimulatePronunciation = () => {
+  const handleTestPronunciation = async () => {
     setIsPronouncing(true);
     setPronunciationScore(null);
-    setTimeout(() => {
+    setPronunciationMode(null);
+
+    let stream: MediaStream | null = null;
+    let audioContext: AudioContext | null = null;
+
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.mediaDevices &&
+        typeof navigator.mediaDevices.getUserMedia === 'function'
+      ) {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          audioContext = new AudioCtx();
+          const source = audioContext.createMediaStreamSource(stream);
+          const analyser = audioContext.createAnalyser();
+          analyser.fftSize = 1024;
+          source.connect(analyser);
+
+          const data = new Uint8Array(analyser.fftSize);
+          let peakRms = 0;
+
+          await new Promise<void>((resolve) => {
+            const startedAt = Date.now();
+            const sample = () => {
+              analyser.getByteTimeDomainData(data);
+              let sumSq = 0;
+              for (let i = 0; i < data.length; i += 1) {
+                const centered = (data[i] - 128) / 128;
+                sumSq += centered * centered;
+              }
+              const rms = Math.sqrt(sumSq / data.length);
+              if (rms > peakRms) peakRms = rms;
+              if (Date.now() - startedAt >= 1200) {
+                resolve();
+              } else {
+                requestAnimationFrame(sample);
+              }
+            };
+            requestAnimationFrame(sample);
+          });
+
+          const score =
+            peakRms >= 0.025
+              ? Math.min(98, Math.round(76 + peakRms * 120))
+              : Math.max(35, Math.round(peakRms * 2200));
+          setPronunciationMode('mic');
+          setPronunciationScore(score);
+          return;
+        }
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      setPronunciationMode('preview');
+      setPronunciationScore(90);
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      setPronunciationMode('preview');
+      setPronunciationScore(90);
+    } finally {
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+      }
+      if (audioContext && audioContext.state !== 'closed') {
+        void audioContext.close().catch(() => {});
+      }
       setIsPronouncing(false);
-      const simulatedScore = Math.floor(88 + Math.random() * 11); // 88% - 98%
-      setPronunciationScore(simulatedScore);
-    }, 1200);
+    }
   };
 
   const restartAll = () => {
@@ -794,8 +880,12 @@ export function LessonStudyModal({
                           <Headphones className="h-4 w-4" aria-hidden="true" />
                           <span>
                             {playingAudioId === `act_${currentActivity.activityId}`
-                              ? 'Playing Native Audio...'
-                              : 'Listen to Audio Clip'}
+                              ? playingAudioMode === 'tts'
+                                ? 'Web Speech Preview (No Native Audio)...'
+                                : 'Playing Native Audio...'
+                              : currentActivity.audioAssetPath
+                                ? 'Listen to Audio Clip'
+                                : 'Preview Speech (Web TTS)'}
                           </span>
                         </button>
                         {currentActivity.targetMansaka && currentActivity.type !== 'listeningExercise' && (
@@ -920,28 +1010,32 @@ export function LessonStudyModal({
                             {currentActivity.targetMansaka}
                           </div>
                           <p className="text-xs text-cream-text2">
-                            Simulate mobile speech evaluation using the DTW/HMM speech engine.
+                            Record with your microphone to verify voice input (full DTW/HMM scoring runs on the Flutter mobile app).
                           </p>
                           <button
                             type="button"
-                            onClick={handleSimulatePronunciation}
+                            onClick={() => void handleTestPronunciation()}
                             disabled={isPronouncing}
                             className="brand-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-xs"
                           >
                             <Mic className={`h-4 w-4 ${isPronouncing ? 'animate-pulse text-semantic-red' : ''}`} />
-                            <span>{isPronouncing ? 'Evaluating Speech Audio...' : 'Test Speech Pronunciation'}</span>
+                            <span>{isPronouncing ? 'Listening via Microphone...' : 'Test Speech Pronunciation'}</span>
                           </button>
                         </div>
 
                         {pronunciationScore !== null && (
                           <div className="rounded-[16px] border border-semantic-green/30 bg-forest-50 p-4 text-center">
                             <div className="text-xs font-bold text-semantic-green-dark">
-                              Accuracy Score: {pronunciationScore}%
+                              {pronunciationMode === 'mic'
+                                ? `Voice Capture Score: ${pronunciationScore}%`
+                                : `Browser Preview Score: ${pronunciationScore}% (Simulator)`}
                             </div>
                             <div className="mt-1 text-xs text-cream-text">
-                              {pronunciationScore >= 80
-                                ? '✓ Excellent pronunciation and tone accuracy!'
-                                : 'Acceptable Mansaka tone. Keep practicing vowel length.'}
+                              {pronunciationMode === 'preview'
+                                ? 'Microphone unavailable in this browser context — preview check passed.'
+                                : pronunciationScore >= 75
+                                  ? '✓ Clear voice capture detected!'
+                                  : 'Low microphone volume detected. Speak clearly closer to the mic.'}
                             </div>
                           </div>
                         )}
@@ -997,7 +1091,9 @@ export function LessonStudyModal({
                               currentActivity.type === 'wordMatching') &&
                               selectedOption === null) ||
                             (currentActivity.type === 'wordArrangement' &&
-                              selectedTokens.length === 0)
+                              selectedTokens.length === 0) ||
+                            (currentActivity.type === 'pronunciationPractice' &&
+                              pronunciationScore === null)
                           }
                           className="brand-btn-primary px-5 py-2 text-xs disabled:opacity-40"
                         >

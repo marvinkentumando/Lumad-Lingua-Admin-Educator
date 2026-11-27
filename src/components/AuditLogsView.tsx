@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ChevronDown,
@@ -11,12 +11,15 @@ import {
   Upload,
 } from 'lucide-react';
 import type { AuditActionType, AuditLogEntry } from '../types/lumad';
+import { toCsvRow } from '../lib/csvExport';
+import { TableRowsSkeleton } from './SkeletonLoaders';
 
 interface AuditLogsViewProps {
   logs: AuditLogEntry[];
   loading: boolean;
   syncError?: string | null;
   onRefresh: () => void;
+  onNotify?: (message: string) => void;
 }
 
 const ACTION_LABELS: Record<AuditActionType, string> = {
@@ -56,6 +59,7 @@ export function AuditLogsView({
   loading,
   syncError,
   onRefresh,
+  onNotify,
 }: AuditLogsViewProps) {
   const [search, setSearch] = useState('');
   const [actionFilter, setActionFilter] = useState<'all' | AuditActionType>('all');
@@ -103,13 +107,25 @@ export function AuditLogsView({
     });
   }, [logs, actionFilter, search]);
 
+  const [currentPage, setCurrentPage] = useState(1);
+  const pageSize = 25;
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, actionFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
+  const paginatedLogs = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredLogs.slice(start, start + pageSize);
+  }, [filteredLogs, currentPage, pageSize]);
+
   const handleExportCsv = () => {
     const headers = ['Timestamp', 'Action', 'Collection', 'Target ID', 'Actor Email', 'Actor Role', 'Summary'];
-    const escapeCell = (val: string) => `"${val.replace(/"/g, '""')}"`;
     const lines = [
       headers.join(','),
       ...filteredLogs.map((l) =>
-        [
+        toCsvRow([
           l.createdAt,
           ACTION_LABELS[l.action],
           l.collection,
@@ -117,9 +133,7 @@ export function AuditLogsView({
           l.actorEmail,
           l.actorRole,
           l.summary,
-        ]
-          .map((v) => escapeCell(String(v)))
-          .join(',')
+        ])
       ),
     ];
     const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
@@ -129,6 +143,7 @@ export function AuditLogsView({
     a.download = `lumad-lingua-audit-log-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${filteredLogs.length} audit log entries to CSV.`);
   };
 
   return (
@@ -270,16 +285,16 @@ export function AuditLogsView({
               </tr>
             </thead>
             <tbody className="divide-y divide-cream-border/60">
-              {filteredLogs.length === 0 ? (
+              {loading && filteredLogs.length === 0 ? (
+                <TableRowsSkeleton rows={6} cols={6} />
+              ) : filteredLogs.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
-                    {loading
-                      ? 'Loading latest audit log entries...'
-                      : 'No audit events match your filters yet.'}
+                    No audit events match your filters yet.
                   </td>
                 </tr>
               ) : (
-                filteredLogs.map((entry) => {
+                paginatedLogs.map((entry) => {
                   const isExpanded = expandedId === entry.id;
                   return (
                     <Fragment key={entry.id}>
@@ -360,6 +375,37 @@ export function AuditLogsView({
             </tbody>
           </table>
         </div>
+
+        {filteredLogs.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-cream-border bg-cream-tint/30 px-5 py-3 text-xs text-cream-text2">
+            <span>
+              Showing <strong className="text-cream-text">{(currentPage - 1) * pageSize + 1}</strong> to{' '}
+              <strong className="text-cream-text">{Math.min(currentPage * pageSize, filteredLogs.length)}</strong> of{' '}
+              <strong className="text-cream-text">{filteredLogs.length}</strong> events
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={currentPage === 1}
+                className="brand-btn-secondary px-3 py-1.5 text-xs font-bold disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="font-mono text-xs font-bold text-cream-text">
+                Page {currentPage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={currentPage >= totalPages}
+                className="brand-btn-secondary px-3 py-1.5 text-xs font-bold disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

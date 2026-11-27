@@ -27,7 +27,7 @@ export const MANSAKA_CORE_LEXICON: string[] = [
   'adto',
   'yadto',
   'ngona',
-  'komaa',
+  'koman',
   'gayed',
   'allaw',
   'maayad',
@@ -225,11 +225,54 @@ export const EXTERNAL_CODE_SWITCH_WORDS: string[] = [
   'lagi',
   'btaw',
   'oo',
-  'ako',
   'ikaw',
 ];
 
 const EXTERNAL_WORD_SET = new Set(EXTERNAL_CODE_SWITCH_WORDS.map((w) => w.toLowerCase()));
+const CORE_LEXICON_SET = new Set(MANSAKA_CORE_LEXICON.map((w) => w.toLowerCase()));
+
+function buildBoundaryPattern(term: string): RegExp | null {
+  try {
+    return new RegExp(
+      `(?<![\\p{L}\\p{N}_])${escapeRegExp(term)}(?![\\p{L}\\p{N}_])`,
+      'iu'
+    );
+  } catch {
+    return null;
+  }
+}
+
+const CORE_LEXICON_PATTERNS: Array<{ term: string; pattern: RegExp | null }> = Array.from(
+  CORE_LEXICON_SET
+).map((term) => ({
+  term,
+  pattern: buildBoundaryPattern(term),
+}));
+
+const EXTERNAL_WORD_PATTERNS: Array<{ word: string; pattern: RegExp | null }> =
+  EXTERNAL_CODE_SWITCH_WORDS.map((word) => ({
+    word: word.toLowerCase(),
+    pattern: buildBoundaryPattern(word.toLowerCase()),
+  }));
+
+const DATASET_PATTERN_CACHE = new Map<string, RegExp | null>();
+
+function getDatasetTermPattern(term: string): RegExp | null {
+  let cached = DATASET_PATTERN_CACHE.get(term);
+  if (cached !== undefined) return cached;
+  cached = buildBoundaryPattern(term);
+  if (DATASET_PATTERN_CACHE.size < 2000) {
+    DATASET_PATTERN_CACHE.set(term, cached);
+  }
+  return cached;
+}
+
+function matchesTerm(lowerText: string, term: string, pattern: RegExp | null): boolean {
+  if (pattern) {
+    return pattern.test(lowerText);
+  }
+  return lowerText.includes(term);
+}
 
 /**
  * Classifies text language strictly into 'Mansaka' or 'Mixed Mansaka'.
@@ -260,28 +303,24 @@ export function classifyLanguage(
     .filter((w) => Boolean(w) && !EXTERNAL_WORD_SET.has(w));
 
   const mansakaVocabulary = new Set<string>([
-    ...MANSAKA_CORE_LEXICON.map((w) => w.toLowerCase()),
+    ...CORE_LEXICON_SET,
     ...datasetKeywords,
   ]);
 
   const lowerText = trimmed.toLowerCase();
   const mansakaWordsFound: string[] = [];
 
-  // Check multi-word and single-word Mansaka terms
-  for (const term of mansakaVocabulary) {
-    if (!term) continue;
-    try {
-      const pattern = new RegExp(
-        `(?<![\\p{L}\\p{N}_])${escapeRegExp(term)}(?![\\p{L}\\p{N}_])`,
-        'giu'
-      );
-      if (pattern.test(lowerText)) {
-        mansakaWordsFound.push(term);
-      }
-    } catch {
-      if (lowerText.includes(term)) {
-        mansakaWordsFound.push(term);
-      }
+  for (const { term, pattern } of CORE_LEXICON_PATTERNS) {
+    if (matchesTerm(lowerText, term, pattern)) {
+      mansakaWordsFound.push(term);
+    }
+  }
+
+  for (const term of new Set(datasetKeywords)) {
+    if (!term || CORE_LEXICON_SET.has(term)) continue;
+    const pattern = getDatasetTermPattern(term);
+    if (matchesTerm(lowerText, term, pattern)) {
+      mansakaWordsFound.push(term);
     }
   }
 
@@ -310,22 +349,10 @@ export function classifyLanguage(
 
   // Mansaka is present! Now determine whether it is 'Mansaka' or 'Mixed Mansaka'
   const externalWordsFound: string[] = [];
-  for (const ext of EXTERNAL_CODE_SWITCH_WORDS) {
-    try {
-      const pattern = new RegExp(
-        `(?<![\\p{L}\\p{N}_])${escapeRegExp(ext)}(?![\\p{L}\\p{N}_])`,
-        'giu'
-      );
-      if (pattern.test(lowerText)) {
-        // Only treat as external if not also part of the Mansaka vocabulary
-        if (!mansakaVocabulary.has(ext)) {
-          externalWordsFound.push(ext);
-        }
-      }
-    } catch {
-      if (lowerText.includes(ext) && !mansakaVocabulary.has(ext)) {
-        externalWordsFound.push(ext);
-      }
+  for (const { word, pattern } of EXTERNAL_WORD_PATTERNS) {
+    if (mansakaVocabulary.has(word)) continue;
+    if (matchesTerm(lowerText, word, pattern)) {
+      externalWordsFound.push(word);
     }
   }
 

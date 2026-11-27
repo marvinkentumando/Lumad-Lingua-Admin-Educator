@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
@@ -13,25 +13,42 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { Database, MailCheck, Menu, RefreshCw } from 'lucide-react';
+import { Database, MailCheck, Menu, RefreshCw, ShieldAlert } from 'lucide-react';
 import { AccountModal } from './components/AccountModal';
-import { AchievementsView } from './components/AchievementsView';
 import { ActivitiesView } from './components/ActivitiesView';
-import { AnalyticsDashboardView } from './components/AnalyticsDashboardView';
-import { AudioRecordingsView } from './components/AudioRecordingsView';
-import { AuditLogsView } from './components/AuditLogsView';
 import { DataPortabilityModal } from './components/DataPortabilityModal';
-import { EducatorClassroomsView } from './components/EducatorClassroomsView';
 import { LessonsView } from './components/LessonsView';
 import { NotificationCenter } from './components/NotificationCenter';
 import { OverviewView } from './components/OverviewView';
-import { SentimentDashboardView } from './components/SentimentDashboardView';
-import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { SignInView } from './components/SignInView';
 import { UnitsView } from './components/UnitsView';
-import { UsersView } from './components/UsersView';
 import { VocabularyView } from './components/VocabularyView';
+
+const AchievementsView = lazy(() =>
+  import('./components/AchievementsView').then((m) => ({ default: m.AchievementsView }))
+);
+const AnalyticsDashboardView = lazy(() =>
+  import('./components/AnalyticsDashboardView').then((m) => ({ default: m.AnalyticsDashboardView }))
+);
+const AudioRecordingsView = lazy(() =>
+  import('./components/AudioRecordingsView').then((m) => ({ default: m.AudioRecordingsView }))
+);
+const AuditLogsView = lazy(() =>
+  import('./components/AuditLogsView').then((m) => ({ default: m.AuditLogsView }))
+);
+const EducatorClassroomsView = lazy(() =>
+  import('./components/EducatorClassroomsView').then((m) => ({ default: m.EducatorClassroomsView }))
+);
+const SentimentDashboardView = lazy(() =>
+  import('./components/SentimentDashboardView').then((m) => ({ default: m.SentimentDashboardView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const UsersView = lazy(() =>
+  import('./components/UsersView').then((m) => ({ default: m.UsersView }))
+);
 import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
   bulkDeleteActivities,
@@ -46,6 +63,7 @@ import {
   bulkUpdateActivityAudioPaths,
   bulkUpdateLessonFlashcardAudioPaths,
   bulkUpdateVocabularyAudioReferences,
+  clearAdminRoleCache,
   createAppNotification,
   createFirestoreDocument,
   DEFAULT_APP_SETTINGS,
@@ -59,6 +77,7 @@ import {
   fetchLumadSnapshot,
   fetchVocabularyEntries,
   importDatasetToFirestore,
+  isCurrentUserSuspended,
   markAllNotificationsRead,
   markNotificationRead,
   recordAuditLog,
@@ -236,6 +255,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
 
   const [emailVerified, setEmailVerified] = useState(false);
+  const [accountSuspended, setAccountSuspended] = useState(false);
   const [verificationSending, setVerificationSending] = useState(false);
   const [verificationRefreshing, setVerificationRefreshing] = useState(false);
 
@@ -272,35 +292,42 @@ export default function App() {
     let cancelled = false;
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       let role: AdminRole = 'learner';
+      let suspended = false;
       if (user) {
         try {
-          role = await Promise.race([
-            resolveAdminRole(user),
-            new Promise<AdminRole>((resolve) =>
+          const [resolvedRole, isSusp] = await Promise.race([
+            Promise.all([resolveAdminRole(user), isCurrentUserSuspended(user.uid)]),
+            new Promise<[AdminRole, boolean]>((resolve) =>
               setTimeout(() => {
-                resolve(
-                  user.email && user.email.toLowerCase() === 'marvinkentumando@gmail.com'
-                    ? 'admin'
-                    : 'learner'
-                );
+                const verifiedBootstrap =
+                  user.emailVerified === true &&
+                  Boolean(user.email) &&
+                  user.email!.toLowerCase() === 'marvinkentumando@gmail.com';
+                resolve([verifiedBootstrap ? 'admin' : 'learner', false]);
               }, 5000)
             ),
           ]);
+          role = resolvedRole;
+          suspended = isSusp;
         } catch {
-          role =
-            user.email && user.email.toLowerCase() === 'marvinkentumando@gmail.com'
-              ? 'admin'
-              : 'learner';
+          const verifiedBootstrap =
+            user.emailVerified === true &&
+            Boolean(user.email) &&
+            user.email!.toLowerCase() === 'marvinkentumando@gmail.com';
+          role = verifiedBootstrap ? 'admin' : 'learner';
         }
-        void Promise.all([
-          ensureUserDocument(user),
-          role === 'admin' ? ensureAdminBootstrap(user) : Promise.resolve(),
-        ]);
+        if (!suspended) {
+          void Promise.all([
+            role === 'learner' ? ensureUserDocument(user) : Promise.resolve(),
+            role === 'admin' ? ensureAdminBootstrap(user) : Promise.resolve(),
+          ]);
+        }
       }
       if (cancelled) return;
       setCurrentUser(user);
       setEmailVerified(Boolean(user?.emailVerified));
-      setAdminRole(role);
+      setAccountSuspended(suspended);
+      setAdminRole(suspended ? 'learner' : role);
       setPreviewRole(null);
       setAuthReady(true);
     });
@@ -784,9 +811,11 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    clearAdminRoleCache(currentUser?.uid);
     setDb(null);
     setPreviewRole(null);
     setAccountModalOpen(false);
+    setAccountSuspended(false);
     setAppSettings(DEFAULT_APP_SETTINGS);
     setNotifications([]);
     setNotificationsSyncNotice(null);
@@ -903,16 +932,26 @@ export default function App() {
     }
   };
 
-  const handleUpdateUserRole = async (userId: string, role: AdminRole, email: string) => {
+  const handleUpdateUserRole = async (
+    userId: string,
+    role: AdminRole,
+    email: string,
+    status?: 'active' | 'suspended'
+  ) => {
     try {
-      await setUserRole(userId, role, email);
+      await setUserRole(userId, role, email, status);
+      if (status && db?.users.some((u) => u.userId === userId)) {
+        await updateFirestoreDocument('users', userId, { status }).catch(() => {});
+      }
       setAdminRoles((prev) => ({ ...prev, [userId]: role }));
       setAdminRecords((prev) => {
         const idx = prev.findIndex((r) => r.userId === userId);
+        const existingStatus = idx >= 0 ? prev[idx].status : 'active';
         const updated: AdminRecord = {
           userId,
           role,
           email,
+          status: status ?? existingStatus ?? 'active',
           updatedAt: new Date().toISOString(),
         };
         if (idx >= 0) {
@@ -926,14 +965,18 @@ export default function App() {
         action: 'role_change',
         collection: 'admins',
         targetId: userId,
-        summary: `Changed role for ${email || userId} to ${role}`,
-        notificationTitle: 'User role updated',
-        notificationMessage: `${email || userId} assigned role: ${role}`,
+        summary: `Updated ${email || userId} to role ${role}${status ? ` (${status})` : ''}`,
+        notificationTitle: 'User access updated',
+        notificationMessage: `${email || userId} assigned role: ${role}${status ? ` · status: ${status}` : ''}`,
         category: 'security',
         targetSection: 'users',
-        details: { email, newRole: role },
+        details: { email, newRole: role, ...(status ? { status } : {}) },
       });
-      showToast(`Role for ${email || userId} updated to ${role}.`);
+      showToast(
+        status === 'suspended'
+          ? `Account ${email || userId} suspended.`
+          : `Role for ${email || userId} updated to ${role}.`
+      );
     } catch (err) {
       const parsed = parseErrorMessage(err);
       setError(parsed.message);
@@ -1374,7 +1417,7 @@ export default function App() {
 
   const educatorScopedDb = useMemo<LumadDatabase | null>(() => {
     if (!db) return null;
-    if (adminRole !== 'educator') return db;
+    if (activeRole !== 'educator') return db;
 
     const uid = currentUser?.uid ?? '';
     const email = (currentUser?.email ?? '').trim().toLowerCase();
@@ -1390,7 +1433,7 @@ export default function App() {
       users: db.users.filter((u) => enrolledIds.has(u.userId)),
       user_progress: db.user_progress.filter((p) => enrolledIds.has(p.userId)),
     };
-  }, [db, adminRole, currentUser]);
+  }, [db, activeRole, currentUser]);
 
   const isEmptyDatabase =
     db !== null &&
@@ -1400,6 +1443,35 @@ export default function App() {
     db.learning_activities.length === 0 &&
     db.vocabulary.length === 0 &&
     db.achievements.length === 0;
+
+  if (currentUser && accountSuspended) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-cream-bg p-4">
+        <div className="brand-modal w-full max-w-md p-8 text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-[20px] border border-semantic-red/30 bg-semantic-red/10 text-semantic-red-dark">
+            <ShieldAlert className="h-7 w-7" aria-hidden="true" />
+          </div>
+          <h1 className="mt-5 font-display text-2xl font-bold text-cream-text">
+            Account Suspended
+          </h1>
+          <p className="mt-2 text-xs font-semibold text-cream-text2 truncate" title={currentUser.email ?? ''}>
+            {currentUser.email}
+          </p>
+          <p className="mt-4 text-sm leading-relaxed text-cream-text2">
+            Your Lumad Lingua account has been suspended by an administrator. Contact your program
+            coordinator if you believe this is in error.
+          </p>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="brand-btn-secondary mt-6 w-full py-2.5 text-sm font-bold"
+          >
+            Sign out
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (currentUser && adminRole === 'learner') {
     return (
@@ -1672,11 +1744,23 @@ export default function App() {
             </div>
           ) : (
             db && (
-              <>
+              <Suspense
+                fallback={
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                      {[1, 2, 3, 4].map((i) => (
+                        <div key={i} className="brand-card h-28 animate-pulse" />
+                      ))}
+                    </div>
+                    <div className="brand-card h-80 animate-pulse" />
+                  </div>
+                }
+              >
                 {activeSection === 'overview' && (
                   <OverviewView
                     db={educatorScopedDb ?? db}
                     adminRole={activeRole}
+                    adminRoles={adminRoles}
                     onNavigate={handleNavigate}
                   />
                 )}
@@ -1688,19 +1772,20 @@ export default function App() {
                     initialFocusUserId={analyticsFocusUserId}
                     onClearFocusUser={() => setAnalyticsFocusUserId(undefined)}
                     onNavigate={handleNavigate}
+                    onNotify={showToast}
                   />
                 )}
 
                 {activeSection === 'classrooms' && (
                   <EducatorClassroomsView
                     classrooms={(educatorScopedDb ?? db).classrooms}
-                    users={db.users}
+                    users={(isEducatorView ? educatorScopedDb : db)!.users}
                     units={db.learning_units}
                     lessons={db.lessons}
                     progressList={(educatorScopedDb ?? db).user_progress}
                     currentUserEmail={currentUser?.email}
                     currentUserUid={currentUser?.uid}
-                    restrictToOwned={adminRole === 'educator'}
+                    restrictToOwned={isEducatorView}
                     onCreate={(classroom: Classroom) =>
                       handleCreate('classrooms', classroom, 'Classroom')
                     }
@@ -1709,6 +1794,7 @@ export default function App() {
                     }
                     onDelete={(id) => handleDelete('classrooms', id, 'Classroom')}
                     onInspectProgress={(userId) => handleNavigate('analytics_dashboard', userId)}
+                    onNotify={showToast}
                   />
                 )}
 
@@ -1734,6 +1820,7 @@ export default function App() {
                     onDeleteAdminOnly={handleDeleteAdminOnly}
                     onSendPasswordReset={handleAdminSendUserPasswordReset}
                     onInspectProgress={(userId) => handleNavigate('analytics_dashboard', userId)}
+                    onNotify={showToast}
                   />
                 )}
 
@@ -1773,6 +1860,7 @@ export default function App() {
                     onImportFlashcards={handleBulkImportFlashcards}
                     onDeleteAll={handleBulkDeleteLessons}
                     onImportLessons={handleBulkImportLessons}
+                    onNotify={showToast}
                   />
                 )}
 
@@ -1811,6 +1899,7 @@ export default function App() {
                     onDelete={(id) => handleDelete('vocabulary', id, 'Vocabulary entry')}
                     onBulkImport={handleBulkImportVocabulary}
                     onDeleteAll={handleBulkDeleteVocabulary}
+                    onNotify={showToast}
                   />
                 )}
 
@@ -1933,9 +2022,10 @@ export default function App() {
                     loading={auditLogsLoading}
                     syncError={auditSyncError}
                     onRefresh={() => void handleRefreshAuditLogs()}
+                    onNotify={showToast}
                   />
                 )}
-              </>
+              </Suspense>
             )
           )}
         </main>
@@ -1949,6 +2039,7 @@ export default function App() {
           onClose={() => setPortabilityOpen(false)}
           onImport={handleImport}
           onResetSeed={handleResetSeed}
+          onNotify={showToast}
         />
       )}
 

@@ -9,6 +9,7 @@ interface DataPortabilityModalProps {
   onClose: () => void;
   onImport: (data: LumadDatabase) => Promise<void>;
   onResetSeed: () => Promise<void>;
+  onNotify?: (message: string) => void;
 }
 
 export function DataPortabilityModal({
@@ -18,6 +19,7 @@ export function DataPortabilityModal({
   onClose,
   onImport,
   onResetSeed,
+  onNotify,
 }: DataPortabilityModalProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,6 +41,7 @@ export function DataPortabilityModal({
     URL.revokeObjectURL(url);
     setSuccessMsg('JSON backup downloaded.');
     setError(null);
+    onNotify?.('Full Lumad Lingua JSON backup downloaded.');
   };
 
   const handleFileImport = async (e: ChangeEvent<HTMLInputElement>) => {

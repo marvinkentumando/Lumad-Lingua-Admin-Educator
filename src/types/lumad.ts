@@ -22,6 +22,7 @@ export interface LearnerUser {
   streakDays: number;
   currentUnitId: string;
   currentLessonId: string;
+  status?: 'active' | 'suspended';
 }
 
 export interface LearningUnit {
@@ -202,6 +203,7 @@ export interface AdminRecord {
   userId: string;
   role: AdminRole;
   email: string;
+  status?: 'active' | 'suspended';
   updatedAt?: string;
 }
 
