@@ -37,6 +37,11 @@ import { parseActivitiesCsv } from '../src/lib/csvActivities.ts';
 import { sanitizeCsvCell, toCsvRow } from '../src/lib/csvExport.ts';
 import { parseFlashcardsCsv } from '../src/lib/csvFlashcards.ts';
 import { resolveLessonFlashcards } from '../src/lib/lessonFlashcards.ts';
+import {
+  buildAdminTempCredentialsEmail,
+  buildPasswordResetEmail,
+  buildVerificationEmail,
+} from '../src/lib/emailTemplates.ts';
 import type { LumadDatabase } from '../src/types/lumad.ts';
 
 test('classifyLanguage classifies pure Mansaka, Mixed Mansaka, and rejects non-Mansaka', () => {
@@ -670,6 +675,53 @@ test('buildLearningAnalytics scopes learnerRows completions, stars, and mastery 
   assert.equal(unit2.learnerRows[0].subPerfectCount, 1);
   assert.equal(unit2.learnerRows[0].overallMasteryPercentage, 50);
 });
+
+test('emailTemplates render Lumad Lingua branding, clear instructions, expiry notices, and escape unsafe input', () => {
+  const verify = buildVerificationEmail({
+    recipientName: 'Bae <script>alert(1)</script>',
+    email: 'bae@example.com',
+    verifyUrl: 'https://lumadlingua.app/?mode=verifyEmail&oobCode=abc123',
+    expiresInLabel: '24 hours',
+    logoSrc: 'cid:lumad-lingua-logo',
+  });
+  assert.ok(verify.subject.includes('Lumad Lingua'));
+  assert.ok(verify.html.includes('#1B3B20'));
+  assert.ok(verify.html.includes('#D4A000'));
+  assert.ok(verify.html.includes('#FDFCF9'));
+  assert.ok(verify.html.includes('LUMAD LINGUA'));
+  assert.ok(verify.html.includes('cid:lumad-lingua-logo'));
+  assert.ok(verify.html.includes('24 hours'));
+  assert.ok(!verify.html.includes('<script>alert(1)</script>'));
+  assert.ok(verify.html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(verify.text.includes('Verify Email Address') || verify.text.includes('Action Link:'));
+
+  const tempCreds = buildAdminTempCredentialsEmail({
+    recipientName: 'Teacher Maria',
+    email: 'maria@example.com',
+    roleLabel: 'Educator',
+    tempPassword: 'TempPass!23498',
+    expiresAtLabel: 'Nov 30, 2026, 8:00 AM',
+    loginUrl: 'https://lumadlingua.app',
+    verifyUrl: 'https://lumadlingua.app/?mode=verifyEmail&oobCode=xyz',
+    logoSrc: 'https://lumadlingua.app/assets/aistudio/Untitled_Design__4__64ed2115.png',
+  });
+  assert.ok(tempCreds.html.includes('TempPass!23498'));
+  assert.ok(tempCreds.html.includes('Educator'));
+  assert.ok(tempCreds.html.includes('Nov 30, 2026, 8:00 AM'));
+  assert.ok(tempCreds.html.includes('required to set a new personal password'));
+  assert.ok(tempCreds.text.includes('One-Time Temporary Password: TempPass!23498'));
+
+  const reset = buildPasswordResetEmail({
+    email: 'user@example.com',
+    resetUrl: 'javascript:alert(1)',
+    logoSrc: 'javascript:alert(2)',
+  });
+  assert.ok(!reset.html.includes('javascript:alert(1)'));
+  assert.ok(!reset.html.includes('javascript:alert(2)'));
+  assert.ok(reset.html.includes('expires in 1 hour'));
+  assert.ok(reset.html.includes('used once'));
+});
+
 
 
 

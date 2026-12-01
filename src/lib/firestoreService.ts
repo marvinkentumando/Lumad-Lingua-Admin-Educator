@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   addDoc,
+  arrayRemove,
   arrayUnion,
   collection,
   deleteDoc,
@@ -302,6 +303,9 @@ function mapUserDoc(id: string, data: DocumentData): LearnerUser {
     currentUnitId: normalizeString(data.currentUnitId),
     currentLessonId: normalizeString(data.currentLessonId),
     status: data.status === 'suspended' ? 'suspended' : 'active',
+    mustChangePassword: data.mustChangePassword === true,
+    tempPasswordExpiresAt:
+      typeof data.tempPasswordExpiresAt === 'string' ? data.tempPasswordExpiresAt : undefined,
   };
 }
 
@@ -1878,8 +1882,50 @@ function mapAdminDoc(id: string, data: DocumentData): AdminRecord {
     role: normalizedRole,
     email: typeof data.email === 'string' ? data.email : '',
     status: data.status === 'suspended' ? 'suspended' : 'active',
+    mustChangePassword: data.mustChangePassword === true,
+    tempPasswordExpiresAt:
+      typeof data.tempPasswordExpiresAt === 'string' ? data.tempPasswordExpiresAt : undefined,
     updatedAt,
   };
+}
+
+export async function fetchFirstLoginState(uid: string): Promise<{
+  mustChangePassword: boolean;
+  tempPasswordExpiresAt?: string;
+}> {
+  if (!uid) return { mustChangePassword: false };
+  try {
+    const [adminSnap, userSnap] = await Promise.all([
+      getDoc(doc(db, 'admins', uid)).catch(() => null),
+      getDoc(doc(db, 'users', uid)).catch(() => null),
+    ]);
+    const adminData = adminSnap?.exists() ? adminSnap.data() : undefined;
+    const userData = userSnap?.exists() ? userSnap.data() : undefined;
+    const mustChangePassword =
+      adminData?.mustChangePassword === true || userData?.mustChangePassword === true;
+    const tempPasswordExpiresAt =
+      typeof adminData?.tempPasswordExpiresAt === 'string'
+        ? adminData.tempPasswordExpiresAt
+        : typeof userData?.tempPasswordExpiresAt === 'string'
+          ? userData.tempPasswordExpiresAt
+          : undefined;
+    return { mustChangePassword, tempPasswordExpiresAt };
+  } catch {
+    return { mustChangePassword: false };
+  }
+}
+
+export async function clearMustChangePassword(uid: string): Promise<void> {
+  if (!uid) return;
+  const patch = {
+    mustChangePassword: false,
+    tempPasswordExpiresAt: null,
+    updatedAt: serverTimestamp(),
+  };
+  await Promise.all([
+    updateDoc(doc(db, 'admins', uid), patch).catch(() => {}),
+    updateDoc(doc(db, 'users', uid), patch).catch(() => {}),
+  ]);
 }
 
 export function subscribeToAdminRecords(
@@ -2463,6 +2509,16 @@ function mapNotificationDoc(id: string, data: DocumentData): AppNotification {
         ? (data.targetSection as AppNotification['targetSection'])
         : undefined,
     actorEmail: typeof data.actorEmail === 'string' ? data.actorEmail : undefined,
+    recipientRoles: Array.isArray(data.recipientRoles)
+      ? (data.recipientRoles.filter(
+          (r): r is AdminRole => r === 'admin' || r === 'educator' || r === 'learner'
+        ) as AdminRole[])
+      : undefined,
+    recipientUid: typeof data.recipientUid === 'string' ? data.recipientUid : undefined,
+    source:
+      data.source === 'sse' || data.source === 'cron' || data.source === 'firestore'
+        ? data.source
+        : 'firestore',
     readBy: normalizeStringArray(data.readBy),
     createdAt,
   };
@@ -2494,17 +2550,23 @@ export async function createAppNotification(input: {
   category: NotificationCategory;
   targetSection?: AppNotification['targetSection'];
   actorEmail?: string;
+  recipientRoles?: AdminRole[];
+  recipientUid?: string;
 }): Promise<AppNotification> {
   const createdAt = new Date().toISOString();
   const actorEmail = input.actorEmail ?? auth.currentUser?.email ?? undefined;
-  const uid = auth.currentUser?.uid;
   const payload = {
     title: input.title.trim(),
     message: input.message.trim(),
     category: input.category,
     ...(input.targetSection ? { targetSection: input.targetSection } : {}),
     ...(actorEmail ? { actorEmail } : {}),
-    readBy: uid ? [uid] : [],
+    ...(input.recipientRoles && input.recipientRoles.length > 0
+      ? { recipientRoles: input.recipientRoles }
+      : {}),
+    ...(input.recipientUid ? { recipientUid: input.recipientUid } : {}),
+    source: 'firestore' as const,
+    readBy: [] as string[],
     createdAt,
   };
   try {
@@ -2520,6 +2582,17 @@ export async function markNotificationRead(notificationId: string, uid: string):
   try {
     await updateDoc(doc(db, 'notifications', notificationId), {
       readBy: arrayUnion(uid),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);
+  }
+}
+
+export async function markNotificationUnread(notificationId: string, uid: string): Promise<void> {
+  if (!notificationId || !uid) return;
+  try {
+    await updateDoc(doc(db, 'notifications', notificationId), {
+      readBy: arrayRemove(uid),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);
@@ -2564,7 +2637,11 @@ function mapAuditLogDoc(id: string, data: DocumentData): AuditLogEntry {
     rawAction === 'bulk_delete' ||
     rawAction === 'settings_update' ||
     rawAction === 'seed_reset' ||
-    rawAction === 'auth_action'
+    rawAction === 'auth_action' ||
+    rawAction === 'login' ||
+    rawAction === 'logout' ||
+    rawAction === 'register' ||
+    rawAction === 'sentiment_action'
       ? rawAction
       : 'update';
 
@@ -2579,8 +2656,10 @@ function mapAuditLogDoc(id: string, data: DocumentData): AuditLogEntry {
     targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
     summary: normalizeString(data.summary),
     actorUid: normalizeString(data.actorUid),
+    actorName: typeof data.actorName === 'string' && data.actorName.trim() ? data.actorName.trim() : undefined,
     actorEmail: normalizeString(data.actorEmail, 'unknown'),
     actorRole,
+    status: data.status === 'failed' ? 'failed' : 'success',
     details:
       data.details && typeof data.details === 'object' && !Array.isArray(data.details)
         ? (data.details as Record<string, unknown>)
@@ -2625,19 +2704,28 @@ export async function recordAuditLog(input: {
   targetId?: string;
   summary: string;
   actorRole: AdminRole;
+  actorName?: string;
+  status?: 'success' | 'failed';
   details?: Record<string, unknown>;
 }): Promise<AuditLogEntry> {
   const createdAt = new Date().toISOString();
   const actorUid = auth.currentUser?.uid ?? 'unknown';
   const actorEmail = auth.currentUser?.email ?? 'unknown';
+  const actorName =
+    input.actorName?.trim() ||
+    auth.currentUser?.displayName?.trim() ||
+    (actorEmail !== 'unknown' ? actorEmail.split('@')[0] : 'System User');
+  const status: 'success' | 'failed' = input.status === 'failed' ? 'failed' : 'success';
   const payload = {
     action: input.action,
     collection: input.collection,
     ...(input.targetId ? { targetId: input.targetId } : {}),
     summary: input.summary,
     actorUid,
+    actorName,
     actorEmail,
     actorRole: input.actorRole,
+    status,
     ...(input.details ? { details: input.details } : {}),
     createdAt,
   };

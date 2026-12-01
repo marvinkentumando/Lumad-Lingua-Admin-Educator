@@ -10,7 +10,7 @@ import {
   SlidersHorizontal,
   Upload,
 } from 'lucide-react';
-import type { AuditActionType, AuditLogEntry } from '../types/lumad';
+import type { AdminRole, AuditActionType, AuditLogEntry } from '../types/lumad';
 import { toCsvRow } from '../lib/csvExport';
 import { TableRowsSkeleton } from './SkeletonLoaders';
 
@@ -32,21 +32,29 @@ const ACTION_LABELS: Record<AuditActionType, string> = {
   settings_update: 'Settings Update',
   seed_reset: 'Seed / Reset',
   auth_action: 'Auth & Security',
+  login: 'Sign In',
+  logout: 'Sign Out',
+  register: 'Registration',
+  sentiment_action: 'Sentiment Analysis',
 };
 
 function getActionBadgeClasses(action: AuditActionType): string {
   switch (action) {
     case 'create':
     case 'bulk_import':
+    case 'register':
       return 'bg-semantic-green/12 text-semantic-green-dark border-semantic-green/30';
     case 'delete':
     case 'bulk_delete':
       return 'bg-semantic-red/12 text-semantic-red-dark border-semantic-red/30';
     case 'role_change':
     case 'auth_action':
+    case 'login':
+    case 'logout':
       return 'bg-gold-500/15 text-gold-900 border-gold-400/50';
     case 'settings_update':
     case 'seed_reset':
+    case 'sentiment_action':
       return 'bg-forest-500/12 text-forest-800 border-forest-400/40';
     case 'update':
     default:
@@ -63,6 +71,8 @@ export function AuditLogsView({
 }: AuditLogsViewProps) {
   const [search, setSearch] = useState('');
   const [actionFilter, setActionFilter] = useState<'all' | AuditActionType>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | AdminRole>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'success' | 'failed'>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const stats = useMemo(() => {
@@ -82,6 +92,9 @@ export function AuditLogsView({
       if (
         log.action === 'role_change' ||
         log.action === 'auth_action' ||
+        log.action === 'login' ||
+        log.action === 'logout' ||
+        log.action === 'register' ||
         log.action === 'settings_update'
       ) {
         security += 1;
@@ -97,22 +110,27 @@ export function AuditLogsView({
     const q = search.trim().toLowerCase();
     return logs.filter((entry) => {
       if (actionFilter !== 'all' && entry.action !== actionFilter) return false;
+      if (roleFilter !== 'all' && entry.actorRole !== roleFilter) return false;
+      const entryStatus = entry.status ?? 'success';
+      if (statusFilter !== 'all' && entryStatus !== statusFilter) return false;
       if (!q) return true;
       return (
         entry.summary.toLowerCase().includes(q) ||
+        (entry.actorName ?? '').toLowerCase().includes(q) ||
         entry.actorEmail.toLowerCase().includes(q) ||
+        entry.actorUid.toLowerCase().includes(q) ||
         entry.collection.toLowerCase().includes(q) ||
         (entry.targetId ?? '').toLowerCase().includes(q)
       );
     });
-  }, [logs, actionFilter, search]);
+  }, [logs, actionFilter, roleFilter, statusFilter, search]);
 
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 25;
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, actionFilter]);
+  }, [search, actionFilter, roleFilter, statusFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
   const paginatedLogs = useMemo(() => {
@@ -121,16 +139,30 @@ export function AuditLogsView({
   }, [filteredLogs, currentPage, pageSize]);
 
   const handleExportCsv = () => {
-    const headers = ['Timestamp', 'Action', 'Collection', 'Target ID', 'Actor Email', 'Actor Role', 'Summary'];
+    const headers = [
+      'Timestamp',
+      'Action',
+      'Status',
+      'Module / Collection',
+      'Target ID',
+      'Actor Name',
+      'Actor Email',
+      'Actor UID',
+      'Actor Role',
+      'Summary',
+    ];
     const lines = [
       headers.join(','),
       ...filteredLogs.map((l) =>
         toCsvRow([
           l.createdAt,
           ACTION_LABELS[l.action],
+          l.status ?? 'success',
           l.collection,
           l.targetId ?? '',
+          l.actorName ?? '',
           l.actorEmail,
+          l.actorUid,
           l.actorRole,
           l.summary,
         ])
@@ -227,7 +259,7 @@ export function AuditLogsView({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search by admin email, summary, or target ID..."
+                placeholder="Search by user name, email, module, or summary..."
                 className="brand-input w-full py-2 pl-9 pr-3 text-xs"
               />
             </div>
@@ -244,6 +276,29 @@ export function AuditLogsView({
                   {ACTION_LABELS[key]}
                 </option>
               ))}
+            </select>
+
+            <select
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value as 'all' | AdminRole)}
+              aria-label="Filter audit logs by role"
+              className="brand-input px-3 py-2 text-xs font-semibold"
+            >
+              <option value="all">All Roles</option>
+              <option value="admin">Admin</option>
+              <option value="educator">Educator</option>
+              <option value="learner">Learner</option>
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | 'success' | 'failed')}
+              aria-label="Filter audit logs by status"
+              className="brand-input px-3 py-2 text-xs font-semibold"
+            >
+              <option value="all">All Statuses</option>
+              <option value="success">Success</option>
+              <option value="failed">Failed</option>
             </select>
           </div>
 
@@ -278,29 +333,29 @@ export function AuditLogsView({
               <tr className="border-b border-cream-border bg-cream-tint/60 text-[11px] font-extrabold uppercase tracking-[0.8px] text-cream-text2">
                 <th className="px-4 py-3">Timestamp</th>
                 <th className="px-4 py-3">Action</th>
-                <th className="px-4 py-3">Collection / Scope</th>
-                <th className="px-4 py-3">Summary</th>
-                <th className="px-4 py-3">Actor</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Module / Scope</th>
+                <th className="px-4 py-3">Description</th>
+                <th className="px-4 py-3">User &amp; Role</th>
                 <th className="px-4 py-3 text-right">Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-cream-border/60">
               {loading && filteredLogs.length === 0 ? (
-                <TableRowsSkeleton rows={6} cols={6} />
+                <TableRowsSkeleton rows={6} cols={7} />
               ) : filteredLogs.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
+                  <td colSpan={7} className="px-4 py-12 text-center text-sm text-cream-text2">
                     No audit events match your filters yet.
                   </td>
                 </tr>
               ) : (
                 paginatedLogs.map((entry) => {
                   const isExpanded = expandedId === entry.id;
+                  const entryStatus = entry.status ?? 'success';
                   return (
                     <Fragment key={entry.id}>
-                      <tr
-                        className="transition-colors hover:bg-gold-50/70"
-                      >
+                      <tr className="transition-colors hover:bg-gold-50/70">
                         <td className="px-4 py-3 whitespace-nowrap font-mono text-[11px] text-cream-text2">
                           {new Date(entry.createdAt).toLocaleString()}
                         </td>
@@ -313,6 +368,17 @@ export function AuditLogsView({
                             {ACTION_LABELS[entry.action]}
                           </span>
                         </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center rounded-[10px] border px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
+                              entryStatus === 'failed'
+                                ? 'border-semantic-red/30 bg-semantic-red/12 text-semantic-red-dark'
+                                : 'border-semantic-green/30 bg-semantic-green/12 text-semantic-green-dark'
+                            }`}
+                          >
+                            {entryStatus}
+                          </span>
+                        </td>
                         <td className="px-4 py-3 whitespace-nowrap font-mono text-[11px] font-semibold text-cream-text">
                           {entry.collection}
                           {entry.targetId ? ` / ${entry.targetId}` : ''}
@@ -321,7 +387,12 @@ export function AuditLogsView({
                           {entry.summary}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
-                          <div className="font-semibold text-cream-text">{entry.actorEmail}</div>
+                          <div className="font-semibold text-cream-text">
+                            {entry.actorName || entry.actorEmail}
+                          </div>
+                          {entry.actorName && entry.actorName !== entry.actorEmail && (
+                            <div className="text-[11px] text-cream-text2">{entry.actorEmail}</div>
+                          )}
                           <div className="text-[10px] uppercase tracking-wider text-cream-text3">
                             {entry.actorRole}
                           </div>
@@ -343,7 +414,7 @@ export function AuditLogsView({
                       </tr>
                       {isExpanded && (
                         <tr key={`${entry.id}_details`} className="bg-cream-tint/40">
-                          <td colSpan={6} className="px-5 py-3 text-xs">
+                          <td colSpan={7} className="px-5 py-3 text-xs">
                             <div className="flex flex-wrap gap-x-6 gap-y-2 text-cream-text2">
                               <span>
                                 <strong className="text-cream-text">Event ID:</strong>{' '}

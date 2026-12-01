@@ -16,7 +16,9 @@ import {
 import { Database, MailCheck, Menu, RefreshCw, ShieldAlert } from 'lucide-react';
 import { AccountModal } from './components/AccountModal';
 import { ActivitiesView } from './components/ActivitiesView';
+import { AuthActionView, type PendingAuthAction } from './components/AuthActionView';
 import { DataPortabilityModal } from './components/DataPortabilityModal';
+import { ForcePasswordChangeView } from './components/ForcePasswordChangeView';
 import { LessonsView } from './components/LessonsView';
 import { NotificationCenter } from './components/NotificationCenter';
 import { OverviewView } from './components/OverviewView';
@@ -49,6 +51,13 @@ const SettingsView = lazy(() =>
 const UsersView = lazy(() =>
   import('./components/UsersView').then((m) => ({ default: m.UsersView }))
 );
+import {
+  adminProvisionUser,
+  requestBrandedEmailVerification,
+  requestBrandedPasswordReset,
+  subscribeNotificationStream,
+  type ProvisionUserInput,
+} from './lib/authService';
 import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
   bulkDeleteActivities,
@@ -64,6 +73,7 @@ import {
   bulkUpdateLessonFlashcardAudioPaths,
   bulkUpdateVocabularyAudioReferences,
   clearAdminRoleCache,
+  clearMustChangePassword,
   createAppNotification,
   createFirestoreDocument,
   DEFAULT_APP_SETTINGS,
@@ -74,12 +84,14 @@ import {
   fetchAdminRecords,
   fetchAppSettings,
   fetchAuditLogs,
+  fetchFirstLoginState,
   fetchLumadSnapshot,
   fetchVocabularyEntries,
   importDatasetToFirestore,
   isCurrentUserSuspended,
   markAllNotificationsRead,
   markNotificationRead,
+  markNotificationUnread,
   recordAuditLog,
   resolveAdminRole,
   saveAppSettings,
@@ -229,6 +241,20 @@ function formatAuthError(err: unknown): string {
   }
 }
 
+function parsePendingAuthActionFromUrl(): PendingAuthAction | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get('mode');
+  const oobCode = params.get('oobCode')?.trim();
+  if (
+    oobCode &&
+    (mode === 'verifyEmail' || mode === 'resetPassword' || mode === 'recoverEmail')
+  ) {
+    return { mode, oobCode };
+  }
+  return null;
+}
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -254,20 +280,41 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  const [pendingAuthAction, setPendingAuthAction] = useState<PendingAuthAction | null>(() =>
+    parsePendingAuthActionFromUrl()
+  );
+  const recentPasswordResetEmailRef = useRef<string | null>(null);
+
   const [emailVerified, setEmailVerified] = useState(false);
   const [accountSuspended, setAccountSuspended] = useState(false);
+  const [firstLoginState, setFirstLoginState] = useState<{
+    mustChangePassword: boolean;
+    tempPasswordExpiresAt?: string;
+  } | null>(null);
   const [verificationSending, setVerificationSending] = useState(false);
   const [verificationRefreshing, setVerificationRefreshing] = useState(false);
 
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [sseNotifications, setSseNotifications] = useState<AppNotification[]>([]);
   const [notificationsSyncNotice, setNotificationsSyncNotice] = useState<string | null>(null);
   const [locallyReadIds, setLocallyReadIds] = useState<Set<string>>(() => new Set());
+  const [locallyUnreadIds, setLocallyUnreadIds] = useState<Set<string>>(() => new Set());
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditLogsLoading, setAuditLogsLoading] = useState(false);
   const [auditSyncError, setAuditSyncError] = useState<string | null>(null);
 
   const activeRole: AdminRole = adminRole === 'admin' && previewRole ? previewRole : adminRole;
   const isEducatorView = activeRole === 'educator';
+  const isPasswordProviderUser = Boolean(
+    currentUser?.providerData.some((p) => p.providerId === 'password')
+  );
+  const requiresEmailVerificationGate = Boolean(
+    currentUser &&
+      adminRole !== 'learner' &&
+      !emailVerified &&
+      isPasswordProviderUser &&
+      !firstLoginState?.mustChangePassword
+  );
 
   const showToast = useCallback((message: string) => {
     if (toastTimerRef.current !== null) {
@@ -293,22 +340,32 @@ export default function App() {
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       let role: AdminRole = 'learner';
       let suspended = false;
+      let nextFirstLogin: { mustChangePassword: boolean; tempPasswordExpiresAt?: string } = {
+        mustChangePassword: false,
+      };
       if (user) {
         try {
-          const [resolvedRole, isSusp] = await Promise.race([
-            Promise.all([resolveAdminRole(user), isCurrentUserSuspended(user.uid)]),
-            new Promise<[AdminRole, boolean]>((resolve) =>
+          const [resolvedRole, isSusp, firstLogin] = await Promise.race([
+            Promise.all([
+              resolveAdminRole(user),
+              isCurrentUserSuspended(user.uid),
+              fetchFirstLoginState(user.uid),
+            ]),
+            new Promise<
+              [AdminRole, boolean, { mustChangePassword: boolean; tempPasswordExpiresAt?: string }]
+            >((resolve) =>
               setTimeout(() => {
                 const verifiedBootstrap =
                   user.emailVerified === true &&
                   Boolean(user.email) &&
                   user.email!.toLowerCase() === 'marvinkentumando@gmail.com';
-                resolve([verifiedBootstrap ? 'admin' : 'learner', false]);
+                resolve([verifiedBootstrap ? 'admin' : 'learner', false, { mustChangePassword: false }]);
               }, 5000)
             ),
           ]);
           role = resolvedRole;
           suspended = isSusp;
+          nextFirstLogin = firstLogin;
         } catch {
           const verifiedBootstrap =
             user.emailVerified === true &&
@@ -316,17 +373,51 @@ export default function App() {
             user.email!.toLowerCase() === 'marvinkentumando@gmail.com';
           role = verifiedBootstrap ? 'admin' : 'learner';
         }
+
+        if (
+          nextFirstLogin.mustChangePassword &&
+          recentPasswordResetEmailRef.current &&
+          user.email?.toLowerCase() === recentPasswordResetEmailRef.current
+        ) {
+          recentPasswordResetEmailRef.current = null;
+          await clearMustChangePassword(user.uid).catch(() => {});
+          nextFirstLogin = { mustChangePassword: false };
+        }
+
         if (!suspended) {
           void Promise.all([
             role === 'learner' ? ensureUserDocument(user) : Promise.resolve(),
             role === 'admin' ? ensureAdminBootstrap(user) : Promise.resolve(),
           ]);
+
+          try {
+            const loggedUid = sessionStorage.getItem('lumad_session_logged_uid');
+            if (loggedUid !== user.uid) {
+              sessionStorage.setItem('lumad_session_logged_uid', user.uid);
+              void recordAuditLog({
+                action: 'login',
+                collection: 'auth_sessions',
+                targetId: user.uid,
+                summary: `Signed in (${user.email ?? user.uid}) as ${role}`,
+                actorRole: role,
+                actorName: user.displayName ?? undefined,
+                status: 'success',
+                details: {
+                  emailVerified: user.emailVerified,
+                  providers: user.providerData.map((p) => p.providerId),
+                },
+              }).catch(() => {});
+            }
+          } catch {
+            // Ignore sessionStorage errors
+          }
         }
       }
       if (cancelled) return;
       setCurrentUser(user);
       setEmailVerified(Boolean(user?.emailVerified));
       setAccountSuspended(suspended);
+      setFirstLoginState(user ? nextFirstLogin : null);
       setAdminRole(suspended ? 'learner' : role);
       setPreviewRole(null);
       setAuthReady(true);
@@ -345,7 +436,13 @@ export default function App() {
 
   useEffect(() => {
     if (!authReady) return;
-    if (!currentUser || adminRole === 'learner') {
+    if (
+      !currentUser ||
+      adminRole === 'learner' ||
+      accountSuspended ||
+      firstLoginState?.mustChangePassword ||
+      requiresEmailVerificationGate
+    ) {
       setLoading(false);
       setError(null);
       setPermissionBlocked(false);
@@ -414,19 +511,40 @@ export default function App() {
         const parsed = parseErrorMessage(err);
         setNotificationsSyncNotice(
           parsed.isPermissionError
-            ? 'Firestore rules restrict notifications sync; showing session alerts.'
+            ? 'Firestore rules restrict notifications sync; showing session & real-time alerts.'
             : parsed.message
         );
       }
     );
+
+    const unsubSse = subscribeNotificationStream((incoming) => {
+      if (incoming.length === 0) return;
+      setSseNotifications((prev) => {
+        const byId = new Map(prev.map((n) => [n.id, n]));
+        for (const item of incoming) {
+          byId.set(item.id, item);
+        }
+        return Array.from(byId.values())
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+          .slice(0, 40);
+      });
+    });
 
     return () => {
       unsubscribe();
       unsubAdmins();
       unsubSettings();
       unsubNotifications();
+      unsubSse();
     };
-  }, [authReady, currentUser, adminRole]);
+  }, [
+    authReady,
+    currentUser,
+    adminRole,
+    accountSuspended,
+    firstLoginState?.mustChangePassword,
+    requiresEmailVerificationGate,
+  ]);
 
   useEffect(() => {
     if (!authReady || !currentUser || activeRole !== 'admin' || activeSection !== 'audit_logs') {
@@ -492,12 +610,20 @@ export default function App() {
       notificationMessage: string;
       category: NotificationCategory;
       targetSection?: NavSection;
+      status?: 'success' | 'failed';
+      recipientRoles?: AdminRole[];
+      recipientUid?: string;
+      skipNotification?: boolean;
       details?: Record<string, unknown>;
     }) => {
       if (!currentUser) return;
       const actorRoleForLog = activeRole;
       const actorEmailForLog = currentUser.email ?? 'unknown';
       const actorUidForLog = currentUser.uid;
+      const actorNameForLog =
+        currentUser.displayName?.trim() ||
+        (actorEmailForLog !== 'unknown' ? actorEmailForLog.split('@')[0] : 'Staff User');
+      const statusForLog = params.status ?? 'success';
 
       void recordAuditLog({
         action: params.action,
@@ -505,6 +631,8 @@ export default function App() {
         targetId: params.targetId,
         summary: params.summary,
         actorRole: actorRoleForLog,
+        actorName: actorNameForLog,
+        status: statusForLog,
         details: params.details,
       }).catch(() => {
         const localEntry: AuditLogEntry = {
@@ -514,33 +642,46 @@ export default function App() {
           targetId: params.targetId,
           summary: params.summary,
           actorUid: actorUidForLog,
+          actorName: actorNameForLog,
           actorEmail: actorEmailForLog,
           actorRole: actorRoleForLog,
+          status: statusForLog,
           details: params.details,
           createdAt: new Date().toISOString(),
         };
         setAuditLogs((prev) => [localEntry, ...prev].slice(0, 100));
       });
 
-      void createAppNotification({
-        title: params.notificationTitle,
-        message: params.notificationMessage,
-        category: params.category,
-        targetSection: params.targetSection,
-        actorEmail: actorEmailForLog,
-      }).catch(() => {
-        const localNotif: AppNotification = {
-          id: `local_notif_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      if (!params.skipNotification) {
+        const defaultRoles: AdminRole[] =
+          params.recipientRoles ??
+          (params.category === 'security' || params.category === 'users' || params.category === 'system'
+            ? ['admin']
+            : ['admin', 'educator']);
+        void createAppNotification({
           title: params.notificationTitle,
           message: params.notificationMessage,
           category: params.category,
           targetSection: params.targetSection,
           actorEmail: actorEmailForLog,
-          readBy: [],
-          createdAt: new Date().toISOString(),
-        };
-        setNotifications((prev) => [localNotif, ...prev].slice(0, 40));
-      });
+          recipientRoles: defaultRoles,
+          recipientUid: params.recipientUid,
+        }).catch(() => {
+          const localNotif: AppNotification = {
+            id: `local_notif_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            title: params.notificationTitle,
+            message: params.notificationMessage,
+            category: params.category,
+            targetSection: params.targetSection,
+            actorEmail: actorEmailForLog,
+            recipientRoles: defaultRoles,
+            recipientUid: params.recipientUid,
+            readBy: [],
+            createdAt: new Date().toISOString(),
+          };
+          setNotifications((prev) => [localNotif, ...prev].slice(0, 40));
+        });
+      }
     },
     [currentUser, activeRole]
   );
@@ -560,26 +701,89 @@ export default function App() {
   }, []);
 
   const mergedNotifications = useMemo(() => {
-    if (!currentUser) return notifications;
-    return notifications.map((item) => {
-      if (locallyReadIds.has(item.id) && !item.readBy.includes(currentUser.uid)) {
-        return { ...item, readBy: [...item.readBy, currentUser.uid] };
-      }
-      return item;
-    });
-  }, [notifications, locallyReadIds, currentUser]);
+    const byId = new Map<string, AppNotification>();
+    for (const item of sseNotifications) {
+      byId.set(item.id, item);
+    }
+    for (const item of notifications) {
+      byId.set(item.id, item);
+    }
+    const combined = Array.from(byId.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    if (!currentUser) return combined;
+    return combined
+      .filter((item) => {
+        if (item.recipientUid && item.recipientUid !== currentUser.uid) {
+          return false;
+        }
+        if (
+          Array.isArray(item.recipientRoles) &&
+          item.recipientRoles.length > 0 &&
+          !item.recipientRoles.includes(activeRole)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((item) => {
+        if (locallyUnreadIds.has(item.id)) {
+          return { ...item, readBy: item.readBy.filter((id) => id !== currentUser.uid) };
+        }
+        if (locallyReadIds.has(item.id) && !item.readBy.includes(currentUser.uid)) {
+          return { ...item, readBy: [...item.readBy, currentUser.uid] };
+        }
+        return item;
+      });
+  }, [notifications, sseNotifications, locallyReadIds, locallyUnreadIds, currentUser, activeRole]);
 
   const handleMarkNotificationRead = useCallback(
     (notificationId: string) => {
       const uid = currentUser?.uid;
       if (!uid) return;
+      setLocallyUnreadIds((prev) => {
+        if (!prev.has(notificationId)) return prev;
+        const next = new Set(prev);
+        next.delete(notificationId);
+        return next;
+      });
       setLocallyReadIds((prev) => {
         const next = new Set(prev);
         next.add(notificationId);
         return next;
       });
-      if (!notificationId.startsWith('local_')) {
+      if (
+        !notificationId.startsWith('local_') &&
+        !notificationId.startsWith('sse_') &&
+        !notificationId.startsWith('cron_')
+      ) {
         void markNotificationRead(notificationId, uid).catch(() => {});
+      }
+    },
+    [currentUser?.uid]
+  );
+
+  const handleMarkNotificationUnread = useCallback(
+    (notificationId: string) => {
+      const uid = currentUser?.uid;
+      if (!uid) return;
+      setLocallyReadIds((prev) => {
+        if (!prev.has(notificationId)) return prev;
+        const next = new Set(prev);
+        next.delete(notificationId);
+        return next;
+      });
+      setLocallyUnreadIds((prev) => {
+        const next = new Set(prev);
+        next.add(notificationId);
+        return next;
+      });
+      if (
+        !notificationId.startsWith('local_') &&
+        !notificationId.startsWith('sse_') &&
+        !notificationId.startsWith('cron_')
+      ) {
+        void markNotificationUnread(notificationId, uid).catch(() => {});
       }
     },
     [currentUser?.uid]
@@ -592,12 +796,19 @@ export default function App() {
       .filter((n) => !n.readBy.includes(uid))
       .map((n) => n.id);
     if (unreadIds.length === 0) return;
+    setLocallyUnreadIds((prev) => {
+      const next = new Set(prev);
+      for (const id of unreadIds) next.delete(id);
+      return next;
+    });
     setLocallyReadIds((prev) => {
       const next = new Set(prev);
       for (const id of unreadIds) next.add(id);
       return next;
     });
-    const remoteIds = unreadIds.filter((id) => !id.startsWith('local_'));
+    const remoteIds = unreadIds.filter(
+      (id) => !id.startsWith('local_') && !id.startsWith('sse_') && !id.startsWith('cron_')
+    );
     if (remoteIds.length > 0) {
       void markAllNotificationsRead(remoteIds, uid).catch(() => {});
     }
@@ -658,11 +869,34 @@ export default function App() {
         await updateProfile(cred.user, { displayName: name.trim() });
       }
       await ensureUserDocument(cred.user, name.trim());
+      void recordAuditLog({
+        action: 'register',
+        collection: 'auth_users',
+        targetId: cred.user.uid,
+        summary: `New account self-registered (${email})`,
+        actorRole: 'learner',
+        actorName: name.trim() || email.split('@')[0],
+        status: 'success',
+      }).catch(() => {});
+      void createAppNotification({
+        title: 'New Account Registered',
+        message: `${email} created a new Lumad Lingua account and awaits email verification.`,
+        category: 'users',
+        targetSection: 'users',
+        actorEmail: email,
+        recipientRoles: ['admin'],
+      }).catch(() => {});
+
       try {
-        await sendEmailVerification(cred.user);
+        await requestBrandedEmailVerification();
         showToast('Account created! Verification email sent — check your inbox.');
       } catch {
-        showToast('Account created and signed in.');
+        try {
+          await sendEmailVerification(cred.user);
+          showToast('Account created! Verification email sent — check your inbox.');
+        } catch {
+          showToast('Account created. Request a verification link before accessing features.');
+        }
       }
     } catch (err) {
       const msg = formatAuthError(err);
@@ -673,17 +907,26 @@ export default function App() {
   const handlePasswordReset = async (email: string) => {
     setError(null);
     try {
-      await sendPasswordResetEmail(auth, email);
-      showToast('Password reset email sent.');
+      await requestBrandedPasswordReset(email);
+      showToast('Password reset link sent.');
     } catch (err) {
-      const msg = formatAuthError(err);
-      throw new Error(msg);
+      const message = err instanceof Error ? err.message : '';
+      if (message.toLowerCase().includes('failed to fetch') || message.toLowerCase().includes('network')) {
+        try {
+          await sendPasswordResetEmail(auth, email);
+          showToast('Password reset email sent.');
+          return;
+        } catch (fbErr) {
+          throw new Error(formatAuthError(fbErr));
+        }
+      }
+      throw new Error(message || 'Unable to send password reset email.');
     }
   };
 
   const handleAdminSendUserPasswordReset = async (email: string) => {
     try {
-      await sendPasswordResetEmail(auth, email);
+      await requestBrandedPasswordReset(email);
       logAdminEvent({
         action: 'auth_action',
         collection: 'auth_users',
@@ -698,6 +941,129 @@ export default function App() {
       showToast(`Password reset email sent to ${email}.`);
     } catch (err) {
       const msg = formatAuthError(err);
+      logAdminEvent({
+        action: 'auth_action',
+        collection: 'auth_users',
+        targetId: email,
+        summary: `Failed sending password reset to ${email}: ${msg}`,
+        notificationTitle: 'Password reset failed',
+        notificationMessage: `Reset email failed for ${email}`,
+        category: 'security',
+        targetSection: 'users',
+        status: 'failed',
+      });
+      throw new Error(msg);
+    }
+  };
+
+  const handleAdminProvisionUser = async (input: ProvisionUserInput) => {
+    try {
+      const provisioned = await adminProvisionUser(input);
+      setAdminRoles((prev) => ({ ...prev, [provisioned.userId]: provisioned.role }));
+      setAdminRecords((prev) => [
+        ...prev.filter((r) => r.userId !== provisioned.userId),
+        {
+          userId: provisioned.userId,
+          role: provisioned.role,
+          email: provisioned.email,
+          status: 'active',
+          mustChangePassword: true,
+          tempPasswordExpiresAt: provisioned.tempPasswordExpiresAt,
+          updatedAt: new Date().toISOString(),
+        },
+      ]);
+      if (provisioned.role === 'learner') {
+        setDb((prev) =>
+          prev
+            ? {
+                ...prev,
+                users: [
+                  {
+                    userId: provisioned.userId,
+                    name: provisioned.name,
+                    email: provisioned.email,
+                    totalXp: 0,
+                    level: 1,
+                    streakDays: 0,
+                    currentUnitId: input.currentUnitId ?? '',
+                    currentLessonId: input.currentLessonId ?? '',
+                    status: 'active',
+                    mustChangePassword: true,
+                    tempPasswordExpiresAt: provisioned.tempPasswordExpiresAt,
+                  },
+                  ...prev.users.filter((u) => u.userId !== provisioned.userId),
+                ],
+              }
+            : prev
+        );
+      }
+      logAdminEvent({
+        action: 'create',
+        collection: 'auth_users',
+        targetId: provisioned.userId,
+        summary: `Provisioned ${provisioned.role} account (${provisioned.email}) with 24h temporary credentials`,
+        notificationTitle: 'New user account provisioned',
+        notificationMessage: `${provisioned.email} (${provisioned.role}) emailed temporary login credentials.`,
+        category: 'users',
+        targetSection: 'users',
+        details: {
+          email: provisioned.email,
+          role: provisioned.role,
+          tempPasswordExpiresAt: provisioned.tempPasswordExpiresAt,
+        },
+      });
+      showToast(`Account created and temporary password emailed to ${provisioned.email}.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to provision user account.';
+      logAdminEvent({
+        action: 'create',
+        collection: 'auth_users',
+        targetId: input.email,
+        summary: `Failed provisioning ${input.email}: ${msg}`,
+        notificationTitle: 'User provisioning failed',
+        notificationMessage: `Could not create account for ${input.email}.`,
+        category: 'security',
+        targetSection: 'users',
+        status: 'failed',
+      });
+      throw new Error(msg);
+    }
+  };
+
+  const handleCompleteForcedPasswordChange = async (
+    currentTempPassword: string,
+    newPassword: string
+  ) => {
+    const user = auth.currentUser;
+    if (!user || !user.email) {
+      throw new Error('You must be signed in with your temporary credentials first.');
+    }
+    try {
+      const credential = EmailAuthProvider.credential(user.email, currentTempPassword);
+      await reauthenticateWithCredential(user, credential);
+      await updatePassword(user, newPassword);
+      await clearMustChangePassword(user.uid);
+      setFirstLoginState({ mustChangePassword: false });
+      setAdminRecords((prev) =>
+        prev.map((rec) =>
+          rec.userId === user.uid
+            ? { ...rec, mustChangePassword: false, tempPasswordExpiresAt: undefined }
+            : rec
+        )
+      );
+      logAdminEvent({
+        action: 'auth_action',
+        collection: 'auth_users',
+        targetId: user.uid,
+        summary: `Completed mandatory first-login password change for ${user.email}`,
+        notificationTitle: 'Account password activated',
+        notificationMessage: `${user.email} replaced temporary credentials with a personal password.`,
+        category: 'security',
+        targetSection: 'users',
+      });
+      showToast('Password updated! Temporary credentials invalidated.');
+    } catch (err) {
+      const msg = formatAuthError(err);
       throw new Error(msg);
     }
   };
@@ -706,7 +1072,11 @@ export default function App() {
     if (!auth.currentUser) return;
     setVerificationSending(true);
     try {
-      await sendEmailVerification(auth.currentUser);
+      try {
+        await requestBrandedEmailVerification();
+      } catch {
+        await sendEmailVerification(auth.currentUser);
+      }
       showToast(`Verification email sent to ${auth.currentUser.email ?? 'your inbox'}.`);
     } catch (err) {
       showToast(formatAuthError(err));
@@ -811,15 +1181,34 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    if (currentUser) {
+      await recordAuditLog({
+        action: 'logout',
+        collection: 'auth_sessions',
+        targetId: currentUser.uid,
+        summary: `Signed out (${currentUser.email ?? currentUser.uid})`,
+        actorRole: activeRole,
+        actorName: currentUser.displayName ?? undefined,
+        status: 'success',
+      }).catch(() => {});
+    }
+    try {
+      sessionStorage.removeItem('lumad_session_logged_uid');
+    } catch {
+      // Ignore sessionStorage errors
+    }
     clearAdminRoleCache(currentUser?.uid);
     setDb(null);
     setPreviewRole(null);
     setAccountModalOpen(false);
     setAccountSuspended(false);
+    setFirstLoginState(null);
     setAppSettings(DEFAULT_APP_SETTINGS);
     setNotifications([]);
+    setSseNotifications([]);
     setNotificationsSyncNotice(null);
     setLocallyReadIds(new Set());
+    setLocallyUnreadIds(new Set());
     setAuditLogs([]);
     setAuditSyncError(null);
     setEmailVerified(false);
@@ -1444,6 +1833,35 @@ export default function App() {
     db.vocabulary.length === 0 &&
     db.achievements.length === 0;
 
+  if (pendingAuthAction) {
+    return (
+      <AuthActionView
+        action={pendingAuthAction}
+        onVerified={(verifiedEmail) => {
+          setEmailVerified(true);
+          if (auth.currentUser) {
+            setCurrentUser(auth.currentUser);
+            void resolveAdminRole(auth.currentUser)
+              .then((r) => setAdminRole(r))
+              .catch(() => {});
+          }
+          if (verifiedEmail) {
+            showToast(`Email ${verifiedEmail} verified.`);
+          }
+        }}
+        onPasswordResetCompleted={(email) => {
+          recentPasswordResetEmailRef.current = email.toLowerCase();
+        }}
+        onDone={() => {
+          setPendingAuthAction(null);
+          if (typeof window !== 'undefined' && window.location.search) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }}
+      />
+    );
+  }
+
   if (currentUser && accountSuspended) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-cream-bg p-4">
@@ -1470,6 +1888,19 @@ export default function App() {
           </button>
         </div>
       </div>
+    );
+  }
+
+  if (currentUser && firstLoginState?.mustChangePassword) {
+    return (
+      <ForcePasswordChangeView
+        email={currentUser.email ?? ''}
+        displayName={currentUser.displayName}
+        tempPasswordExpiresAt={firstLoginState.tempPasswordExpiresAt}
+        onCompletePasswordChange={handleCompleteForcedPasswordChange}
+        onRequestPasswordReset={handlePasswordReset}
+        onSignOut={handleSignOut}
+      />
     );
   }
 
@@ -1551,6 +1982,57 @@ export default function App() {
     );
   }
 
+  if (requiresEmailVerificationGate && currentUser) {
+    return (
+      <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-forest-900 p-4 py-10">
+        <div className="pointer-events-none absolute -top-32 -left-32 h-96 w-96 rounded-full bg-forest-500/30 blur-3xl" />
+        <div className="pointer-events-none absolute -right-32 -bottom-32 h-96 w-96 rounded-full bg-gold-500/20 blur-3xl" />
+
+        <div className="brand-modal relative z-10 w-full max-w-md border-2 border-gold-500/30 bg-cream-surface p-8 text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-[20px] border-2 border-gold-400 bg-forest-700 text-gold-400 shadow-[0_4px_0_0_#1E3A22]">
+            <MailCheck className="h-7 w-7" aria-hidden="true" />
+          </div>
+
+          <h1 className="mt-5 font-display text-2xl font-bold text-cream-text">
+            Verify Your Email Address
+          </h1>
+          <p className="mt-2 text-xs font-semibold text-cream-text2 truncate" title={currentUser.email ?? ''}>
+            {currentUser.email}
+          </p>
+          <p className="mt-4 text-sm leading-relaxed text-cream-text2">
+            Email validation is required before full portal access is granted. Open the verification link sent to your inbox, then click <strong>I&apos;ve Verified — Continue</strong>.
+          </p>
+
+          <div className="mt-6 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => void handleRefreshVerificationStatus()}
+              disabled={verificationRefreshing}
+              className="brand-btn-primary w-full py-2.5 text-sm font-bold disabled:opacity-50"
+            >
+              {verificationRefreshing ? 'Checking Verification...' : "I've Verified — Continue"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleResendVerificationEmail()}
+              disabled={verificationSending}
+              className="brand-btn-gold w-full py-2.5 text-sm font-bold disabled:opacity-50"
+            >
+              {verificationSending ? 'Sending Email...' : 'Resend Verification Email'}
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="brand-btn-secondary w-full py-2.5 text-sm font-bold"
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if ((authReady || permissionBlocked) && !currentUser) {
     return (
       <SignInView
@@ -1627,6 +2109,7 @@ export default function App() {
               currentUserId={currentUser?.uid ?? null}
               syncNotice={notificationsSyncNotice}
               onMarkRead={handleMarkNotificationRead}
+              onMarkUnread={handleMarkNotificationUnread}
               onMarkAllRead={handleMarkAllNotificationsRead}
               onNavigate={(section) => handleNavigate(section)}
             />
@@ -1809,6 +2292,7 @@ export default function App() {
                     adminSyncError={adminSyncError}
                     currentUserId={currentUser?.uid ?? null}
                     currentUserEmail={currentUser?.email ?? null}
+                    onProvisionUser={handleAdminProvisionUser}
                     onCreate={(user: LearnerUser) =>
                       handleCreate('users', user, 'User account')
                     }
@@ -2005,7 +2489,24 @@ export default function App() {
                 )}
 
                 {activeSection === 'system_settings' && activeRole === 'admin' && (
-                  <SettingsView settings={appSettings} onSave={handleSaveSettings} />
+                  <SettingsView
+                    settings={appSettings}
+                    onSave={handleSaveSettings}
+                    onCronTriggered={(cronNotifs) => {
+                      if (cronNotifs.length > 0) {
+                        setSseNotifications((prev) => {
+                          const byId = new Map(prev.map((n) => [n.id, n]));
+                          for (const item of cronNotifs) byId.set(item.id, item);
+                          return Array.from(byId.values())
+                            .sort(
+                              (a, b) =>
+                                new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+                            )
+                            .slice(0, 40);
+                        });
+                      }
+                    }}
+                  />
                 )}
 
                 {activeSection === 'sentiment_dashboard' && activeRole === 'admin' && (
@@ -2013,6 +2514,23 @@ export default function App() {
                     apifyEnabled={appSettings.apifyEnabled}
                     sentimentModel={appSettings.sentimentAnalysisModel}
                     onOpenSettings={() => handleNavigate('system_settings')}
+                    onAuditEvent={(evt) =>
+                      logAdminEvent({
+                        action: 'sentiment_action',
+                        collection: 'sentiment_analysis',
+                        targetId: evt.targetId,
+                        summary: evt.summary,
+                        notificationTitle:
+                          evt.status === 'failed'
+                            ? 'Sentiment analysis issue'
+                            : 'Sentiment analysis updated',
+                        notificationMessage: evt.summary,
+                        category: 'sentiment',
+                        targetSection: 'sentiment_dashboard',
+                        status: evt.status ?? 'success',
+                        details: evt.details,
+                      })
+                    }
                   />
                 )}
 

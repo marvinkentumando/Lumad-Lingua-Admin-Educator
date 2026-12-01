@@ -290,12 +290,19 @@ interface SentimentDashboardViewProps {
   apifyEnabled?: boolean;
   sentimentModel?: SentimentAnalysisModel;
   onOpenSettings?: () => void;
+  onAuditEvent?: (event: {
+    summary: string;
+    targetId?: string;
+    status?: 'success' | 'failed';
+    details?: Record<string, unknown>;
+  }) => void;
 }
 
 export function SentimentDashboardView({
   apifyEnabled = true,
   sentimentModel = 'ensemble',
   onOpenSettings,
+  onAuditEvent,
 }: SentimentDashboardViewProps) {
   const [activeTab, setActiveTab] = useState<'logs' | 'metrics' | 'datasets' | 'simulator' | 'community_feed'>('logs');
   const [logs, setLogs] = useState<SentimentLog[]>([]);
@@ -882,6 +889,12 @@ export function SentimentDashboardView({
       // Other languages without Mansaka are rejected!
       const langCheck = classifyLanguage(post.message, dataset);
       if (!langCheck.isAccepted) {
+        onAuditEvent?.({
+          summary: `Rejected community post by ${post.author} (no Mansaka words detected)`,
+          targetId: post.id,
+          status: 'failed',
+          details: { author: post.author, reason: 'Non-Mansaka text rejected' },
+        });
         setError(
           `Post by "${post.author}" rejected: No Mansaka words detected. The system only classifies Mansaka and Mixed Mansaka. Other languages without Mansaka are rejected.`
         );
@@ -904,12 +917,25 @@ export function SentimentDashboardView({
         userEmail: post.author,
       });
 
+      onAuditEvent?.({
+        summary: `Analyzed community post by ${post.author} as ${detected.toUpperCase()} (${langCheck.language})`,
+        targetId: post.id,
+        status: 'success',
+        details: { sentiment: detected, confidence, language: langCheck.language, model: sentimentModel },
+      });
+
       showTempSuccess(
         `Analyzed post by "${post.author}" as ${detected.toUpperCase()} (${langCheck.language}) and logged to Firestore!`,
         4000
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to analyze post.');
+      const msg = err instanceof Error ? err.message : 'Failed to analyze post.';
+      onAuditEvent?.({
+        summary: `Failed to analyze community post by ${post.author}: ${msg}`,
+        targetId: post.id,
+        status: 'failed',
+      });
+      setError(msg);
     } finally {
       setAnalyzingPostId(null);
     }
@@ -1149,6 +1175,11 @@ export function SentimentDashboardView({
       // Other languages without Mansaka are rejected!
       const langCheck = classifyLanguage(txt, dataset);
       if (!langCheck.isAccepted) {
+        onAuditEvent?.({
+          summary: 'Sentiment simulator rejected non-Mansaka input',
+          status: 'failed',
+          details: { model: sentimentModel },
+        });
         setError(
           'Input text rejected: No Mansaka words detected. The system only classifies Mansaka and Mixed Mansaka. Other languages without Mansaka are rejected.'
         );
@@ -1188,12 +1219,22 @@ export function SentimentDashboardView({
         ...newLog,
         createdAt: new Date().toISOString(),
       });
+      onAuditEvent?.({
+        summary: `Simulated sentiment (${detected.toUpperCase()}, ${finalLanguage}) via ${sentimentModel}`,
+        status: 'success',
+        details: { sentiment: detected, confidence, language: finalLanguage, model: sentimentModel },
+      });
       showTempSuccess(
         `Sentiment analyzed as ${detected.toUpperCase()} (${finalLanguage}) and logged to Firestore!`,
         4000
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Simulation failed.');
+      const msg = err instanceof Error ? err.message : 'Simulation failed.';
+      onAuditEvent?.({
+        summary: `Sentiment simulation failed: ${msg}`,
+        status: 'failed',
+      });
+      setError(msg);
     } finally {
       setSimulating(false);
     }
@@ -1215,9 +1256,25 @@ export function SentimentDashboardView({
       setDatasets((prev) =>
         prev.map((d) => (d.datasetId === editingDataset.datasetId ? editingDataset : d))
       );
+      onAuditEvent?.({
+        summary: `Updated sentiment dictionary "${editingDataset.name}"`,
+        targetId: editingDataset.datasetId,
+        status: 'success',
+        details: {
+          positiveCount: editingDataset.keywordsPositive.length,
+          negativeCount: editingDataset.keywordsNegative.length,
+          neutralCount: editingDataset.keywordsNeutral.length,
+        },
+      });
       showTempSuccess('Sentiment dataset & keyword dictionary saved to Firestore successfully!', 4000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save dataset.');
+      const msg = err instanceof Error ? err.message : 'Failed to save dataset.';
+      onAuditEvent?.({
+        summary: `Failed to save sentiment dictionary "${editingDataset.name}": ${msg}`,
+        targetId: editingDataset.datasetId,
+        status: 'failed',
+      });
+      setError(msg);
     } finally {
       setSavingDataset(false);
     }

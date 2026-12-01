@@ -24,6 +24,7 @@ import type {
   Lesson,
   UserProgress,
 } from '../types/lumad';
+import type { ProvisionUserInput } from '../lib/authService';
 import { toCsvRow } from '../lib/csvExport';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
@@ -38,6 +39,7 @@ interface UsersViewProps {
   adminSyncError?: string | null;
   currentUserId?: string | null;
   currentUserEmail?: string | null;
+  onProvisionUser?: (input: ProvisionUserInput) => Promise<void>;
   onCreate: (user: LearnerUser) => Promise<void>;
   onUpdate: (userId: string, patch: Partial<LearnerUser>) => Promise<void>;
   onUpdateRole: (
@@ -78,6 +80,7 @@ export function UsersView({
   adminSyncError = null,
   currentUserId = null,
   currentUserEmail = null,
+  onProvisionUser,
   onCreate,
   onUpdate,
   onUpdateRole,
@@ -310,8 +313,8 @@ export function UsersView({
     const cleanId = formState.userId.trim();
     const cleanName = formState.name.trim();
     const cleanEmail = formState.email.trim();
-    if (!cleanId || !cleanName || !cleanEmail) {
-      setFormError('User ID, name, and email are required.');
+    if (!cleanName || !cleanEmail || (editingUser && !cleanId)) {
+      setFormError('Full name and email address are required.');
       return;
     }
     if (!editingUser) {
@@ -328,6 +331,22 @@ export function UsersView({
     setSaving(true);
     setFormError(null);
     try {
+      if (!editingUser && onProvisionUser) {
+        await onProvisionUser({
+          name: cleanName,
+          email: cleanEmail,
+          role: selectedRoleState,
+          currentUnitId: selectedRoleState === 'learner' ? formState.currentUnitId : undefined,
+          currentLessonId: selectedRoleState === 'learner' ? formState.currentLessonId : undefined,
+        });
+        setDrawerOpen(false);
+        return;
+      }
+
+      if (!cleanId) {
+        setFormError('User ID, name, and email are required.');
+        return;
+      }
       const payload: LearnerUser = {
         ...formState,
         userId: cleanId,
@@ -731,6 +750,14 @@ export function UsersView({
                                   Suspended
                                 </span>
                               )}
+                              {adminRecordMap.get(user.userId)?.mustChangePassword && (
+                                <span
+                                  className="rounded-full border border-gold-400/60 bg-gold-50 px-2 py-0.5 text-[10px] font-bold text-gold-900"
+                                  title="User must change temporary password on first login"
+                                >
+                                  First-Login Pending
+                                </span>
+                              )}
                               {!user.hasLearnerProfile && !user.hasProgressOnly && (
                                 <span
                                   className="rounded-full border border-gold-400/60 bg-gold-100 px-2 py-0.5 text-[10px] font-bold text-gold-900"
@@ -884,25 +911,29 @@ export function UsersView({
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label htmlFor="user-id" className="block text-xs font-bold text-cream-text">
-              Document ID (userId / Firebase Auth UID)
-            </label>
-            <input
-              id="user-id"
-              type="text"
-              value={formState.userId}
-              disabled={Boolean(editingUser)}
-              onChange={(e) => setFormState((prev) => ({ ...prev, userId: e.target.value }))}
-              className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
-              required
-            />
-            {!editingUser && (
-              <p className="mt-1 text-[11px] text-cream-text2">
-                Paste the user&apos;s Firebase Auth UID so their profile matches app sign-in. Creating a Firestore profile does not create Firebase Auth login credentials.
+          {!editingUser && onProvisionUser ? (
+            <div className="rounded-[16px] border border-gold-400/60 bg-gold-50 p-3.5 text-xs text-gold-900">
+              <p className="font-bold">Automated Credential Provisioning</p>
+              <p className="mt-1 leading-relaxed">
+                A secure 14-character temporary password (valid for 24 hours) will be automatically generated and emailed to this address with Lumad Lingua branding. The user must replace it before accessing any features.
               </p>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div>
+              <label htmlFor="user-id" className="block text-xs font-bold text-cream-text">
+                Document ID (userId / Firebase Auth UID)
+              </label>
+              <input
+                id="user-id"
+                type="text"
+                value={formState.userId}
+                disabled={Boolean(editingUser)}
+                onChange={(e) => setFormState((prev) => ({ ...prev, userId: e.target.value }))}
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
+                required
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
@@ -921,23 +952,32 @@ export function UsersView({
               </select>
             </div>
 
-            <div>
-              <label htmlFor="user-status-select" className="block text-xs font-bold text-cream-text">
-                Account Status
-              </label>
-              <select
-                id="user-status-select"
-                value={selectedStatusState}
-                disabled={Boolean(editingUser && currentUserId && editingUser.userId === currentUserId)}
-                onChange={(e) =>
-                  setSelectedStatusState(e.target.value === 'suspended' ? 'suspended' : 'active')
-                }
-                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm font-semibold disabled:opacity-60"
-              >
-                <option value="active">Active</option>
-                <option value="suspended">Suspended (Blocked)</option>
-              </select>
-            </div>
+            {editingUser || !onProvisionUser ? (
+              <div>
+                <label htmlFor="user-status-select" className="block text-xs font-bold text-cream-text">
+                  Account Status
+                </label>
+                <select
+                  id="user-status-select"
+                  value={selectedStatusState}
+                  disabled={Boolean(editingUser && currentUserId && editingUser.userId === currentUserId)}
+                  onChange={(e) =>
+                    setSelectedStatusState(e.target.value === 'suspended' ? 'suspended' : 'active')
+                  }
+                  className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm font-semibold disabled:opacity-60"
+                >
+                  <option value="active">Active</option>
+                  <option value="suspended">Suspended (Blocked)</option>
+                </select>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-bold text-cream-text">Initial Status</label>
+                <div className="mt-1.5 rounded-[12px] border border-cream-border bg-cream-tint/60 px-3.5 py-2 text-sm font-semibold text-cream-text2">
+                  Active (First-Login Lock)
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -963,104 +1003,109 @@ export function UsersView({
                 id="user-email"
                 type="email"
                 value={formState.email}
+                disabled={Boolean(editingUser)}
                 onChange={(e) => setFormState((prev) => ({ ...prev, email: e.target.value }))}
-                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
                 required
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div>
-              <label htmlFor="user-xp" className="block text-xs font-bold text-cream-text">
-                Total XP
-              </label>
-              <input
-                id="user-xp"
-                type="number"
-                min={0}
-                value={formState.totalXp}
-                onChange={(e) =>
-                  setFormState((prev) => ({ ...prev, totalXp: Number(e.target.value) }))
-                }
-                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
-              />
-            </div>
+          {(editingUser || !onProvisionUser) && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label htmlFor="user-xp" className="block text-xs font-bold text-cream-text">
+                  Total XP
+                </label>
+                <input
+                  id="user-xp"
+                  type="number"
+                  min={0}
+                  value={formState.totalXp}
+                  onChange={(e) =>
+                    setFormState((prev) => ({ ...prev, totalXp: Number(e.target.value) }))
+                  }
+                  className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
+                />
+              </div>
 
-            <div>
-              <label htmlFor="user-level" className="block text-xs font-bold text-cream-text">
-                Level
-              </label>
-              <input
-                id="user-level"
-                type="number"
-                min={1}
-                value={formState.level}
-                onChange={(e) =>
-                  setFormState((prev) => ({ ...prev, level: Number(e.target.value) }))
-                }
-                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
-              />
-            </div>
+              <div>
+                <label htmlFor="user-level" className="block text-xs font-bold text-cream-text">
+                  Level
+                </label>
+                <input
+                  id="user-level"
+                  type="number"
+                  min={1}
+                  value={formState.level}
+                  onChange={(e) =>
+                    setFormState((prev) => ({ ...prev, level: Number(e.target.value) }))
+                  }
+                  className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
+                />
+              </div>
 
-            <div>
-              <label htmlFor="user-streak" className="block text-xs font-bold text-cream-text">
-                Streak Days
-              </label>
-              <input
-                id="user-streak"
-                type="number"
-                min={0}
-                value={formState.streakDays}
-                onChange={(e) =>
-                  setFormState((prev) => ({ ...prev, streakDays: Number(e.target.value) }))
-                }
-                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
-              />
+              <div>
+                <label htmlFor="user-streak" className="block text-xs font-bold text-cream-text">
+                  Streak Days
+                </label>
+                <input
+                  id="user-streak"
+                  type="number"
+                  min={0}
+                  value={formState.streakDays}
+                  onChange={(e) =>
+                    setFormState((prev) => ({ ...prev, streakDays: Number(e.target.value) }))
+                  }
+                  className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
+                />
+              </div>
             </div>
-          </div>
+          )}
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="user-unit" className="block text-xs font-bold text-cream-text">
-                Current Unit (currentUnitId)
-              </label>
-              <select
-                id="user-unit"
-                value={formState.currentUnitId}
-                onChange={(e) => handleUnitChange(e.target.value)}
-                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
-              >
-                <option value="">Select unit</option>
-                {units.map((u) => (
-                  <option key={u.unitId} value={u.unitId}>
-                    Unit {u.unitNumber}: {u.title}
-                  </option>
-                ))}
-              </select>
-            </div>
+          {(editingUser || selectedRoleState === 'learner') && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="user-unit" className="block text-xs font-bold text-cream-text">
+                  Current Unit (currentUnitId)
+                </label>
+                <select
+                  id="user-unit"
+                  value={formState.currentUnitId}
+                  onChange={(e) => handleUnitChange(e.target.value)}
+                  className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
+                >
+                  <option value="">Select unit</option>
+                  {units.map((u) => (
+                    <option key={u.unitId} value={u.unitId}>
+                      Unit {u.unitNumber}: {u.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div>
-              <label htmlFor="user-lesson" className="block text-xs font-bold text-cream-text">
-                Current Lesson (currentLessonId)
-              </label>
-              <select
-                id="user-lesson"
-                value={formState.currentLessonId}
-                onChange={(e) =>
-                  setFormState((prev) => ({ ...prev, currentLessonId: e.target.value }))
-                }
-                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
-              >
-                <option value="">Select lesson</option>
-                {(lessonsForSelectedUnit.length > 0 ? lessonsForSelectedUnit : lessons).map((l) => (
-                  <option key={l.lessonId} value={l.lessonId}>
-                    {l.title}
-                  </option>
-                ))}
-              </select>
+              <div>
+                <label htmlFor="user-lesson" className="block text-xs font-bold text-cream-text">
+                  Current Lesson (currentLessonId)
+                </label>
+                <select
+                  id="user-lesson"
+                  value={formState.currentLessonId}
+                  onChange={(e) =>
+                    setFormState((prev) => ({ ...prev, currentLessonId: e.target.value }))
+                  }
+                  className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
+                >
+                  <option value="">Select lesson</option>
+                  {(lessonsForSelectedUnit.length > 0 ? lessonsForSelectedUnit : lessons).map((l) => (
+                    <option key={l.lessonId} value={l.lessonId}>
+                      {l.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-          </div>
+          )}
 
           {editingUser && onSendPasswordReset && (formState.email.trim() || editingUser.email.trim()) && (
             <div className="rounded-[16px] border border-cream-border bg-cream-tint/50 p-3.5 space-y-2.5">

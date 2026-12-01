@@ -2,17 +2,24 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowUpCircle,
   AudioWaveform,
+  BellRing,
   BrainCircuit,
   Check,
   Eye,
   EyeOff,
   Globe,
   KeyRound,
+  Mail,
   Plus,
   RotateCcw,
   Save,
   Trash2,
 } from 'lucide-react';
+import {
+  fetchEmailTransportStatus,
+  triggerCronNotifications,
+  type EmailTransportStatus,
+} from '../lib/authService';
 import {
   clearApifyToken,
   fetchApifyConfigStatus,
@@ -22,6 +29,7 @@ import {
   type ApifyConfigStatus,
 } from '../lib/facebookService';
 import type {
+  AppNotification,
   AppSettings,
   PronunciationAlgorithm,
   SentimentAnalysisModel,
@@ -32,6 +40,7 @@ interface SettingsViewProps {
   onSave: (
     next: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel' | 'apifyEnabled'>
   ) => Promise<void>;
+  onCronTriggered?: (notifications: AppNotification[]) => void;
 }
 
 const PRONUNCIATION_OPTIONS: {
@@ -90,7 +99,7 @@ const SENTIMENT_OPTIONS: {
   },
 ];
 
-export function SettingsView({ settings, onSave }: SettingsViewProps) {
+export function SettingsView({ settings, onSave, onCronTriggered }: SettingsViewProps) {
   const [pronunciationAlgorithm, setPronunciationAlgorithm] = useState<PronunciationAlgorithm>(
     settings.pronunciationAlgorithm
   );
@@ -104,6 +113,9 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
   const [apifyStatus, setApifyStatus] = useState<ApifyConfigStatus | null>(null);
   const [loadingApifyStatus, setLoadingApifyStatus] = useState(true);
   const [apifyStatusError, setApifyStatusError] = useState<string | null>(null);
+  const [emailStatus, setEmailStatus] = useState<EmailTransportStatus | null>(null);
+  const [runningCron, setRunningCron] = useState(false);
+  const [cronResultMsg, setCronResultMsg] = useState<string | null>(null);
   const [clearingToken, setClearingToken] = useState(false);
   const [managingTokenId, setManagingTokenId] = useState<string | null>(null);
   const [addingToken, setAddingToken] = useState(false);
@@ -141,6 +153,13 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
           setLoadingApifyStatus(false);
         }
       });
+
+    fetchEmailTransportStatus()
+      .then((status) => {
+        if (!cancelled) setEmailStatus(status);
+      })
+      .catch(() => {});
+
     return () => {
       cancelled = true;
     };
@@ -275,8 +294,31 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
       })
     : null;
 
+  const handleRunCronNow = async () => {
+    setRunningCron(true);
+    setCronResultMsg(null);
+    try {
+      const result = await triggerCronNotifications();
+      if (result.notifications.length > 0) {
+        onCronTriggered?.(result.notifications);
+      }
+      setCronResultMsg(
+        result.triggered > 0
+          ? `Dispatched ${result.triggered} scheduled notification(s) to live recipients.`
+          : 'Scheduled check completed (today’s digest already dispatched).'
+      );
+    } catch (err) {
+      setCronResultMsg(
+        err instanceof Error ? err.message : 'Unable to run scheduled notification check.'
+      );
+    } finally {
+      setRunningCron(false);
+    }
+  };
+
   return (
-    <form onSubmit={handleSubmit} className="max-w-3xl space-y-6">
+    <div className="max-w-3xl space-y-6">
+      <form onSubmit={handleSubmit} className="space-y-6">
       <div className="brand-card overflow-hidden">
         <div className="border-b border-cream-border bg-cream-tint/45 px-6 py-4">
           <h2 className="font-display text-lg font-semibold text-cream-text">
@@ -653,6 +695,80 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
           {saveError}
         </div>
       )}
-    </form>
+      </form>
+
+      <div className="brand-card overflow-hidden">
+        <div className="border-b border-cream-border bg-cream-tint/45 px-6 py-4">
+          <h2 className="font-display text-lg font-semibold text-cream-text">
+            Transactional Email &amp; Scheduled Notifications
+          </h2>
+          <p className="mt-0.5 text-xs text-cream-text2">
+            Server-side email delivery for onboarding credentials, verification, and scheduled cohort notifications.
+          </p>
+        </div>
+
+        <div className="divide-y divide-cream-border/70">
+          <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-forest-200 bg-forest-50 text-forest-700">
+                <Mail className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="text-xs">
+                <p className="font-bold text-cream-text">
+                  Email Delivery Provider:{' '}
+                  <span className="font-mono">
+                    {emailStatus?.configured
+                      ? emailStatus.provider.toUpperCase()
+                      : 'Firebase Default Fallback'}
+                  </span>
+                </p>
+                <p className="mt-0.5 text-cream-text2">
+                  {emailStatus?.configured
+                    ? `Active sender: ${emailStatus.from ?? 'Configured'}. Branded HTML templates enabled for admin-created temporary passwords${emailStatus.serviceAccountConfigured ? ' and custom reset/verification links.' : '.'}`
+                    : 'Configure RESEND_API_KEY or SMTP_* variables in your deployment environment to send branded temporary credential emails.'}
+                </p>
+              </div>
+            </div>
+            <span
+              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                emailStatus?.configured
+                  ? 'border-semantic-green/35 bg-semantic-green/10 text-semantic-green-dark'
+                  : 'border-gold-400/50 bg-gold-100 text-gold-900'
+              }`}
+            >
+              {emailStatus?.configured ? 'Configured' : 'Env Setup Needed'}
+            </span>
+          </div>
+
+          <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-gold-300 bg-gold-100 text-gold-800">
+                <BellRing className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="text-xs">
+                <p className="font-bold text-cream-text">Scheduled Notification Job</p>
+                <p className="mt-0.5 text-cream-text2">
+                  Runs daily cohort reminders and checks expired temporary credentials automatically via <code className="font-mono">/api/cron/notifications</code>.
+                </p>
+                {cronResultMsg && (
+                  <p className="mt-1.5 font-semibold text-forest-700" role="status">
+                    {cronResultMsg}
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRunCronNow()}
+              disabled={runningCron}
+              className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs font-bold disabled:opacity-50"
+            >
+              <BellRing className="h-3.5 w-3.5 text-forest-600" aria-hidden="true" />
+              <span>{runningCron ? 'Running...' : 'Run Scheduled Check'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -23,6 +23,8 @@ export interface LearnerUser {
   currentUnitId: string;
   currentLessonId: string;
   status?: 'active' | 'suspended';
+  mustChangePassword?: boolean;
+  tempPasswordExpiresAt?: string;
 }
 
 export interface LearningUnit {
@@ -204,6 +206,8 @@ export interface AdminRecord {
   role: AdminRole;
   email: string;
   status?: 'active' | 'suspended';
+  mustChangePassword?: boolean;
+  tempPasswordExpiresAt?: string;
   updatedAt?: string;
 }
 
@@ -229,6 +233,9 @@ export interface AppNotification {
   category: NotificationCategory;
   targetSection?: NavSection;
   actorEmail?: string;
+  recipientRoles?: AdminRole[];
+  recipientUid?: string;
+  source?: 'firestore' | 'sse' | 'cron';
   readBy: string[];
   createdAt: string;
 }
@@ -242,7 +249,11 @@ export type AuditActionType =
   | 'bulk_delete'
   | 'settings_update'
   | 'seed_reset'
-  | 'auth_action';
+  | 'auth_action'
+  | 'login'
+  | 'logout'
+  | 'register'
+  | 'sentiment_action';
 
 export interface AuditLogEntry {
   id: string;
@@ -251,8 +262,10 @@ export interface AuditLogEntry {
   targetId?: string;
   summary: string;
   actorUid: string;
+  actorName?: string;
   actorEmail: string;
   actorRole: AdminRole;
+  status?: 'success' | 'failed';
   details?: Record<string, unknown>;
   createdAt: string;
 }
