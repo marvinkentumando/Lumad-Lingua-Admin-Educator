@@ -140,17 +140,25 @@ function normalizeKeywordSet(keywords: string[] | undefined): {
   return { singleWords, phrases };
 }
 
-function computeBiLstmSequenceSignal(
+function extractContextualSentimentFeatures(
   text: string,
   dataset: SentimentDataset | undefined
-): { polarityScore: number; neutralScore: number; totalSignal: number } {
+): {
+  polarityScore: number;
+  positiveEvidence: number;
+  negativeEvidence: number;
+  neutralEvidence: number;
+  totalSignal: number;
+} {
   const posDict = normalizeKeywordSet(dataset?.keywordsPositive);
   const negDict = normalizeKeywordSet(dataset?.keywordsNegative);
   const neuDict = normalizeKeywordSet(dataset?.keywordsNeutral);
 
   const tokens = text.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
   let polarityScore = 0;
-  let neutralScore = 0;
+  let positiveEvidence = 0;
+  let negativeEvidence = 0;
+  let neutralEvidence = 0;
   let totalSignal = 0;
   let negationWindow = 0;
   let intensifierMultiplier = 1;
@@ -171,21 +179,25 @@ function computeBiLstmSequenceSignal(
     if (posDict.singleWords.has(token)) {
       if (negationWindow > 0) {
         polarityScore -= 1.25 * weight;
+        negativeEvidence += 1.25 * weight;
         negationWindow = 0;
       } else {
         polarityScore += weight;
+        positiveEvidence += weight;
       }
       totalSignal += weight;
     } else if (negDict.singleWords.has(token)) {
       if (negationWindow > 0) {
         polarityScore += 0.85 * weight;
+        positiveEvidence += 0.85 * weight;
         negationWindow = 0;
       } else {
         polarityScore -= weight;
+        negativeEvidence += weight;
       }
       totalSignal += weight;
     } else if (neuDict.singleWords.has(token)) {
-      neutralScore += 1;
+      neutralEvidence += 1;
       totalSignal += 0.75;
       if (negationWindow > 0) negationWindow -= 1;
     } else if (negationWindow > 0) {
@@ -197,11 +209,19 @@ function computeBiLstmSequenceSignal(
   const phrasePos = countKeywordMatches(text, posDict.phrases);
   const phraseNeg = countKeywordMatches(text, negDict.phrases);
   const phraseNeu = countKeywordMatches(text, neuDict.phrases);
+  positiveEvidence += phrasePos;
+  negativeEvidence += phraseNeg;
   polarityScore += phrasePos - phraseNeg;
-  neutralScore += phraseNeu;
+  neutralEvidence += phraseNeu;
   totalSignal += phrasePos + phraseNeg + phraseNeu;
 
-  return { polarityScore, neutralScore, totalSignal };
+  return {
+    polarityScore,
+    positiveEvidence,
+    negativeEvidence,
+    neutralEvidence,
+    totalSignal,
+  };
 }
 
 export function classifySentimentText(
@@ -277,27 +297,52 @@ export function classifySentimentText(
     return { detected, confidence: Number(confidence.toFixed(2)) };
   }
 
-  if (model === 'bilstm') {
-    const seq = computeBiLstmSequenceSignal(text, dataset);
+  if (model === 'logistic_regression') {
+    // Multinomial Logistic Regression: linear feature logits + softmax probabilities
+    const feats = extractContextualSentimentFeatures(text, dataset);
+    const zPos =
+      -0.35 +
+      feats.positiveEvidence * 1.45 -
+      feats.negativeEvidence * 0.6 -
+      feats.neutralEvidence * 0.2;
+    const zNeg =
+      -0.35 +
+      feats.negativeEvidence * 1.45 -
+      feats.positiveEvidence * 0.6 -
+      feats.neutralEvidence * 0.2;
+    const zNeu =
+      -0.1 +
+      feats.neutralEvidence * 1.35 -
+      Math.abs(feats.positiveEvidence - feats.negativeEvidence) * 0.5;
+
+    const maxLogit = Math.max(zPos, zNeg, zNeu);
+    const expPos = Math.exp(zPos - maxLogit);
+    const expNeg = Math.exp(zNeg - maxLogit);
+    const expNeu = Math.exp(zNeu - maxLogit);
+    const sumExp = expPos + expNeg + expNeu;
+
+    const pPos = expPos / sumExp;
+    const pNeg = expNeg / sumExp;
+    const pNeu = expNeu / sumExp;
+
     let detected: SentimentType = 'neutral';
-    if (seq.polarityScore >= 0.65) {
+    let peakProb = pNeu;
+    if (pPos > pNeg && pPos > pNeu) {
       detected = 'positive';
-    } else if (seq.polarityScore <= -0.65) {
+      peakProb = pPos;
+    } else if (pNeg > pPos && pNeg > pNeu) {
       detected = 'negative';
+      peakProb = pNeg;
     }
 
-    const absPol = Math.abs(seq.polarityScore);
-    const confidence =
-      detected === 'neutral'
-        ? Math.min(0.95, 0.7 + Math.min(seq.neutralScore, 5) * 0.04)
-        : Math.min(0.98, 0.74 + Math.min(absPol, 4) * 0.05 + Math.min(seq.totalSignal, 5) * 0.01);
+    const confidence = Math.min(0.98, Math.max(0.6, peakProb));
     return { detected, confidence: Number(confidence.toFixed(2)) };
   }
 
-  // Ensemble: weighted consensus combining bag-of-words balance with sequence-aware BiLSTM polarity
-  const seq = computeBiLstmSequenceSignal(text, dataset);
+  // Ensemble: weighted consensus combining bag-of-words balance with contextual Logistic Regression polarity
+  const ctx = extractContextualSentimentFeatures(text, dataset);
   const bowBalance = posScore - negScore;
-  const combinedScore = bowBalance * 0.25 + seq.polarityScore * 0.75;
+  const combinedScore = bowBalance * 0.25 + ctx.polarityScore * 0.75;
 
   let detected: SentimentType = 'neutral';
   if (combinedScore >= 0.5) {
@@ -323,7 +368,7 @@ export function formatAlgorithmName(modelKey?: string): string {
   const lower = modelKey.toLowerCase();
   if (lower.includes('naive_bayes') || lower.includes('bayes')) return 'Naive Bayes';
   if (lower.includes('svm')) return 'SVM Classifier';
-  if (lower.includes('bilstm')) return 'BiLSTM Neural Net';
+  if (lower.includes('logistic') || lower.includes('bilstm')) return 'Logistic Regression';
   if (lower.includes('ensemble')) return 'Ensemble Model';
   return modelKey;
 }
@@ -341,8 +386,8 @@ export function matchesAlgorithm(modelKey: string | undefined, filter: string): 
   if (lowerFilter === 'svm') {
     return formatted.includes('svm');
   }
-  if (lowerFilter === 'bilstm') {
-    return formatted.includes('bilstm');
+  if (lowerFilter === 'logistic_regression' || lowerFilter === 'logistic') {
+    return formatted.includes('logistic');
   }
   return formatted === lowerFilter || (modelKey || '').toLowerCase() === lowerFilter;
 }
@@ -618,7 +663,7 @@ export function calculateModelEvaluation(
     ensemble: 'Ensemble Classifier (Lexicon + Margin Hybrid)',
     naive_bayes: 'Multinomial Naive Bayes Classifier',
     svm: 'Support Vector Machine (Linear Kernel)',
-    bilstm: 'Bidirectional LSTM Neural Network',
+    logistic_regression: 'Logistic Regression (Multinomial Softmax)',
   };
 
   const predictions = items.map((item) => {

@@ -1849,7 +1849,7 @@ const VALID_SENTIMENT_MODELS = new Set<SentimentAnalysisModel>([
   'ensemble',
   'naive_bayes',
   'svm',
-  'bilstm',
+  'logistic_regression',
 ]);
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -1886,12 +1886,14 @@ function mapAppSettingsDoc(data: DocumentData | undefined, exists: boolean): App
     updatedAt = rawTs;
   }
 
+  const normalizedModel = rawModel === 'bilstm' ? 'logistic_regression' : rawModel;
+
   return {
     pronunciationAlgorithm: VALID_PRONUNCIATION_ALGORITHMS.has(rawAlgo as PronunciationAlgorithm)
       ? (rawAlgo as PronunciationAlgorithm)
       : 'dtw_hmm',
-    sentimentAnalysisModel: VALID_SENTIMENT_MODELS.has(rawModel as SentimentAnalysisModel)
-      ? (rawModel as SentimentAnalysisModel)
+    sentimentAnalysisModel: VALID_SENTIMENT_MODELS.has(normalizedModel as SentimentAnalysisModel)
+      ? (normalizedModel as SentimentAnalysisModel)
       : 'ensemble',
     apifyEnabled: typeof data.apifyEnabled === 'boolean' ? data.apifyEnabled : true,
     updatedAt,

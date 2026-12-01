@@ -416,10 +416,11 @@ test('calculateModelEvaluation evaluates Mansaka benchmark corpus with accuracy,
   assert.equal(formatAlgorithmName('ensemble'), 'Ensemble Model');
   assert.equal(formatAlgorithmName('naive_bayes'), 'Naive Bayes');
   assert.equal(formatAlgorithmName('svm'), 'SVM Classifier');
-  assert.equal(formatAlgorithmName('bilstm'), 'BiLSTM Neural Net');
+  assert.equal(formatAlgorithmName('logistic_regression'), 'Logistic Regression');
 
   assert.equal(matchesAlgorithm('ensemble', 'all'), true);
   assert.equal(matchesAlgorithm('svm', 'svm'), true);
+  assert.equal(matchesAlgorithm('logistic_regression', 'logistic_regression'), true);
   assert.equal(matchesAlgorithm('naive_bayes', 'ensemble'), false);
 });
 
@@ -599,7 +600,7 @@ test('classifyLanguage recognizes Mansaka ako and koman without flagging pure Ma
   assert.equal(res.externalWordsFound.includes('ako'), false);
 });
 
-test('classifySentimentText distinguishes models and handles BiLSTM negation reversal', () => {
+test('classifySentimentText distinguishes models and handles Logistic Regression negation reversal', () => {
   const dataset = {
     datasetId: 'ds_neg_test',
     name: 'Negation Test',
@@ -610,12 +611,12 @@ test('classifySentimentText distinguishes models and handles BiLSTM negation rev
     isActive: true,
   };
 
-  // "Dili maayo" reverses positive "maayo" in BiLSTM/Ensemble, while bag-of-words Naive Bayes stays positive
+  // "Dili maayo" reverses positive "maayo" in Logistic Regression/Ensemble, while bag-of-words Naive Bayes stays positive
   const nb = classifySentimentText('Dili maayo an serbisyo', dataset, 'naive_bayes');
-  const bilstm = classifySentimentText('Dili maayo an serbisyo', dataset, 'bilstm');
+  const lr = classifySentimentText('Dili maayo an serbisyo', dataset, 'logistic_regression');
   const ensemble = classifySentimentText('Dili maayo an serbisyo', dataset, 'ensemble');
   assert.equal(nb.detected, 'positive');
-  assert.equal(bilstm.detected, 'negative');
+  assert.equal(lr.detected, 'negative');
   assert.equal(ensemble.detected, 'negative');
 
   // SVM neutral anchor damping differentiates marginal signals from strong positive

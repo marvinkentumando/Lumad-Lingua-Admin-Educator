@@ -92,10 +92,10 @@ const SENTIMENT_OPTIONS: {
       'Support Vector Machine classifier tuned for high-margin polarity separation on short text inputs.',
   },
   {
-    value: 'bilstm',
-    label: 'BiLSTM (bilstm)',
+    value: 'logistic_regression',
+    label: 'Logistic Regression (logistic_regression)',
     detail:
-      'Bidirectional LSTM sequence model that captures word order and broader sentence context.',
+      'Multinomial logistic regression classifier using contextual features, negation windows, and softmax probabilities.',
   },
 ];
 

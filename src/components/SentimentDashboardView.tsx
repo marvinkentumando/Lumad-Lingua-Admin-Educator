@@ -439,7 +439,7 @@ export function SentimentDashboardView({
   }, [filteredBenchmarkItems, activeClassifierDataset, evalModel]);
 
   const allModelEvaluations = useMemo(() => {
-    const models: SentimentAnalysisModel[] = ['ensemble', 'naive_bayes', 'svm', 'bilstm'];
+    const models: SentimentAnalysisModel[] = ['ensemble', 'naive_bayes', 'svm', 'logistic_regression'];
     return models.map((m) =>
       calculateModelEvaluation(filteredBenchmarkItems, activeClassifierDataset, m)
     );
@@ -449,7 +449,7 @@ export function SentimentDashboardView({
     const ens = allModelEvaluations.find((e) => e.model === 'ensemble');
     const nb = allModelEvaluations.find((e) => e.model === 'naive_bayes');
     const svm = allModelEvaluations.find((e) => e.model === 'svm');
-    const bilstm = allModelEvaluations.find((e) => e.model === 'bilstm');
+    const lr = allModelEvaluations.find((e) => e.model === 'logistic_regression');
 
     return [
       {
@@ -457,35 +457,35 @@ export function SentimentDashboardView({
         Ensemble: Math.round((ens?.accuracy ?? 0) * 100),
         'Naive Bayes': Math.round((nb?.accuracy ?? 0) * 100),
         SVM: Math.round((svm?.accuracy ?? 0) * 100),
-        BiLSTM: Math.round((bilstm?.accuracy ?? 0) * 100),
+        'Logistic Regression': Math.round((lr?.accuracy ?? 0) * 100),
       },
       {
         metric: 'Macro Precision',
         Ensemble: Math.round((ens?.macroPrecision ?? 0) * 100),
         'Naive Bayes': Math.round((nb?.macroPrecision ?? 0) * 100),
         SVM: Math.round((svm?.macroPrecision ?? 0) * 100),
-        BiLSTM: Math.round((bilstm?.macroPrecision ?? 0) * 100),
+        'Logistic Regression': Math.round((lr?.macroPrecision ?? 0) * 100),
       },
       {
         metric: 'Macro Recall',
         Ensemble: Math.round((ens?.macroRecall ?? 0) * 100),
         'Naive Bayes': Math.round((nb?.macroRecall ?? 0) * 100),
         SVM: Math.round((svm?.macroRecall ?? 0) * 100),
-        BiLSTM: Math.round((bilstm?.macroRecall ?? 0) * 100),
+        'Logistic Regression': Math.round((lr?.macroRecall ?? 0) * 100),
       },
       {
         metric: 'Macro F1',
         Ensemble: Math.round((ens?.macroF1 ?? 0) * 100),
         'Naive Bayes': Math.round((nb?.macroF1 ?? 0) * 100),
         SVM: Math.round((svm?.macroF1 ?? 0) * 100),
-        BiLSTM: Math.round((bilstm?.macroF1 ?? 0) * 100),
+        'Logistic Regression': Math.round((lr?.macroF1 ?? 0) * 100),
       },
       {
         metric: 'Weighted F1',
         Ensemble: Math.round((ens?.weightedF1 ?? 0) * 100),
         'Naive Bayes': Math.round((nb?.weightedF1 ?? 0) * 100),
         SVM: Math.round((svm?.weightedF1 ?? 0) * 100),
-        BiLSTM: Math.round((bilstm?.weightedF1 ?? 0) * 100),
+        'Logistic Regression': Math.round((lr?.weightedF1 ?? 0) * 100),
       },
     ];
   }, [allModelEvaluations]);
@@ -1075,7 +1075,7 @@ export function SentimentDashboardView({
       ensemble: 0,
       naive_bayes: 0,
       svm: 0,
-      bilstm: 0,
+      logistic_regression: 0,
     };
 
     for (const log of logs) {
@@ -1086,8 +1086,8 @@ export function SentimentDashboardView({
         counts.naive_bayes = (counts.naive_bayes || 0) + 1;
       } else if (formatted.includes('svm')) {
         counts.svm = (counts.svm || 0) + 1;
-      } else if (formatted.includes('bilstm')) {
-        counts.bilstm = (counts.bilstm || 0) + 1;
+      } else if (formatted.includes('logistic')) {
+        counts.logistic_regression = (counts.logistic_regression || 0) + 1;
       } else {
         const rawKey = (log.modelUsed || 'other').toLowerCase();
         counts[rawKey] = (counts[rawKey] || 0) + 1;
@@ -1099,7 +1099,7 @@ export function SentimentDashboardView({
       { id: 'ensemble', label: 'Ensemble Model', count: counts.ensemble },
       { id: 'naive_bayes', label: 'Naive Bayes', count: counts.naive_bayes },
       { id: 'svm', label: 'SVM Classifier', count: counts.svm },
-      { id: 'bilstm', label: 'BiLSTM Neural Net', count: counts.bilstm },
+      { id: 'logistic_regression', label: 'Logistic Regression', count: counts.logistic_regression },
     ];
 
     const standardIds = new Set(standard.map((s) => s.id));
@@ -2320,10 +2320,10 @@ export function SentimentDashboardView({
                     formula: 'Max Margin Hyperplane w·x + b',
                   },
                   {
-                    id: 'bilstm' as const,
-                    name: 'BiLSTM Neural Net',
-                    badge: 'Deep Recurrent',
-                    formula: 'Forward & Backward Hidden States',
+                    id: 'logistic_regression' as const,
+                    name: 'Logistic Regression',
+                    badge: 'Softmax Linear',
+                    formula: 'P(y=c|x) = softmax(w·x + b)',
                   },
                 ].map((m) => {
                   const mEval = allModelEvaluations.find((e) => e.model === m.id);
@@ -2537,7 +2537,7 @@ export function SentimentDashboardView({
                     <Bar dataKey="Ensemble" fill="#234c38" radius={[4, 4, 0, 0]} />
                     <Bar dataKey="Naive Bayes" fill="#d97706" radius={[4, 4, 0, 0]} />
                     <Bar dataKey="SVM" fill="#2563eb" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="BiLSTM" fill="#7c3aed" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="Logistic Regression" fill="#7c3aed" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -2586,11 +2586,11 @@ export function SentimentDashboardView({
 
                 <div className="rounded-[12px] border border-cream-border bg-cream-surface p-2.5">
                   <div className="flex items-center justify-between font-bold text-purple-800">
-                    <span>Bidirectional LSTM Neural Net</span>
-                    <span className="font-mono text-[11px] text-purple-700">Deep Sequence</span>
+                    <span>Logistic Regression (Multinomial)</span>
+                    <span className="font-mono text-[11px] text-purple-700">Softmax Linear</span>
                   </div>
                   <p className="mt-1 text-[11px] text-cream-text2">
-                    Dual recurrent networks reading forward and backward word sequences. Excels at detecting subtle negation modifiers in Mixed Mansaka sentences.
+                    Computes calibrated softmax class probabilities over weighted lexical features, intensifiers, and negation modifiers in Mixed Mansaka sentences.
                   </p>
                 </div>
               </div>

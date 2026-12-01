@@ -213,7 +213,7 @@ export interface AdminRecord {
 
 export type PronunciationAlgorithm = 'dtw_hmm' | 'dtw_only' | 'hmm_only';
 
-export type SentimentAnalysisModel = 'ensemble' | 'naive_bayes' | 'svm' | 'bilstm';
+export type SentimentAnalysisModel = 'ensemble' | 'naive_bayes' | 'svm' | 'logistic_regression';
 
 export interface AppSettings {
   pronunciationAlgorithm: PronunciationAlgorithm;
