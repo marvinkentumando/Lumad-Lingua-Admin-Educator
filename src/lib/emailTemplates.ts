@@ -37,6 +37,8 @@ interface BrandedEmailShellParams {
   highlightCodeValue?: string;
   ctaLabel?: string;
   ctaUrl?: string;
+  secondaryCtaLabel?: string;
+  secondaryCtaUrl?: string;
   instructions: string[];
   expiryNotice?: string;
   logoSrc?: string;
@@ -48,6 +50,7 @@ function buildBrandedEmailShell(params: BrandedEmailShellParams): BrandedEmailTe
       ? params.logoSrc
       : '';
   const safeCtaUrl = params.ctaUrl ? sanitizeHttpUrl(params.ctaUrl) : '';
+  const safeSecondaryCtaUrl = params.secondaryCtaUrl ? sanitizeHttpUrl(params.secondaryCtaUrl) : '';
 
   const detailsMarkup =
     params.detailRows && params.detailRows.length > 0
@@ -81,9 +84,9 @@ function buildBrandedEmailShell(params: BrandedEmailShellParams): BrandedEmailTe
     : '';
 
   const ctaMarkup =
-    params.ctaLabel && safeCtaUrl !== '#'
+    params.ctaLabel && safeCtaUrl && safeCtaUrl !== '#'
       ? `
-        <table role="presentation" cellpadding="0" cellspacing="0" style="margin: 24px auto;">
+        <table role="presentation" cellpadding="0" cellspacing="0" style="margin: 24px auto 14px;">
           <tr>
             <td align="center" style="border-radius: 12px; background-color: #1B3B20; border: 2px solid #D4A000;">
               <a href="${escapeHtml(safeCtaUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 13px 28px; font-family: Arial, Helvetica, sans-serif; font-size: 14px; font-weight: 700; color: #F7D86B; text-decoration: none;">
@@ -96,6 +99,23 @@ function buildBrandedEmailShell(params: BrandedEmailShellParams): BrandedEmailTe
           If the button does not work, copy and paste this link into your browser:<br />
           <a href="${escapeHtml(safeCtaUrl)}" style="color: #1B3B20; text-decoration: underline;">${escapeHtml(safeCtaUrl)}</a>
         </p>
+      `
+      : '';
+
+  const secondaryCtaMarkup =
+    params.secondaryCtaLabel && safeSecondaryCtaUrl && safeSecondaryCtaUrl !== '#'
+      ? `
+        <div style="margin: 16px 0 18px; padding: 14px 16px; background-color: #F6F4EC; border: 1px solid #D4C8A0; border-radius: 12px; text-align: center;">
+          <p style="margin: 0 0 10px; font-size: 12px; font-weight: 700; color: #1B3B20;">
+            Confirm your email address before or after first sign-in:
+          </p>
+          <a href="${escapeHtml(safeSecondaryCtaUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 10px 22px; border-radius: 10px; background-color: #FDFCF9; border: 2px solid #1B3B20; font-family: Arial, Helvetica, sans-serif; font-size: 13px; font-weight: 700; color: #1B3B20; text-decoration: none;">
+            ${escapeHtml(params.secondaryCtaLabel)}
+          </a>
+          <p style="margin: 10px 0 0; font-size: 11px; line-height: 1.4; color: #5A6B5C; word-break: break-all;">
+            Verification link: <a href="${escapeHtml(safeSecondaryCtaUrl)}" style="color: #1B3B20; text-decoration: underline;">${escapeHtml(safeSecondaryCtaUrl)}</a>
+          </p>
+        </div>
       `
       : '';
 
@@ -173,6 +193,7 @@ function buildBrandedEmailShell(params: BrandedEmailShellParams): BrandedEmailTe
               ${detailsMarkup}
               ${codeMarkup}
               ${ctaMarkup}
+              ${secondaryCtaMarkup}
               ${instructionsMarkup}
               ${expiryMarkup}
             </td>
@@ -205,7 +226,10 @@ function buildBrandedEmailShell(params: BrandedEmailShellParams): BrandedEmailTe
     ...(params.highlightCodeValue
       ? [`${params.highlightCodeLabel || 'Temporary Password'}: ${params.highlightCodeValue}`]
       : []),
-    ...(safeCtaUrl !== '#' ? [`Action Link: ${safeCtaUrl}`] : []),
+    ...(safeCtaUrl && safeCtaUrl !== '#' ? [`Action Link: ${safeCtaUrl}`] : []),
+    ...(safeSecondaryCtaUrl && safeSecondaryCtaUrl !== '#'
+      ? [`Verification Link: ${safeSecondaryCtaUrl}`]
+      : []),
     ...params.instructions.map((s, idx) => `${idx + 1}. ${s}`),
     ...(params.expiryNotice ? ['', params.expiryNotice] : []),
   ];
@@ -264,7 +288,7 @@ export function buildAdminTempCredentialsEmail(input: {
     'Sign in with your email address and the one-time temporary password shown above.',
     'You will be required to set a new personal password immediately before accessing any system features.',
     ...(input.verifyUrl
-      ? ['Verify your email address using your verification link when prompted.']
+      ? ['Click "Verify Email Address" below to confirm your email address.']
       : []),
   ];
 
@@ -285,6 +309,8 @@ export function buildAdminTempCredentialsEmail(input: {
     highlightCodeValue: input.tempPassword,
     ctaLabel: 'Sign In to Lumad Lingua',
     ctaUrl: input.loginUrl,
+    secondaryCtaLabel: input.verifyUrl ? 'Verify Email Address' : undefined,
+    secondaryCtaUrl: input.verifyUrl,
     instructions,
     expiryNotice: `Important: Temporary credentials expire on ${input.expiresAtLabel} and are invalidated as soon as you set your new password.`,
     logoSrc: input.logoSrc,

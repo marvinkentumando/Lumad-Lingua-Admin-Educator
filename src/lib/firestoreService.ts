@@ -1922,10 +1922,31 @@ export async function clearMustChangePassword(uid: string): Promise<void> {
     tempPasswordExpiresAt: null,
     updatedAt: serverTimestamp(),
   };
-  await Promise.all([
-    updateDoc(doc(db, 'admins', uid), patch).catch(() => {}),
-    updateDoc(doc(db, 'users', uid), patch).catch(() => {}),
+
+  const isNotFound = (err: unknown): boolean => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    return code === 'not-found' || code.endsWith('/not-found');
+  };
+
+  const results = await Promise.allSettled([
+    updateDoc(doc(db, 'admins', uid), patch),
+    updateDoc(doc(db, 'users', uid), patch),
   ]);
+
+  const errors: unknown[] = [];
+  for (const res of results) {
+    if (res.status === 'rejected' && !isNotFound(res.reason)) {
+      errors.push(res.reason);
+    }
+  }
+
+  // If both failed (or the single existing doc failed permission), surface the first real error
+  if (errors.length === 2 || (errors.length === 1 && results.every((r) => r.status === 'rejected'))) {
+    throw errors[0] instanceof Error ? errors[0] : new Error(String(errors[0]));
+  }
 }
 
 export function subscribeToAdminRecords(

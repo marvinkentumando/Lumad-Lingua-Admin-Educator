@@ -709,7 +709,10 @@ test('emailTemplates render Lumad Lingua branding, clear instructions, expiry no
   assert.ok(tempCreds.html.includes('Educator'));
   assert.ok(tempCreds.html.includes('Nov 30, 2026, 8:00 AM'));
   assert.ok(tempCreds.html.includes('required to set a new personal password'));
+  assert.ok(tempCreds.html.includes('Verify Email Address'));
+  assert.ok(tempCreds.html.includes('oobCode=xyz'));
   assert.ok(tempCreds.text.includes('One-Time Temporary Password: TempPass!23498'));
+  assert.ok(tempCreds.text.includes('Verification Link: https://lumadlingua.app/?mode=verifyEmail&oobCode=xyz'));
 
   const reset = buildPasswordResetEmail({
     email: 'user@example.com',

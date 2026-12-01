@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AdminRole } from '../types/lumad';
+import { validateStrongPassword } from './AuthActionView';
 
 interface AccountModalProps {
   open: boolean;
@@ -119,10 +120,18 @@ export function AccountModal({
       setPasswordStatus({ type: 'error', message: 'Enter your current password.' });
       return;
     }
-    if (newPassword.length < 6) {
+    if (newPassword === currentPassword) {
       setPasswordStatus({
         type: 'error',
-        message: 'New password must be at least 6 characters.',
+        message: 'New password must be different from your current password.',
+      });
+      return;
+    }
+    const strengthErr = validateStrongPassword(newPassword);
+    if (strengthErr) {
+      setPasswordStatus({
+        type: 'error',
+        message: strengthErr,
       });
       return;
     }
@@ -365,7 +374,7 @@ export function AccountModal({
                       autoComplete="new-password"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="At least 6 characters"
+                      placeholder="Min. 8 chars (A-Z, a-z, 0-9)"
                       className="brand-input mt-1 w-full px-3.5 py-2 text-sm"
                     />
                   </div>

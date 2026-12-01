@@ -53,6 +53,8 @@ const UsersView = lazy(() =>
 );
 import {
   adminProvisionUser,
+  completeFirstLoginServer,
+  deleteAuthUserServer,
   requestBrandedEmailVerification,
   requestBrandedPasswordReset,
   subscribeNotificationStream,
@@ -227,7 +229,7 @@ function formatAuthError(err: unknown): string {
     case 'auth/email-already-in-use':
       return 'An account with this email already exists. Try signing in instead.';
     case 'auth/weak-password':
-      return 'Password must be at least 6 characters.';
+      return 'Password must be at least 8 characters with uppercase, lowercase, and a number.';
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a moment and try again.';
     case 'auth/operation-not-allowed':
@@ -284,6 +286,14 @@ export default function App() {
     parsePendingAuthActionFromUrl()
   );
   const recentPasswordResetEmailRef = useRef<string | null>(null);
+  if (recentPasswordResetEmailRef.current === null && typeof window !== 'undefined') {
+    try {
+      const saved = sessionStorage.getItem('lumad_recent_pw_reset_email');
+      if (saved) recentPasswordResetEmailRef.current = saved;
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }
 
   const [emailVerified, setEmailVerified] = useState(false);
   const [accountSuspended, setAccountSuspended] = useState(false);
@@ -374,14 +384,42 @@ export default function App() {
           role = verifiedBootstrap ? 'admin' : 'learner';
         }
 
-        if (
-          nextFirstLogin.mustChangePassword &&
-          recentPasswordResetEmailRef.current &&
-          user.email?.toLowerCase() === recentPasswordResetEmailRef.current
-        ) {
-          recentPasswordResetEmailRef.current = null;
-          await clearMustChangePassword(user.uid).catch(() => {});
-          nextFirstLogin = { mustChangePassword: false };
+        if (nextFirstLogin.mustChangePassword) {
+          const sameTabResetMatches = Boolean(
+            recentPasswordResetEmailRef.current &&
+              user.email?.toLowerCase() === recentPasswordResetEmailRef.current
+          );
+          if (sameTabResetMatches) {
+            recentPasswordResetEmailRef.current = null;
+            try {
+              sessionStorage.removeItem('lumad_recent_pw_reset_email');
+            } catch {
+              // Ignore sessionStorage errors
+            }
+            try {
+              const { persistedByServer } = await completeFirstLoginServer({
+                fromPasswordReset: true,
+              });
+              if (!persistedByServer) {
+                await clearMustChangePassword(user.uid);
+              }
+            } catch {
+              await clearMustChangePassword(user.uid).catch(() => {});
+            }
+            nextFirstLogin = { mustChangePassword: false };
+          } else {
+            try {
+              const syncRes = await completeFirstLoginServer({ syncIfReset: true });
+              if (syncRes.syncedFromReset) {
+                if (!syncRes.persistedByServer) {
+                  await clearMustChangePassword(user.uid).catch(() => {});
+                }
+                nextFirstLogin = { mustChangePassword: false };
+              }
+            } catch {
+              // Non-blocking fallback: keep forced change gate active
+            }
+          }
         }
 
         if (!suspended) {
@@ -427,6 +465,30 @@ export default function App() {
       unsubAuth();
     };
   }, []);
+
+  useEffect(() => {
+    const uid = currentUser?.uid;
+    if (!uid) {
+      setLocallyReadIds(new Set());
+      setLocallyUnreadIds(new Set());
+      return;
+    }
+    try {
+      const readRaw = localStorage.getItem(`lumad_notif_read_${uid}`);
+      const unreadRaw = localStorage.getItem(`lumad_notif_unread_${uid}`);
+      setLocallyReadIds(
+        new Set(Array.isArray(JSON.parse(readRaw || '[]')) ? (JSON.parse(readRaw || '[]') as string[]) : [])
+      );
+      setLocallyUnreadIds(
+        new Set(
+          Array.isArray(JSON.parse(unreadRaw || '[]')) ? (JSON.parse(unreadRaw || '[]') as string[]) : []
+        )
+      );
+    } catch {
+      setLocallyReadIds(new Set());
+      setLocallyUnreadIds(new Set());
+    }
+  }, [currentUser?.uid]);
 
   useEffect(() => {
     if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(activeSection)) {
@@ -617,7 +679,11 @@ export default function App() {
       details?: Record<string, unknown>;
     }) => {
       if (!currentUser) return;
-      const actorRoleForLog = activeRole;
+      const actorRoleForLog = adminRole;
+      const effectiveDetails =
+        adminRole === 'admin' && previewRole
+          ? { ...(params.details ?? {}), previewingAs: previewRole }
+          : params.details;
       const actorEmailForLog = currentUser.email ?? 'unknown';
       const actorUidForLog = currentUser.uid;
       const actorNameForLog =
@@ -633,7 +699,7 @@ export default function App() {
         actorRole: actorRoleForLog,
         actorName: actorNameForLog,
         status: statusForLog,
-        details: params.details,
+        details: effectiveDetails,
       }).catch(() => {
         const localEntry: AuditLogEntry = {
           id: `local_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -646,7 +712,7 @@ export default function App() {
           actorEmail: actorEmailForLog,
           actorRole: actorRoleForLog,
           status: statusForLog,
-          details: params.details,
+          details: effectiveDetails,
           createdAt: new Date().toISOString(),
         };
         setAuditLogs((prev) => [localEntry, ...prev].slice(0, 100));
@@ -683,7 +749,7 @@ export default function App() {
         });
       }
     },
-    [currentUser, activeRole]
+    [currentUser, adminRole, previewRole]
   );
 
   const handleRefreshAuditLogs = useCallback(async () => {
@@ -737,21 +803,32 @@ export default function App() {
       });
   }, [notifications, sseNotifications, locallyReadIds, locallyUnreadIds, currentUser, activeRole]);
 
+  const persistLocalNotificationSets = useCallback(
+    (uid: string, readSet: Set<string>, unreadSet: Set<string>) => {
+      try {
+        localStorage.setItem(`lumad_notif_read_${uid}`, JSON.stringify(Array.from(readSet).slice(-200)));
+        localStorage.setItem(
+          `lumad_notif_unread_${uid}`,
+          JSON.stringify(Array.from(unreadSet).slice(-200))
+        );
+      } catch {
+        // Ignore localStorage quota/privacy errors
+      }
+    },
+    []
+  );
+
   const handleMarkNotificationRead = useCallback(
     (notificationId: string) => {
       const uid = currentUser?.uid;
       if (!uid) return;
-      setLocallyUnreadIds((prev) => {
-        if (!prev.has(notificationId)) return prev;
-        const next = new Set(prev);
-        next.delete(notificationId);
-        return next;
-      });
-      setLocallyReadIds((prev) => {
-        const next = new Set(prev);
-        next.add(notificationId);
-        return next;
-      });
+      const nextUnread = new Set(locallyUnreadIds);
+      nextUnread.delete(notificationId);
+      const nextRead = new Set(locallyReadIds);
+      nextRead.add(notificationId);
+      setLocallyUnreadIds(nextUnread);
+      setLocallyReadIds(nextRead);
+      persistLocalNotificationSets(uid, nextRead, nextUnread);
       if (
         !notificationId.startsWith('local_') &&
         !notificationId.startsWith('sse_') &&
@@ -760,24 +837,20 @@ export default function App() {
         void markNotificationRead(notificationId, uid).catch(() => {});
       }
     },
-    [currentUser?.uid]
+    [currentUser?.uid, locallyReadIds, locallyUnreadIds, persistLocalNotificationSets]
   );
 
   const handleMarkNotificationUnread = useCallback(
     (notificationId: string) => {
       const uid = currentUser?.uid;
       if (!uid) return;
-      setLocallyReadIds((prev) => {
-        if (!prev.has(notificationId)) return prev;
-        const next = new Set(prev);
-        next.delete(notificationId);
-        return next;
-      });
-      setLocallyUnreadIds((prev) => {
-        const next = new Set(prev);
-        next.add(notificationId);
-        return next;
-      });
+      const nextRead = new Set(locallyReadIds);
+      nextRead.delete(notificationId);
+      const nextUnread = new Set(locallyUnreadIds);
+      nextUnread.add(notificationId);
+      setLocallyReadIds(nextRead);
+      setLocallyUnreadIds(nextUnread);
+      persistLocalNotificationSets(uid, nextRead, nextUnread);
       if (
         !notificationId.startsWith('local_') &&
         !notificationId.startsWith('sse_') &&
@@ -786,7 +859,7 @@ export default function App() {
         void markNotificationUnread(notificationId, uid).catch(() => {});
       }
     },
-    [currentUser?.uid]
+    [currentUser?.uid, locallyReadIds, locallyUnreadIds, persistLocalNotificationSets]
   );
 
   const handleMarkAllNotificationsRead = useCallback(() => {
@@ -796,23 +869,22 @@ export default function App() {
       .filter((n) => !n.readBy.includes(uid))
       .map((n) => n.id);
     if (unreadIds.length === 0) return;
-    setLocallyUnreadIds((prev) => {
-      const next = new Set(prev);
-      for (const id of unreadIds) next.delete(id);
-      return next;
-    });
-    setLocallyReadIds((prev) => {
-      const next = new Set(prev);
-      for (const id of unreadIds) next.add(id);
-      return next;
-    });
+    const nextUnread = new Set(locallyUnreadIds);
+    const nextRead = new Set(locallyReadIds);
+    for (const id of unreadIds) {
+      nextUnread.delete(id);
+      nextRead.add(id);
+    }
+    setLocallyUnreadIds(nextUnread);
+    setLocallyReadIds(nextRead);
+    persistLocalNotificationSets(uid, nextRead, nextUnread);
     const remoteIds = unreadIds.filter(
       (id) => !id.startsWith('local_') && !id.startsWith('sse_') && !id.startsWith('cron_')
     );
     if (remoteIds.length > 0) {
       void markAllNotificationsRead(remoteIds, uid).catch(() => {});
     }
-  }, [currentUser?.uid, mergedNotifications]);
+  }, [currentUser?.uid, mergedNotifications, locallyReadIds, locallyUnreadIds, persistLocalNotificationSets]);
 
   const handleSaveSettings = async (
     next: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel' | 'apifyEnabled'>
@@ -878,17 +950,11 @@ export default function App() {
         actorName: name.trim() || email.split('@')[0],
         status: 'success',
       }).catch(() => {});
-      void createAppNotification({
-        title: 'New Account Registered',
-        message: `${email} created a new Lumad Lingua account and awaits email verification.`,
-        category: 'users',
-        targetSection: 'users',
-        actorEmail: email,
-        recipientRoles: ['admin'],
-      }).catch(() => {});
 
+      let notifiedByServer = false;
       try {
-        await requestBrandedEmailVerification();
+        const res = await requestBrandedEmailVerification({ isNewSignup: true });
+        notifiedByServer = Boolean(res.signupNotifiedByServer);
         showToast('Account created! Verification email sent — check your inbox.');
       } catch {
         try {
@@ -897,6 +963,17 @@ export default function App() {
         } catch {
           showToast('Account created. Request a verification link before accessing features.');
         }
+      }
+
+      if (!notifiedByServer) {
+        void createAppNotification({
+          title: 'New Account Registered',
+          message: `${email} created a new Lumad Lingua account and awaits email verification.`,
+          category: 'users',
+          targetSection: 'users',
+          actorEmail: email,
+          recipientRoles: ['admin'],
+        }).catch(() => {});
       }
     } catch (err) {
       const msg = formatAuthError(err);
@@ -1038,11 +1115,29 @@ export default function App() {
     if (!user || !user.email) {
       throw new Error('You must be signed in with your temporary credentials first.');
     }
+    if (firstLoginState?.tempPasswordExpiresAt) {
+      const expMs = Date.parse(firstLoginState.tempPasswordExpiresAt);
+      if (Number.isFinite(expMs) && expMs < Date.now()) {
+        throw new Error(
+          'Your temporary credentials have expired. Please request a fresh password reset email below.'
+        );
+      }
+    }
     try {
       const credential = EmailAuthProvider.credential(user.email, currentTempPassword);
       await reauthenticateWithCredential(user, credential);
+      await completeFirstLoginServer({ verifyOnly: true });
       await updatePassword(user, newPassword);
-      await clearMustChangePassword(user.uid);
+      let cleared = false;
+      try {
+        const { persistedByServer } = await completeFirstLoginServer();
+        cleared = persistedByServer;
+      } catch {
+        cleared = false;
+      }
+      if (!cleared) {
+        await clearMustChangePassword(user.uid);
+      }
       setFirstLoginState({ mustChangePassword: false });
       setAdminRecords((prev) =>
         prev.map((rec) =>
@@ -1335,12 +1430,14 @@ export default function App() {
       setAdminRoles((prev) => ({ ...prev, [userId]: role }));
       setAdminRecords((prev) => {
         const idx = prev.findIndex((r) => r.userId === userId);
-        const existingStatus = idx >= 0 ? prev[idx].status : 'active';
+        const existing = idx >= 0 ? prev[idx] : undefined;
         const updated: AdminRecord = {
           userId,
           role,
           email,
-          status: status ?? existingStatus ?? 'active',
+          status: status ?? existing?.status ?? 'active',
+          mustChangePassword: existing?.mustChangePassword,
+          tempPasswordExpiresAt: existing?.tempPasswordExpiresAt,
           updatedAt: new Date().toISOString(),
         };
         if (idx >= 0) {
@@ -1376,6 +1473,7 @@ export default function App() {
   const handleDeleteAdminOnly = async (userId: string) => {
     try {
       await deleteAdminRecord(userId);
+      const authRes = await deleteAuthUserServer(userId).catch(() => ({ authDeleted: false }));
       setAdminRecords((prev) => prev.filter((r) => r.userId !== userId));
       setAdminRoles((prev) => {
         const next = { ...prev };
@@ -1386,13 +1484,17 @@ export default function App() {
         action: 'delete',
         collection: 'admins',
         targetId: userId,
-        summary: `Removed admin role record (${userId})`,
+        summary: `Removed admin role record (${userId})${authRes.authDeleted ? ' and deleted Firebase Auth login' : ''}`,
         notificationTitle: 'Role record removed',
         notificationMessage: `Removed role entry for user ${userId}.`,
         category: 'security',
         targetSection: 'users',
       });
-      showToast('Role entry deleted.');
+      showToast(
+        authRes.authDeleted
+          ? 'Role entry and Firebase Auth login deleted.'
+          : 'Role entry deleted.'
+      );
     } catch (err) {
       const parsed = parseErrorMessage(err);
       setError(parsed.message);
@@ -1403,6 +1505,7 @@ export default function App() {
     if (!db) return;
     try {
       const cascaded = await deleteFirestoreDocument(collection, id, db);
+      let authDeleted = false;
       if (collection === 'vocabulary') {
         setDb((prev) => {
           if (!prev) return prev;
@@ -1412,6 +1515,8 @@ export default function App() {
         });
       }
       if (collection === 'users') {
+        const authRes = await deleteAuthUserServer(id).catch(() => ({ authDeleted: false }));
+        authDeleted = authRes.authDeleted;
         setAdminRecords((prev) => prev.filter((r) => r.userId !== id));
         setAdminRoles((prev) => {
           const next = { ...prev };
@@ -1423,15 +1528,18 @@ export default function App() {
         action: 'delete',
         collection,
         targetId: id,
-        summary: `Deleted ${label} (${id})${cascaded > 0 ? ` with ${cascaded} cascaded record(s)` : ''}`,
+        summary: `Deleted ${label} (${id})${cascaded > 0 ? ` with ${cascaded} cascaded record(s)` : ''}${authDeleted ? ' + Firebase Auth login' : ''}`,
         notificationTitle: `${label} deleted`,
         notificationMessage: `Deleted ${label.toLowerCase()} ${id}.`,
         category: collection === 'users' ? 'users' : 'curriculum',
         targetSection: toNavSection(collection),
-        details: cascaded > 0 ? { cascadedRecords: cascaded } : undefined,
+        details:
+          cascaded > 0 || authDeleted
+            ? { ...(cascaded > 0 ? { cascadedRecords: cascaded } : {}), ...(authDeleted ? { authDeleted: true } : {}) }
+            : undefined,
       });
       const suffix = cascaded > 0 ? ` (${cascaded} linked record(s) removed)` : '';
-      showToast(`${label} deleted${suffix}.`);
+      showToast(`${label} deleted${suffix}${authDeleted ? ' and Auth login removed' : ''}.`);
     } catch (err) {
       const parsed = parseErrorMessage(err);
       setError(parsed.message);
@@ -1850,7 +1958,13 @@ export default function App() {
           }
         }}
         onPasswordResetCompleted={(email) => {
-          recentPasswordResetEmailRef.current = email.toLowerCase();
+          const normalized = email.toLowerCase();
+          recentPasswordResetEmailRef.current = normalized;
+          try {
+            sessionStorage.setItem('lumad_recent_pw_reset_email', normalized);
+          } catch {
+            // Ignore sessionStorage errors
+          }
         }}
         onDone={() => {
           setPendingAuthAction(null);

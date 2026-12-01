@@ -1179,8 +1179,8 @@ export function UsersView({
         description={
           deletingUser
             ? deletingUser.hasLearnerProfile
-              ? `Permanently delete ${deletingUser.name} (${deletingUser.email}) and their Firestore progress and role records? Note: Firebase Authentication login access must be disabled or removed separately in Firebase Console.`
-              : `Remove role entry for ${deletingUser.name} (${deletingUser.email}) from the admins directory?`
+              ? `Permanently delete ${deletingUser.name} (${deletingUser.email}), their Firestore progress and role records, and remove their Firebase Authentication login (when Service Account is configured)?`
+              : `Remove role entry for ${deletingUser.name} (${deletingUser.email}) and delete their Firebase Authentication login (when Service Account is configured)?`
             : ''
         }
         confirmLabel="Delete Account"

@@ -532,3 +532,211 @@ test('Forgot password, email verification, SSE stream, and scheduled cron notifi
   }
 });
 
+test('verifyStaffSession blocks mustChangePassword and unverified password staff; admin delete and complete-first-login enforce guardrails', async () => {
+  const originalFetch = globalThis.fetch;
+  let scenario: 'mustChange' | 'expiredTemp' | 'resetSynced' | 'unverified' | 'admin' = 'mustChange';
+
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith('http://127.0.0.1:')) {
+      return originalFetch(input, init);
+    }
+
+    if (url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup')) {
+      if (scenario === 'mustChange' || scenario === 'expiredTemp') {
+        return new Response(
+          JSON.stringify({
+            users: [{ localId: 'uid_temp_1', email: 'tempstaff@example.com', emailVerified: false }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (scenario === 'resetSynced') {
+        return new Response(
+          JSON.stringify({
+            users: [
+              {
+                localId: 'uid_temp_1',
+                email: 'tempstaff@example.com',
+                emailVerified: false,
+                passwordUpdatedAt: Date.parse('2026-11-30T12:00:00Z'),
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (scenario === 'unverified') {
+        return new Response(
+          JSON.stringify({
+            users: [
+              {
+                localId: 'uid_unv_1',
+                email: 'unverified@example.com',
+                emailVerified: false,
+                providerUserInfo: [{ providerId: 'password' }],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          users: [{ localId: 'uid_admin_1', email: 'marvinkentumando@gmail.com', emailVerified: true }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/documents/admins/uid_temp_1')) {
+      if (scenario === 'expiredTemp') {
+        return new Response(
+          JSON.stringify({
+            fields: {
+              role: { stringValue: 'educator' },
+              status: { stringValue: 'active' },
+              mustChangePassword: { booleanValue: true },
+              tempPasswordIssuedAt: { stringValue: '2020-01-01T00:00:00Z' },
+              tempPasswordExpiresAt: { stringValue: '2020-01-02T00:00:00Z' },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          fields: {
+            role: { stringValue: 'educator' },
+            status: { stringValue: 'active' },
+            mustChangePassword: { booleanValue: true },
+            tempPasswordIssuedAt: { stringValue: '2026-11-30T10:00:00Z' },
+            tempPasswordExpiresAt: { stringValue: '2099-01-02T00:00:00Z' },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/documents/users/uid_temp_1')) {
+      return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    if (url.includes('/documents/admins/uid_unv_1')) {
+      return new Response(
+        JSON.stringify({
+          fields: {
+            role: { stringValue: 'educator' },
+            status: { stringValue: 'active' },
+            mustChangePassword: { booleanValue: false },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    throw new Error(`Unexpected external fetch in security gate test: ${url}`);
+  };
+
+  try {
+    await withTestServer(async (baseUrl) => {
+      // 1. Staff user with mustChangePassword=true is blocked from SSE stream
+      scenario = 'mustChange';
+      const mustChangeRes = await fetch(`${baseUrl}/api/notifications/stream`, {
+        headers: { Authorization: 'Bearer fake_temp_token' },
+      });
+      assert.equal(mustChangeRes.status, 401);
+      const mustChangeJson = (await mustChangeRes.json()) as { code?: string };
+      assert.equal(mustChangeJson.code, 'PASSWORD_CHANGE_REQUIRED');
+
+      // 2. Unverified password-provider staff user is blocked from SSE stream
+      scenario = 'unverified';
+      const unverifiedRes = await fetch(`${baseUrl}/api/notifications/stream`, {
+        headers: { Authorization: 'Bearer fake_unv_token' },
+      });
+      assert.equal(unverifiedRes.status, 401);
+      const unverifiedJson = (await unverifiedRes.json()) as { code?: string };
+      assert.equal(unverifiedJson.code, 'EMAIL_NOT_VERIFIED');
+
+      // 3. complete-first-login requires auth, enforces 24h expiry, and supports cross-browser reset sync
+      const unauthComplete = await fetch(`${baseUrl}/api/auth/complete-first-login`, {
+        method: 'POST',
+      });
+      assert.equal(unauthComplete.status, 401);
+
+      scenario = 'expiredTemp';
+      const expiredVerifyRes = await fetch(`${baseUrl}/api/auth/complete-first-login`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer fake_temp_token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ verifyOnly: true }),
+      });
+      assert.equal(expiredVerifyRes.status, 403);
+      const expiredJson = (await expiredVerifyRes.json()) as { code?: string };
+      assert.equal(expiredJson.code, 'TEMP_PASSWORD_EXPIRED');
+
+      scenario = 'mustChange';
+      const syncUnresetRes = await fetch(`${baseUrl}/api/auth/complete-first-login`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer fake_temp_token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ syncIfReset: true }),
+      });
+      assert.equal(syncUnresetRes.status, 200);
+      const syncUnresetJson = (await syncUnresetRes.json()) as { syncedFromReset?: boolean };
+      assert.equal(syncUnresetJson.syncedFromReset, false);
+
+      scenario = 'resetSynced';
+      const syncResetRes = await fetch(`${baseUrl}/api/auth/complete-first-login`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer fake_temp_token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ syncIfReset: true }),
+      });
+      assert.equal(syncResetRes.status, 200);
+      const syncResetJson = (await syncResetRes.json()) as { syncedFromReset?: boolean };
+      assert.equal(syncResetJson.syncedFromReset, true);
+
+      scenario = 'mustChange';
+      const authComplete = await fetch(`${baseUrl}/api/auth/complete-first-login`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer fake_temp_token' },
+      });
+      assert.equal(authComplete.status, 200);
+      const completeJson = (await authComplete.json()) as { ok?: boolean; persistedByServer?: boolean };
+      assert.equal(completeJson.ok, true);
+      assert.equal(completeJson.persistedByServer, false);
+
+      // 4. DELETE /api/admin/users/:uid rejects self-delete and handles safe UID deletion
+      scenario = 'admin';
+      const selfDelRes = await fetch(`${baseUrl}/api/admin/users/uid_admin_1`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer fake_admin_token' },
+      });
+      assert.equal(selfDelRes.status, 400);
+
+      const badUidRes = await fetch(`${baseUrl}/api/admin/users/bad$uid!`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer fake_admin_token' },
+      });
+      assert.equal(badUidRes.status, 400);
+
+      const otherDelRes = await fetch(`${baseUrl}/api/admin/users/uid_target_2`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer fake_admin_token' },
+      });
+      assert.equal(otherDelRes.status, 200);
+      const otherDelJson = (await otherDelRes.json()) as { authDeleted?: boolean };
+      assert.equal(otherDelJson.authDeleted, false);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+

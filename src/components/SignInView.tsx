@@ -12,6 +12,7 @@ import {
   User as UserIcon,
   UserPlus,
 } from 'lucide-react';
+import { validateStrongPassword } from './AuthActionView';
 
 interface SignInViewProps {
   onGoogleSignIn: () => Promise<void>;
@@ -99,8 +100,9 @@ export function SignInView({
         setError('Please enter your full name.');
         return;
       }
-      if (password.length < 6) {
-        setError('Password must be at least 6 characters.');
+      const strengthError = validateStrongPassword(password);
+      if (strengthError) {
+        setError(strengthError);
         return;
       }
       if (password !== confirmPassword) {
@@ -307,7 +309,9 @@ export function SignInView({
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter your password'}
+                  placeholder={
+                    mode === 'signup' ? 'Min. 8 chars (A-Z, a-z, 0-9)' : 'Enter your password'
+                  }
                   className="brand-input w-full py-2.5 pr-10 pl-10 text-sm"
                   disabled={busy}
                   required

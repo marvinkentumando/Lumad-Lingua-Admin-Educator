@@ -91,9 +91,12 @@ export async function requestBrandedPasswordReset(email: string): Promise<{
   };
 }
 
-export async function requestBrandedEmailVerification(): Promise<{
+export async function requestBrandedEmailVerification(options?: {
+  isNewSignup?: boolean;
+}): Promise<{
   sent: boolean;
   deliveryMode: 'branded_email' | 'firebase_default';
+  signupNotifiedByServer?: boolean;
 }> {
   const idToken = await getBearerToken();
   const res = await fetch('/api/auth/send-verification', {
@@ -102,11 +105,12 @@ export async function requestBrandedEmailVerification(): Promise<{
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
-    body: JSON.stringify({}),
+    body: JSON.stringify(options?.isNewSignup ? { isNewSignup: true } : {}),
   });
   const data = (await res.json().catch(() => ({}))) as {
     sent?: boolean;
     deliveryMode?: 'branded_email' | 'firebase_default';
+    signupNotifiedByServer?: boolean;
     error?: string;
   };
   if (!res.ok) {
@@ -115,6 +119,7 @@ export async function requestBrandedEmailVerification(): Promise<{
   return {
     sent: Boolean(data.sent),
     deliveryMode: data.deliveryMode === 'branded_email' ? 'branded_email' : 'firebase_default',
+    signupNotifiedByServer: Boolean(data.signupNotifiedByServer),
   };
 }
 
@@ -138,6 +143,62 @@ export async function triggerCronNotifications(): Promise<{
   return {
     triggered: Number(data.triggered ?? 0),
     notifications: Array.isArray(data.notifications) ? data.notifications : [],
+  };
+}
+
+export async function completeFirstLoginServer(options?: {
+  verifyOnly?: boolean;
+  fromPasswordReset?: boolean;
+  syncIfReset?: boolean;
+}): Promise<{ persistedByServer: boolean; syncedFromReset?: boolean }> {
+  const idToken = await getBearerToken();
+  const res = await fetch('/api/auth/complete-first-login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(options ?? {}),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    persistedByServer?: boolean;
+    syncedFromReset?: boolean;
+    code?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || `Failed to complete first-login activation (${res.status}).`);
+  }
+  return {
+    persistedByServer: Boolean(data.persistedByServer),
+    syncedFromReset: Boolean(data.syncedFromReset),
+  };
+}
+
+export async function deleteAuthUserServer(uid: string): Promise<{
+  authDeleted: boolean;
+  userNotFoundInAuth?: boolean;
+  reason?: string;
+}> {
+  const idToken = await getBearerToken();
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(uid)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    authDeleted?: boolean;
+    userNotFoundInAuth?: boolean;
+    reason?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || `Failed to remove Firebase Auth user (${res.status}).`);
+  }
+  return {
+    authDeleted: Boolean(data.authDeleted),
+    userNotFoundInAuth: Boolean(data.userNotFoundInAuth),
+    reason: data.reason,
   };
 }
 

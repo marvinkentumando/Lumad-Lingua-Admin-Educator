@@ -179,12 +179,21 @@ async function verifyStaffSession(
     }
 
     const lookupData = (await lookupRes.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        providerUserInfo?: Array<{ providerId?: string }>;
+      }>;
     };
     const fbUser = lookupData?.users?.[0];
     const uid = fbUser?.localId;
     const email = (fbUser?.email ?? '').toLowerCase();
     const emailVerified = fbUser?.emailVerified === true;
+    const hasPasswordProvider =
+      !Array.isArray(fbUser?.providerUserInfo) ||
+      fbUser.providerUserInfo.length === 0 ||
+      fbUser.providerUserInfo.some((p) => p?.providerId === 'password');
 
     if (!uid) {
       res.status(401).json({
@@ -210,12 +219,27 @@ async function verifyStaffSession(
         fields?: {
           role?: { stringValue?: string };
           status?: { stringValue?: string };
+          mustChangePassword?: { booleanValue?: boolean };
         };
       };
       if (adminDoc?.fields?.status?.stringValue === 'suspended') {
         res.status(401).json({
           code: 'ACCOUNT_SUSPENDED',
           error: 'This account is currently suspended (HTTP 403).',
+        });
+        return null;
+      }
+      if (adminDoc?.fields?.mustChangePassword?.booleanValue === true) {
+        res.status(401).json({
+          code: 'PASSWORD_CHANGE_REQUIRED',
+          error: 'You must replace your temporary password before accessing staff endpoints (HTTP 403).',
+        });
+        return null;
+      }
+      if (!emailVerified && hasPasswordProvider) {
+        res.status(401).json({
+          code: 'EMAIL_NOT_VERIFIED',
+          error: 'Please verify your email address before accessing staff resources (HTTP 403).',
         });
         return null;
       }
@@ -1015,10 +1039,8 @@ export function createApiApp(
         readBy: [],
         createdAt: now.toISOString(),
       };
-      created.push(notif);
-      broadcastSseNotification(notif);
 
-      // Persist to Firestore notifications if Service Account is configured
+      // Persist to Firestore notifications first when Service Account is configured so SSE & Firestore share one ID
       try {
         const saToken = await getServiceAccountAccessToken();
         if (saToken) {
@@ -1038,7 +1060,7 @@ export function createApiApp(
               arrayValue: { values: notif.recipientRoles.map((r) => ({ stringValue: r })) },
             };
           }
-          await fetch(
+          const postRes = await fetch(
             `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/notifications`,
             {
               method: 'POST',
@@ -1049,10 +1071,20 @@ export function createApiApp(
               body: JSON.stringify({ fields }),
             }
           );
+          if (postRes.ok) {
+            const createdDoc = (await postRes.json().catch(() => ({}))) as { name?: string };
+            const firestoreId = createdDoc.name?.split('/').pop()?.trim();
+            if (firestoreId) {
+              notif.id = firestoreId;
+            }
+          }
         }
       } catch {
         // Non-blocking SSE delivery continues even if Firestore persistence is skipped
       }
+
+      created.push(notif);
+      broadcastSseNotification(notif);
     };
 
     const apifyTokens = resolveServerApifyTokens();
@@ -1286,13 +1318,15 @@ export function createApiApp(
       }
 
       // 2. Write Firestore admins/{uid} and (for learners) users/{uid} with mustChangePassword flag
+      const saToken = await getServiceAccountAccessToken();
+      const firestoreBearer = saToken || authCtx.idToken;
       const nowIso = new Date().toISOString();
       const adminDocRes = await fetch(
         `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/admins/${encodeURIComponent(createdUid)}`,
         {
           method: 'PATCH',
           headers: {
-            Authorization: `Bearer ${authCtx.idToken}`,
+            Authorization: `Bearer ${firestoreBearer}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
@@ -1301,6 +1335,7 @@ export function createApiApp(
               email: { stringValue: email },
               status: { stringValue: 'active' },
               mustChangePassword: { booleanValue: true },
+              tempPasswordIssuedAt: { stringValue: nowIso },
               tempPasswordExpiresAt: { stringValue: expiresAt },
               updatedAt: { stringValue: nowIso },
             },
@@ -1320,7 +1355,7 @@ export function createApiApp(
           {
             method: 'PATCH',
             headers: {
-              Authorization: `Bearer ${authCtx.idToken}`,
+              Authorization: `Bearer ${firestoreBearer}`,
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
@@ -1334,6 +1369,7 @@ export function createApiApp(
                 currentLessonId: { stringValue: currentLessonId },
                 status: { stringValue: 'active' },
                 mustChangePassword: { booleanValue: true },
+                tempPasswordIssuedAt: { stringValue: nowIso },
                 tempPasswordExpiresAt: { stringValue: expiresAt },
               },
             }),
@@ -1360,9 +1396,14 @@ export function createApiApp(
 
       const roleLabel =
         role === 'admin' ? 'Administrator' : role === 'educator' ? 'Educator' : 'Learner';
-      const expiresAtLabel = new Date(expiresAt).toLocaleString(undefined, {
-        dateStyle: 'medium',
-        timeStyle: 'short',
+      const expiresAtLabel = new Date(expiresAt).toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: 'Asia/Manila',
+        timeZoneName: 'short',
       });
 
       const emailPayload = buildAdminTempCredentialsEmail({
@@ -1381,34 +1422,6 @@ export function createApiApp(
         subject: emailPayload.subject,
         html: emailPayload.html,
         text: emailPayload.text,
-      });
-
-      if (verifyUrl) {
-        const verifyTemplate = buildVerificationEmail({
-          recipientName: name,
-          email,
-          verifyUrl,
-          logoSrc,
-        });
-        await emailSender({
-          to: email,
-          subject: verifyTemplate.subject,
-          html: verifyTemplate.html,
-          text: verifyTemplate.text,
-        }).catch(() => {});
-      }
-
-      broadcastSseNotification({
-        id: `sse_user_${Date.now().toString(36)}`,
-        title: 'New Account Provisioned',
-        message: `${email} (${roleLabel}) created and emailed one-time temporary credentials.`,
-        category: 'users',
-        targetSection: 'users',
-        actorEmail: authCtx.email,
-        recipientRoles: ['admin'],
-        source: 'sse',
-        readBy: [],
-        createdAt: new Date().toISOString(),
       });
 
       res.status(201).json({
@@ -1433,13 +1446,15 @@ export function createApiApp(
         ).catch(() => {});
       }
       if (createdUid) {
+        const saRollbackToken = await getServiceAccountAccessToken().catch(() => null);
+        const rollbackBearer = saRollbackToken || authCtx.idToken;
         await fetch(
           `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/admins/${encodeURIComponent(createdUid)}`,
-          { method: 'DELETE', headers: { Authorization: `Bearer ${authCtx.idToken}` } }
+          { method: 'DELETE', headers: { Authorization: `Bearer ${rollbackBearer}` } }
         ).catch(() => {});
         await fetch(
           `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(createdUid)}`,
-          { method: 'DELETE', headers: { Authorization: `Bearer ${authCtx.idToken}` } }
+          { method: 'DELETE', headers: { Authorization: `Bearer ${rollbackBearer}` } }
         ).catch(() => {});
       }
       res.status(502).json({
@@ -1452,7 +1467,64 @@ export function createApiApp(
     }
   });
 
-  app.post('/api/auth/send-verification', authRateLimiter, async (req, res) => {
+  app.delete('/api/admin/users/:uid', authRateLimiter, requireAdminAuth, async (req, res) => {
+    const authCtx = (req as express.Request & { authContext?: StaffAuthContext }).authContext!;
+    const targetUid = String(req.params.uid ?? '').trim();
+    if (!SAFE_APIFY_ID_PATTERN.test(targetUid)) {
+      res.status(400).json({ error: 'Invalid user ID format.' });
+      return;
+    }
+    if (targetUid === authCtx.uid) {
+      res.status(400).json({ error: 'You cannot delete your own active administrator account.' });
+      return;
+    }
+
+    try {
+      const saToken = await getServiceAccountAccessToken();
+      if (!saToken) {
+        res.json({
+          authDeleted: false,
+          reason: 'FIREBASE_SERVICE_ACCOUNT_JSON not configured on server',
+        });
+        return;
+      }
+
+      const delRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/accounts:delete`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${saToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ localId: targetUid }),
+        }
+      );
+
+      if (!delRes.ok) {
+        const errPayload = (await delRes.json().catch(() => ({}))) as {
+          error?: { message?: string };
+        };
+        const msg = errPayload?.error?.message || '';
+        if (msg.includes('USER_NOT_FOUND')) {
+          res.json({ authDeleted: false, userNotFoundInAuth: true });
+          return;
+        }
+        res.status(safeUpstreamErrorStatus(delRes.status)).json({
+          error: msg || `Failed to delete Firebase Auth user (${delRes.status}).`,
+        });
+        return;
+      }
+
+      res.json({ authDeleted: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to delete Firebase Auth user.',
+      });
+    }
+  });
+
+  app.post('/api/auth/complete-first-login', authRateLimiter, async (req, res) => {
     const authHeader = req.headers.authorization;
     const idToken =
       typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
@@ -1462,6 +1534,15 @@ export function createApiApp(
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    const body = (req.body ?? {}) as {
+      verifyOnly?: unknown;
+      fromPasswordReset?: unknown;
+      syncIfReset?: unknown;
+    };
+    const verifyOnly = body.verifyOnly === true;
+    const fromPasswordReset = body.fromPasswordReset === true;
+    const syncIfReset = body.syncIfReset === true;
 
     try {
       const lookupRes = await fetch(
@@ -1477,13 +1558,231 @@ export function createApiApp(
         return;
       }
       const lookupData = (await lookupRes.json()) as {
-        users?: Array<{ email?: string; displayName?: string; emailVerified?: boolean }>;
+        users?: Array<{ localId?: string; passwordUpdatedAt?: number | string }>;
+      };
+      const fbUser = lookupData?.users?.[0];
+      const uid = fbUser?.localId;
+      if (!uid) {
+        res.status(401).json({ error: 'Unable to verify Firebase user identity.' });
+        return;
+      }
+
+      const saToken = await getServiceAccountAccessToken();
+      const readToken = saToken || idToken;
+      const existingDocs: Array<{
+        col: 'admins' | 'users';
+        docUrl: string;
+        mustChangePassword: boolean;
+        tempPasswordExpiresAt?: string;
+        tempPasswordIssuedAt?: string;
+      }> = [];
+
+      for (const col of ['admins', 'users'] as const) {
+        const docUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${col}/${encodeURIComponent(uid)}`;
+        const checkRes = await fetch(docUrl, {
+          headers: { Authorization: `Bearer ${readToken}` },
+        }).catch(() => null);
+        if (!checkRes || !checkRes.ok) continue;
+        const parsedDoc = (await checkRes.json().catch(() => ({}))) as {
+          fields?: {
+            mustChangePassword?: { booleanValue?: boolean };
+            tempPasswordExpiresAt?: { stringValue?: string };
+            tempPasswordIssuedAt?: { stringValue?: string };
+          };
+        };
+        existingDocs.push({
+          col,
+          docUrl,
+          mustChangePassword: parsedDoc?.fields?.mustChangePassword?.booleanValue === true,
+          tempPasswordExpiresAt: parsedDoc?.fields?.tempPasswordExpiresAt?.stringValue,
+          tempPasswordIssuedAt: parsedDoc?.fields?.tempPasswordIssuedAt?.stringValue,
+        });
+      }
+
+      const activeTempDoc = existingDocs.find((d) => d.mustChangePassword);
+
+      if (syncIfReset) {
+        const passwordUpdatedMs = Number(fbUser?.passwordUpdatedAt);
+        const issuedMs = activeTempDoc?.tempPasswordIssuedAt
+          ? Date.parse(activeTempDoc.tempPasswordIssuedAt)
+          : NaN;
+        const resetDetected =
+          Boolean(activeTempDoc) &&
+          Number.isFinite(passwordUpdatedMs) &&
+          Number.isFinite(issuedMs) &&
+          passwordUpdatedMs > issuedMs + 5_000;
+
+        if (!resetDetected) {
+          res.json({ ok: true, persistedByServer: false, syncedFromReset: false });
+          return;
+        }
+      }
+
+      if (!fromPasswordReset && !syncIfReset && activeTempDoc?.tempPasswordExpiresAt) {
+        const expMs = Date.parse(activeTempDoc.tempPasswordExpiresAt);
+        if (Number.isFinite(expMs) && expMs < Date.now()) {
+          res.status(403).json({
+            code: 'TEMP_PASSWORD_EXPIRED',
+            error:
+              'Your temporary credentials have expired. Please request a fresh password reset email.',
+          });
+          return;
+        }
+      }
+
+      if (verifyOnly) {
+        res.json({ ok: true, valid: true });
+        return;
+      }
+
+      if (!saToken) {
+        res.json({
+          ok: true,
+          persistedByServer: false,
+          ...(syncIfReset ? { syncedFromReset: true } : {}),
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const maskParams =
+        'updateMask.fieldPaths=mustChangePassword&updateMask.fieldPaths=tempPasswordExpiresAt&updateMask.fieldPaths=updatedAt';
+      const patchBody = JSON.stringify({
+        fields: {
+          mustChangePassword: { booleanValue: false },
+          tempPasswordExpiresAt: { nullValue: null },
+          updatedAt: { stringValue: nowIso },
+        },
+      });
+
+      let patchedAny = false;
+      for (const item of existingDocs) {
+        const patchRes = await fetch(`${item.docUrl}?${maskParams}`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${saToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: patchBody,
+        });
+        if (!patchRes.ok) {
+          throw new Error(`Failed to update ${item.col} first-login status (${patchRes.status}).`);
+        }
+        patchedAny = true;
+      }
+
+      res.json({
+        ok: true,
+        persistedByServer: patchedAny,
+        ...(syncIfReset ? { syncedFromReset: true } : {}),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to complete first-login activation.',
+      });
+    }
+  });
+
+  app.post('/api/auth/send-verification', authRateLimiter, async (req, res) => {
+    const authHeader = req.headers.authorization;
+    const idToken =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { isNewSignup?: unknown };
+    const isNewSignup = body.isNewSignup === true;
+
+    try {
+      const lookupRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      if (!lookupRes.ok) {
+        res.status(401).json({ error: 'Invalid or expired session.' });
+        return;
+      }
+      const lookupData = (await lookupRes.json()) as {
+        users?: Array<{
+          localId?: string;
+          email?: string;
+          displayName?: string;
+          emailVerified?: boolean;
+          createdAt?: string | number;
+        }>;
       };
       const fbUser = lookupData?.users?.[0];
       const email = fbUser?.email?.trim();
       if (!email) {
         res.status(400).json({ error: 'Account has no email address.' });
         return;
+      }
+
+      let signupNotifiedByServer = false;
+      if (isNewSignup && fbUser?.emailVerified !== true) {
+        const createdMs = Number(fbUser?.createdAt);
+        const withinRecentSignupWindow =
+          !Number.isFinite(createdMs) || Date.now() - createdMs < 10 * 60 * 1000;
+        if (withinRecentSignupWindow) {
+          try {
+            const saToken = await getServiceAccountAccessToken();
+            if (saToken) {
+              const createdAtIso = new Date().toISOString();
+              const signupNotif: AppNotification = {
+                id: `signup_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+                title: 'New Account Registered',
+                message: `${email} created a new Lumad Lingua account and awaits email verification.`,
+                category: 'users',
+                targetSection: 'users',
+                actorEmail: email,
+                recipientRoles: ['admin'],
+                source: 'firestore',
+                readBy: [],
+                createdAt: createdAtIso,
+              };
+              const postRes = await fetch(
+                `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/notifications`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${saToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({
+                    fields: {
+                      title: { stringValue: signupNotif.title },
+                      message: { stringValue: signupNotif.message },
+                      category: { stringValue: signupNotif.category },
+                      targetSection: { stringValue: 'users' },
+                      actorEmail: { stringValue: email },
+                      recipientRoles: { arrayValue: { values: [{ stringValue: 'admin' }] } },
+                      source: { stringValue: 'firestore' },
+                      readBy: { arrayValue: { values: [] } },
+                      createdAt: { stringValue: createdAtIso },
+                    },
+                  }),
+                }
+              );
+              if (postRes.ok) {
+                const createdDoc = (await postRes.json().catch(() => ({}))) as { name?: string };
+                const firestoreId = createdDoc.name?.split('/').pop()?.trim();
+                if (firestoreId) signupNotif.id = firestoreId;
+                signupNotifiedByServer = true;
+                broadcastSseNotification(signupNotif);
+              }
+            }
+          } catch {
+            // Non-blocking fallback to client notification
+          }
+        }
       }
 
       const appUrl = resolveAppBaseUrl(req);
@@ -1503,7 +1802,7 @@ export function createApiApp(
           logoSrc,
         });
         await emailSender({ to: email, subject: tpl.subject, html: tpl.html, text: tpl.text });
-        res.json({ sent: true, deliveryMode: 'branded_email' });
+        res.json({ sent: true, deliveryMode: 'branded_email', signupNotifiedByServer });
         return;
       }
 
@@ -1529,7 +1828,7 @@ export function createApiApp(
         });
         return;
       }
-      res.json({ sent: true, deliveryMode: 'firebase_default' });
+      res.json({ sent: true, deliveryMode: 'firebase_default', signupNotifiedByServer });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to send verification email.',

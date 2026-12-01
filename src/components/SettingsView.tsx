@@ -114,6 +114,8 @@ export function SettingsView({ settings, onSave, onCronTriggered }: SettingsView
   const [loadingApifyStatus, setLoadingApifyStatus] = useState(true);
   const [apifyStatusError, setApifyStatusError] = useState<string | null>(null);
   const [emailStatus, setEmailStatus] = useState<EmailTransportStatus | null>(null);
+  const [loadingEmailStatus, setLoadingEmailStatus] = useState(true);
+  const [emailStatusError, setEmailStatusError] = useState<string | null>(null);
   const [runningCron, setRunningCron] = useState(false);
   const [cronResultMsg, setCronResultMsg] = useState<string | null>(null);
   const [clearingToken, setClearingToken] = useState(false);
@@ -154,16 +156,50 @@ export function SettingsView({ settings, onSave, onCronTriggered }: SettingsView
         }
       });
 
+    setLoadingEmailStatus(true);
+    setEmailStatusError(null);
     fetchEmailTransportStatus()
       .then((status) => {
-        if (!cancelled) setEmailStatus(status);
+        if (!cancelled) {
+          setEmailStatus(status);
+          setEmailStatusError(null);
+        }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled) {
+          setEmailStatusError(
+            err instanceof Error ? err.message : 'Unable to check server email configuration.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingEmailStatus(false);
+        }
+      });
 
     return () => {
       cancelled = true;
     };
   }, []);
+
+  const handleRefreshEmailStatus = () => {
+    setLoadingEmailStatus(true);
+    setEmailStatusError(null);
+    fetchEmailTransportStatus()
+      .then((status) => {
+        setEmailStatus(status);
+        setEmailStatusError(null);
+      })
+      .catch((err) => {
+        setEmailStatusError(
+          err instanceof Error ? err.message : 'Unable to check server email configuration.'
+        );
+      })
+      .finally(() => {
+        setLoadingEmailStatus(false);
+      });
+  };
 
   const hasPendingToken = apifyTokenInput.trim().length > 0;
   const isDirty =
@@ -717,27 +753,57 @@ export function SettingsView({ settings, onSave, onCronTriggered }: SettingsView
                 <p className="font-bold text-cream-text">
                   Email Delivery Provider:{' '}
                   <span className="font-mono">
-                    {emailStatus?.configured
-                      ? emailStatus.provider.toUpperCase()
-                      : 'Firebase Default Fallback'}
+                    {loadingEmailStatus
+                      ? 'Checking...'
+                      : emailStatusError
+                        ? 'Unavailable'
+                        : emailStatus?.configured
+                          ? emailStatus.provider.toUpperCase()
+                          : 'Firebase Default Fallback'}
                   </span>
                 </p>
                 <p className="mt-0.5 text-cream-text2">
-                  {emailStatus?.configured
-                    ? `Active sender: ${emailStatus.from ?? 'Configured'}. Branded HTML templates enabled for admin-created temporary passwords${emailStatus.serviceAccountConfigured ? ' and custom reset/verification links.' : '.'}`
-                    : 'Configure RESEND_API_KEY or SMTP_* variables in your deployment environment to send branded temporary credential emails.'}
+                  {loadingEmailStatus
+                    ? 'Verifying server-side RESEND_API_KEY and SMTP_* configuration...'
+                    : emailStatusError
+                      ? `${emailStatusError} Check that your session is verified and the backend server is reachable.`
+                      : emailStatus?.configured
+                        ? `Active sender: ${emailStatus.from ?? 'Configured'}. Branded HTML templates enabled for admin-created temporary passwords${emailStatus.serviceAccountConfigured ? ' and custom reset/verification links.' : '.'}`
+                        : 'Configure RESEND_API_KEY or SMTP_* variables in your deployment environment to send branded temporary credential emails.'}
                 </p>
               </div>
             </div>
-            <span
-              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                emailStatus?.configured
-                  ? 'border-semantic-green/35 bg-semantic-green/10 text-semantic-green-dark'
-                  : 'border-gold-400/50 bg-gold-100 text-gold-900'
-              }`}
-            >
-              {emailStatus?.configured ? 'Configured' : 'Env Setup Needed'}
-            </span>
+            <div className="flex items-center gap-2">
+              {emailStatusError && (
+                <button
+                  type="button"
+                  onClick={handleRefreshEmailStatus}
+                  className="brand-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              )}
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                  loadingEmailStatus
+                    ? 'border-cream-border bg-cream-tint text-cream-text2'
+                    : emailStatusError
+                      ? 'border-semantic-red/30 bg-semantic-red/10 text-semantic-red-dark'
+                      : emailStatus?.configured
+                        ? 'border-semantic-green/35 bg-semantic-green/10 text-semantic-green-dark'
+                        : 'border-gold-400/50 bg-gold-100 text-gold-900'
+                }`}
+              >
+                {loadingEmailStatus
+                  ? 'Checking...'
+                  : emailStatusError
+                    ? 'Check Failed'
+                    : emailStatus?.configured
+                      ? 'Configured'
+                      : 'Env Setup Needed'}
+              </span>
+            </div>
           </div>
 
           <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-3">
