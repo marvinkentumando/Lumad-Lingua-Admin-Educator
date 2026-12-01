@@ -60,7 +60,7 @@ import {
   subscribeNotificationStream,
   type ProvisionUserInput,
 } from './lib/authService';
-import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
+import { auth, googleProvider } from './lib/firebase';
 import {
   bulkDeleteActivities,
   bulkDeleteLessons,
@@ -76,6 +76,7 @@ import {
   bulkUpdateVocabularyAudioReferences,
   clearAdminRoleCache,
   clearMustChangePassword,
+  clearTelemetryCaches,
   createAppNotification,
   createFirestoreDocument,
   DEFAULT_APP_SETTINGS,
@@ -514,7 +515,6 @@ export default function App() {
     setLoading(true);
     setError(null);
     setPermissionBlocked(false);
-    void testFirestoreConnection();
 
     const unsubscribe = subscribeToLumadDatabase(
       adminRole,
@@ -1293,6 +1293,7 @@ export default function App() {
       // Ignore sessionStorage errors
     }
     clearAdminRoleCache(currentUser?.uid);
+    clearTelemetryCaches();
     setDb(null);
     setPreviewRole(null);
     setAccountModalOpen(false);
@@ -1572,9 +1573,32 @@ export default function App() {
     mode: 'skipExisting' | 'overwriteExisting'
   ) => {
     try {
-      const summary = await bulkImportVocabulary(entries, mode);
-      const freshVocab = await fetchVocabularyEntries(true);
-      setDb((prev) => (prev ? { ...prev, vocabulary: freshVocab } : prev));
+      const currentVocab = db?.vocabulary ?? [];
+      const knownExistingIds =
+        currentVocab.length > 0 ? new Set(currentVocab.map((w) => w.wordId)) : undefined;
+      const summary = await bulkImportVocabulary(entries, mode, knownExistingIds);
+      if (summary.created > 0 || summary.updated > 0) {
+        const mergeVocab = (base: VocabularyEntry[]): VocabularyEntry[] => {
+          const byId = new Map<string, VocabularyEntry>();
+          for (const existing of base) {
+            byId.set(existing.wordId, existing);
+          }
+          for (const entry of entries) {
+            const docId = entry.wordId.trim();
+            if (!docId) continue;
+            const existing = byId.get(docId);
+            if (existing && mode === 'skipExisting') continue;
+            byId.set(
+              docId,
+              existing ? { ...existing, ...entry, wordId: docId } : { ...entry, wordId: docId }
+            );
+          }
+          return Array.from(byId.values());
+        };
+        const mergedVocab = mergeVocab(currentVocab);
+        setDb((prev) => (prev ? { ...prev, vocabulary: mergeVocab(prev.vocabulary) } : prev));
+        void updateVocabularyCache(mergedVocab);
+      }
       const parts: string[] = [];
       if (summary.created > 0) parts.push(`${summary.created} added`);
       if (summary.updated > 0) parts.push(`${summary.updated} updated`);

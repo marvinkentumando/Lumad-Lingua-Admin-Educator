@@ -57,6 +57,7 @@ import { auth, db } from './firebase';
 import {
   clearCachedVocabulary,
   readCachedVocabularyWithMeta,
+  touchCachedVocabulary,
   writeCachedVocabulary,
 } from './vocabularyCache';
 import {
@@ -721,6 +722,38 @@ function stripIdField<T extends object>(
   return copy;
 }
 
+let latestKnownVocabVersion: string | undefined;
+
+async function readVocabularyVersionMarker(): Promise<string | undefined> {
+  try {
+    const snap = await getDoc(doc(db, 'system_config', 'app_settings'));
+    if (!snap.exists()) return undefined;
+    const raw = snap.data().vocabularyVersion;
+    if (typeof raw === 'string' && raw.trim()) {
+      latestKnownVocabVersion = raw.trim();
+      return latestKnownVocabVersion;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function bumpVocabularyVersionMarker(): Promise<string | undefined> {
+  const nextVersion = String(Date.now());
+  latestKnownVocabVersion = nextVersion;
+  try {
+    await setDoc(
+      doc(db, 'system_config', 'app_settings'),
+      { vocabularyVersion: nextVersion },
+      { merge: true }
+    );
+    return nextVersion;
+  } catch {
+    return nextVersion;
+  }
+}
+
 export function subscribeToLumadDatabase(
   _role: AdminRole,
   onUpdate: (db: LumadDatabase) => void,
@@ -838,24 +871,39 @@ export function subscribeToLumadDatabase(
     ),
   ];
 
-  // Vocabulary has 5,100+ documents: hydrate from IndexedDB immediately for fast load, then revalidate in the background if stale.
+  // Vocabulary has 5,100+ documents: hydrate from IndexedDB immediately, then check 1 version doc before re-fetching.
   void (async () => {
     try {
       const cached = await readCachedVocabularyWithMeta();
       if (disposed) return;
+      let checkedVersion: string | undefined;
       if (cached && cached.entries.length > 0) {
+        if (cached.vocabVersion) {
+          latestKnownVocabVersion = cached.vocabVersion;
+        }
         state.vocabulary = cached.entries;
         loaded.add('vocabulary');
         emitIfReady();
         if (!cached.isStale) {
           return;
         }
+        checkedVersion = await readVocabularyVersionMarker();
+        if (disposed) return;
+        if (checkedVersion && cached.vocabVersion === checkedVersion) {
+          void touchCachedVocabulary(checkedVersion);
+          return;
+        }
+      } else {
+        checkedVersion = await readVocabularyVersionMarker();
+        if (disposed) return;
       }
+
       const snap = await getDocs(collection(db, 'vocabulary'));
       if (disposed) return;
       const fresh = snap.docs.map((d) => mapVocabularyDoc(d.id, d.data()));
+      const resolvedVersion = checkedVersion ?? (await bumpVocabularyVersionMarker());
       state.vocabulary = fresh;
-      void writeCachedVocabulary(fresh);
+      void writeCachedVocabulary(fresh, resolvedVersion);
       loaded.add('vocabulary');
       emitIfReady();
     } catch (err) {
@@ -874,31 +922,54 @@ export function subscribeToLumadDatabase(
 }
 
 export async function fetchVocabularyEntries(forceServer = false): Promise<VocabularyEntry[]> {
+  let serverVersion: string | undefined;
   if (!forceServer) {
     const cached = await readCachedVocabularyWithMeta();
-    if (cached && !cached.isStale && cached.entries.length > 0) return cached.entries;
+    if (cached && cached.entries.length > 0) {
+      if (cached.vocabVersion) {
+        latestKnownVocabVersion = cached.vocabVersion;
+      }
+      if (!cached.isStale) {
+        return cached.entries;
+      }
+      serverVersion = await readVocabularyVersionMarker();
+      if (serverVersion && cached.vocabVersion === serverVersion) {
+        await touchCachedVocabulary(serverVersion);
+        return cached.entries;
+      }
+    }
   }
   try {
-    const snap = await getDocs(collection(db, 'vocabulary'));
+    const [snap, fetchedVersion] = await Promise.all([
+      getDocs(collection(db, 'vocabulary')),
+      serverVersion ? Promise.resolve(serverVersion) : readVocabularyVersionMarker(),
+    ]);
     const entries = snap.docs.map((d) => mapVocabularyDoc(d.id, d.data()));
-    await writeCachedVocabulary(entries);
+    const resolvedVersion = fetchedVersion ?? (await bumpVocabularyVersionMarker());
+    await writeCachedVocabulary(entries, resolvedVersion);
     return entries;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'vocabulary');
   }
 }
 
-export async function updateVocabularyCache(entries: VocabularyEntry[]): Promise<void> {
-  await writeCachedVocabulary(entries);
+export async function updateVocabularyCache(
+  entries: VocabularyEntry[],
+  vocabVersion?: string
+): Promise<void> {
+  await writeCachedVocabulary(entries, vocabVersion ?? latestKnownVocabVersion);
 }
 
-export async function fetchLumadSnapshot(_role: AdminRole): Promise<LumadDatabase> {
+export async function fetchLumadSnapshot(
+  _role: AdminRole,
+  options?: { forceVocabulary?: boolean }
+): Promise<LumadDatabase> {
   try {
     const [
       unitsSnap,
       lessonsSnap,
       activitiesSnap,
-      vocabSnap,
+      vocabulary,
       achSnap,
       usersSnap,
       progressSnap,
@@ -907,15 +978,12 @@ export async function fetchLumadSnapshot(_role: AdminRole): Promise<LumadDatabas
       getDocs(collection(db, 'learning_units')),
       getDocs(collection(db, 'lessons')),
       getDocs(collection(db, 'learning_activities')),
-      getDocs(collection(db, 'vocabulary')),
+      fetchVocabularyEntries(Boolean(options?.forceVocabulary)),
       getDocs(collection(db, 'achievements')),
       getDocs(collection(db, 'users')),
       getDocs(collection(db, 'user_progress')),
       getDocs(collection(db, 'classrooms')).catch(() => null),
     ]);
-
-    const vocabulary = vocabSnap.docs.map((d) => mapVocabularyDoc(d.id, d.data()));
-    void writeCachedVocabulary(vocabulary);
 
     return {
       users: usersSnap.docs.map((d) => mapUserDoc(d.id, d.data())),
@@ -969,7 +1037,7 @@ export async function createFirestoreDocument<K extends CollectionName>(
 
     await batch.commit();
     if (collectionName === 'vocabulary') {
-      void clearCachedVocabulary();
+      await bumpVocabularyVersionMarker();
     }
   } catch (error) {
     if (error instanceof Error && error.message.includes('already exists')) {
@@ -990,7 +1058,7 @@ export async function updateFirestoreDocument<K extends CollectionName>(
     const cleanPatch = stripIdField(patch as Record<string, unknown>, idField, collectionName);
     await updateDoc(doc(db, collectionName, id), cleanPatch);
     if (collectionName === 'vocabulary') {
-      void clearCachedVocabulary();
+      await bumpVocabularyVersionMarker();
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
@@ -1164,7 +1232,7 @@ export async function deleteFirestoreDocument(
 
     await commitBatchedOps(ops);
     if (collectionName === 'vocabulary') {
-      void clearCachedVocabulary();
+      await bumpVocabularyVersionMarker();
     }
     return cascaded;
   } catch (error) {
@@ -1232,6 +1300,7 @@ export async function importDatasetToFirestore(
       }
       await batch.commit();
     }
+    await bumpVocabularyVersionMarker();
     void clearCachedVocabulary();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'batch_import');
@@ -1285,11 +1354,27 @@ export interface BulkVocabularyImportResult {
 
 export async function bulkImportVocabulary(
   entries: VocabularyEntry[],
-  mode: 'skipExisting' | 'overwriteExisting'
+  mode: 'skipExisting' | 'overwriteExisting',
+  knownExistingIds?: Set<string>
 ): Promise<BulkVocabularyImportResult> {
   try {
-    const snap = await getDocs(collection(db, 'vocabulary'));
-    const existingIds = new Set(snap.docs.map((d) => d.id));
+    let existingIds: Set<string>;
+    if (knownExistingIds) {
+      existingIds = new Set(knownExistingIds);
+    } else if (entries.length <= 100) {
+      const candidateIds = Array.from(
+        new Set(entries.map((e) => e.wordId.trim()).filter(Boolean))
+      );
+      const snaps = await Promise.all(
+        candidateIds.map((id) => getDoc(doc(db, 'vocabulary', id)).catch(() => null))
+      );
+      existingIds = new Set(
+        snaps.filter((s): s is NonNullable<typeof s> => Boolean(s && s.exists())).map((s) => s.id)
+      );
+    } else {
+      const snap = await getDocs(collection(db, 'vocabulary'));
+      existingIds = new Set(snap.docs.map((d) => d.id));
+    }
 
     let created = 0;
     let updated = 0;
@@ -1345,7 +1430,9 @@ export async function bulkImportVocabulary(
       await batch.commit();
     }
 
-    void clearCachedVocabulary();
+    if (ops.length > 0) {
+      await bumpVocabularyVersionMarker();
+    }
     return { created, updated, skipped };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'vocabulary/bulk_csv_import');
@@ -1570,6 +1657,7 @@ export async function bulkDeleteVocabulary(): Promise<number> {
       ref: doc(db, 'vocabulary', id),
     }));
     await commitBatchedOps(ops);
+    await bumpVocabularyVersionMarker();
     void clearCachedVocabulary();
     return targetIds.length;
   } catch (error) {
@@ -2278,7 +2366,21 @@ export async function fetchSentimentLogs(): Promise<SentimentLog[]> {
   }
 }
 
-export async function fetchSentimentDatasets(): Promise<SentimentDataset[]> {
+const DATASET_CACHE_TTL_MS = 5 * 60 * 1000;
+let sentimentDatasetsCache: { fetchedAt: number; datasets: SentimentDataset[] } | null = null;
+
+export async function fetchSentimentDatasets(
+  forceRefresh = false,
+  retriedAfterSeed = false
+): Promise<SentimentDataset[]> {
+  if (
+    !forceRefresh &&
+    !retriedAfterSeed &&
+    sentimentDatasetsCache &&
+    Date.now() - sentimentDatasetsCache.fetchedAt < DATASET_CACHE_TTL_MS
+  ) {
+    return sentimentDatasetsCache.datasets;
+  }
   try {
     const colRef = collection(db, 'sentiment_datasets');
     const snap = await getDocs(colRef);
@@ -2299,20 +2401,31 @@ export async function fetchSentimentDatasets(): Promise<SentimentDataset[]> {
     });
     if (datasets.length === 0) {
       const supSets = await fetchSupabaseSentimentDatasets();
-      if (supSets.length > 0) return supSets;
-      await seedDefaultSentimentDatasets();
-      return fetchSentimentDatasets();
+      if (supSets.length > 0) {
+        sentimentDatasetsCache = { fetchedAt: Date.now(), datasets: supSets };
+        return supSets;
+      }
+      if (!retriedAfterSeed) {
+        await seedDefaultSentimentDatasets();
+        return fetchSentimentDatasets(true, true);
+      }
+      return [];
     }
+    sentimentDatasetsCache = { fetchedAt: Date.now(), datasets };
     return datasets;
   } catch (error) {
     const supabaseSets = await fetchSupabaseSentimentDatasets();
-    if (supabaseSets.length > 0) return supabaseSets;
+    if (supabaseSets.length > 0) {
+      sentimentDatasetsCache = { fetchedAt: Date.now(), datasets: supabaseSets };
+      return supabaseSets;
+    }
     handleFirestoreError(error, OperationType.LIST, 'sentiment_datasets/list');
     return [];
   }
 }
 
 export async function saveSentimentDataset(dataset: SentimentDataset): Promise<void> {
+  sentimentDatasetsCache = null;
   try {
     const ref = doc(db, 'sentiment_datasets', dataset.datasetId);
     await setDoc(
@@ -2770,26 +2883,45 @@ function parseTelemetryTimestamp(raw: unknown): string {
   return new Date().toISOString();
 }
 
-async function fetchLatestTelemetryDocs(collectionName: string, maxDocs = 500) {
-  try {
-    const orderedSnap = await getDocs(
-      query(collection(db, collectionName), orderBy('createdAt', 'desc'), limit(maxDocs))
-    );
-    if (!orderedSnap.empty) {
-      return orderedSnap;
-    }
-  } catch {
-    // Fallback if field/index differs on legacy documents
-  }
-  return getDocs(query(collection(db, collectionName), limit(maxDocs)));
+const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000;
+let quizAttemptsCache: { fetchedAt: number; records: QuizAttemptRecord[]; restricted: boolean } | null =
+  null;
+let pronunciationAttemptsCache: {
+  fetchedAt: number;
+  records: PronunciationAttemptRecord[];
+  restricted: boolean;
+} | null = null;
+
+export function clearTelemetryCaches(): void {
+  quizAttemptsCache = null;
+  pronunciationAttemptsCache = null;
+  sentimentDatasetsCache = null;
 }
 
-export async function fetchQuizAttempts(): Promise<{
+async function fetchLatestTelemetryDocs(collectionName: string, maxDocs = 250) {
+  try {
+    return await getDocs(
+      query(collection(db, collectionName), orderBy('createdAt', 'desc'), limit(maxDocs))
+    );
+  } catch {
+    // Fallback if field/index differs on legacy documents
+    return getDocs(query(collection(db, collectionName), limit(maxDocs)));
+  }
+}
+
+export async function fetchQuizAttempts(forceRefresh = false): Promise<{
   records: QuizAttemptRecord[];
   restricted: boolean;
 }> {
+  if (
+    !forceRefresh &&
+    quizAttemptsCache &&
+    Date.now() - quizAttemptsCache.fetchedAt < TELEMETRY_CACHE_TTL_MS
+  ) {
+    return { records: quizAttemptsCache.records, restricted: quizAttemptsCache.restricted };
+  }
   try {
-    const snap = await fetchLatestTelemetryDocs('quiz_attempts', 500);
+    const snap = await fetchLatestTelemetryDocs('quiz_attempts', 250);
     const records: QuizAttemptRecord[] = snap.docs.map((d) => {
       const data = d.data();
       const totalQuestions = Math.max(
@@ -2839,6 +2971,7 @@ export async function fetchQuizAttempts(): Promise<{
       };
     });
     records.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    quizAttemptsCache = { fetchedAt: Date.now(), records, restricted: false };
     return { records, restricted: false };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -2848,12 +2981,22 @@ export async function fetchQuizAttempts(): Promise<{
   }
 }
 
-export async function fetchPronunciationAttempts(): Promise<{
+export async function fetchPronunciationAttempts(forceRefresh = false): Promise<{
   records: PronunciationAttemptRecord[];
   restricted: boolean;
 }> {
+  if (
+    !forceRefresh &&
+    pronunciationAttemptsCache &&
+    Date.now() - pronunciationAttemptsCache.fetchedAt < TELEMETRY_CACHE_TTL_MS
+  ) {
+    return {
+      records: pronunciationAttemptsCache.records,
+      restricted: pronunciationAttemptsCache.restricted,
+    };
+  }
   try {
-    const snap = await fetchLatestTelemetryDocs('pronunciation_attempts', 500);
+    const snap = await fetchLatestTelemetryDocs('pronunciation_attempts', 250);
     const records: PronunciationAttemptRecord[] = snap.docs.map((d) => {
       const data = d.data();
       const rawAcc =
@@ -2894,6 +3037,7 @@ export async function fetchPronunciationAttempts(): Promise<{
       };
     });
     records.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    pronunciationAttemptsCache = { fetchedAt: Date.now(), records, restricted: false };
     return { records, restricted: false };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -2904,6 +3048,8 @@ export async function fetchPronunciationAttempts(): Promise<{
 }
 
 const LOCAL_AUDIO_META_KEY = 'lumad_audio_recordings_meta_v1';
+const LOCAL_AUDIO_META_FETCHED_AT_KEY = 'lumad_audio_recordings_meta_fetched_at_v1';
+const AUDIO_META_CACHE_TTL_MS = 10 * 60 * 1000;
 
 function readLocalAudioMetadata(): Record<string, AudioRecordingMetadata> {
   if (typeof window === 'undefined') return {};
@@ -2917,20 +3063,44 @@ function readLocalAudioMetadata(): Record<string, AudioRecordingMetadata> {
   }
 }
 
-function writeLocalAudioMetadata(map: Record<string, AudioRecordingMetadata>): void {
+function readLocalAudioMetadataFetchedAt(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(LOCAL_AUDIO_META_FETCHED_AT_KEY);
+    const num = raw ? Number(raw) : 0;
+    return Number.isFinite(num) ? num : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLocalAudioMetadata(
+  map: Record<string, AudioRecordingMetadata>,
+  stampFetchedAt = false
+): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(LOCAL_AUDIO_META_KEY, JSON.stringify(map));
+    if (stampFetchedAt) {
+      localStorage.setItem(LOCAL_AUDIO_META_FETCHED_AT_KEY, String(Date.now()));
+    }
   } catch {
     // Ignore localStorage quota errors
   }
 }
 
-export async function fetchAudioRecordingsMetadata(): Promise<{
+export async function fetchAudioRecordingsMetadata(forceRefresh = false): Promise<{
   records: Record<string, AudioRecordingMetadata>;
   restricted: boolean;
 }> {
   const localMap = readLocalAudioMetadata();
+  if (
+    !forceRefresh &&
+    Object.keys(localMap).length > 0 &&
+    Date.now() - readLocalAudioMetadataFetchedAt() < AUDIO_META_CACHE_TTL_MS
+  ) {
+    return { records: localMap, restricted: false };
+  }
   try {
     const snap = await getDocs(query(collection(db, 'audio_recordings'), limit(2000)));
     const merged: Record<string, AudioRecordingMetadata> = { ...localMap };
@@ -2953,7 +3123,7 @@ export async function fetchAudioRecordingsMetadata(): Promise<{
         updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
       };
     }
-    writeLocalAudioMetadata(merged);
+    writeLocalAudioMetadata(merged, true);
     return { records: merged, restricted: false };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -3060,7 +3230,7 @@ export async function bulkUpdateVocabularyAudioReferences(
       }
       await batch.commit();
     }
-    void clearCachedVocabulary();
+    await bumpVocabularyVersionMarker();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, 'vocabulary/audio_references');
   }

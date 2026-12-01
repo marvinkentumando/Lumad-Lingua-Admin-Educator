@@ -168,12 +168,12 @@ export function AnalyticsDashboardView({
     }
   }, [initialFocusUserId]);
 
-  const loadExtendedTelemetry = useCallback(async () => {
+  const loadExtendedTelemetry = useCallback(async (forceRefresh = false) => {
     setTelemetryLoading(true);
     try {
       const [quizRes, pronRes] = await Promise.all([
-        fetchQuizAttempts(),
-        fetchPronunciationAttempts(),
+        fetchQuizAttempts(forceRefresh),
+        fetchPronunciationAttempts(forceRefresh),
       ]);
       setQuizAttempts(quizRes.records);
       setPronunciationAttempts(pronRes.records);
@@ -184,7 +184,7 @@ export function AnalyticsDashboardView({
   }, []);
 
   useEffect(() => {
-    void loadExtendedTelemetry();
+    void loadExtendedTelemetry(false);
   }, [loadExtendedTelemetry]);
 
   const sortedUnits = useMemo(
@@ -311,7 +311,7 @@ export function AnalyticsDashboardView({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => void loadExtendedTelemetry()}
+            onClick={() => void loadExtendedTelemetry(true)}
             disabled={telemetryLoading}
             className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-3 py-2 text-xs font-bold disabled:opacity-50"
           >

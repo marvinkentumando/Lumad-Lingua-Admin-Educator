@@ -177,7 +177,7 @@ export function AudioRecordingsView({
     try {
       const [storageItems, metaResult] = await Promise.all([
         fetchSupabaseAudioInventory(forceRefresh),
-        fetchAudioRecordingsMetadata(),
+        fetchAudioRecordingsMetadata(forceRefresh),
       ]);
       setInventory(storageItems);
       setMetadataMap(metaResult.records);

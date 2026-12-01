@@ -6,6 +6,8 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 
@@ -25,12 +27,21 @@ export const app = initializeApp(firebaseConfig);
 
 function createFirestoreDb(): Firestore {
   try {
-    // Force HTTP long-polling so proxy/iframe/browser environments don't stall on WebChannel streaming
+    // Enable persistent IndexedDB cache across tabs + HTTP long-polling to cut redundant server reads on reload
     return initializeFirestore(app, {
       experimentalForceLongPolling: true,
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
     });
   } catch {
-    return getFirestore(app);
+    try {
+      return initializeFirestore(app, {
+        experimentalForceLongPolling: true,
+      });
+    } catch {
+      return getFirestore(app);
+    }
   }
 }
 
