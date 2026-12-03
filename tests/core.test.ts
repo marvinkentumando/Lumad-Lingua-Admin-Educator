@@ -42,7 +42,8 @@ import {
   buildPasswordResetEmail,
   buildVerificationEmail,
 } from '../src/lib/emailTemplates.ts';
-import type { LumadDatabase } from '../src/types/lumad.ts';
+import { getRecentAuditLogs } from '../src/lib/auditHelpers.ts';
+import type { AuditLogEntry, LumadDatabase } from '../src/types/lumad.ts';
 
 test('classifyLanguage classifies pure Mansaka, Mixed Mansaka, and rejects non-Mansaka', () => {
   const pure = classifyLanguage('Madyaw na allaw kanmo lomon');
@@ -722,6 +723,27 @@ test('emailTemplates render Lumad Lingua branding, clear instructions, expiry no
   assert.ok(!reset.html.includes('javascript:alert(2)'));
   assert.ok(reset.html.includes('expires in 1 hour'));
   assert.ok(reset.html.includes('used once'));
+});
+
+test('getRecentAuditLogs returns up to 5 newest audit log events sorted descending by createdAt', () => {
+  const sampleLogs: AuditLogEntry[] = [1, 3, 6, 2, 7, 4, 5].map((n) => ({
+    id: `log_${n}`,
+    action: 'update',
+    collection: 'lessons',
+    summary: `Updated lesson ${n}`,
+    actorUid: 'uid_1',
+    actorEmail: 'admin@example.com',
+    actorRole: 'admin',
+    createdAt: `2026-12-0${n}T10:00:00.000Z`,
+  }));
+
+  const recent = getRecentAuditLogs(sampleLogs, 5);
+  assert.equal(recent.length, 5);
+  assert.deepEqual(
+    recent.map((e) => e.id),
+    ['log_7', 'log_6', 'log_5', 'log_4', 'log_3']
+  );
+  assert.deepEqual(getRecentAuditLogs([], 5), []);
 });
 
 

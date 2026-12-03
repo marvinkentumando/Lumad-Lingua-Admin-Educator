@@ -121,6 +121,7 @@ function normalizeConfigResponse(data: Partial<ApifyConfigStatus>): ApifyConfigS
     tokenCount: typeof data.tokenCount === 'number' ? data.tokenCount : tokens.length,
     tokens,
     updatedAt: data.updatedAt,
+    ephemeralRuntime: Boolean(data.ephemeralRuntime),
   };
 }
 

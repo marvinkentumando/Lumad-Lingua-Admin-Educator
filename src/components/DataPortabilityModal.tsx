@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import { Download, RotateCcw, Upload, X } from 'lucide-react';
 import type { LumadDatabase } from '../types/lumad';
 
@@ -24,6 +24,17 @@ export function DataPortabilityModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [open, busy, onClose]);
 
   if (!open) return null;
 
@@ -80,6 +91,11 @@ export function DataPortabilityModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/50 p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) {
+          onClose();
+        }
+      }}
       role="dialog"
       aria-modal="true"
       aria-labelledby="data-portability-title"

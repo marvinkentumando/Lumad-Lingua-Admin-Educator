@@ -261,6 +261,20 @@ export function ForcePasswordChangeView({
                   {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
+              <ul className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-medium text-cream-text2">
+                <li className={newPassword.length >= 8 ? 'font-bold text-semantic-green-dark' : ''}>
+                  • At least 8 characters
+                </li>
+                <li className={/[A-Z]/.test(newPassword) ? 'font-bold text-semantic-green-dark' : ''}>
+                  • 1 uppercase letter
+                </li>
+                <li className={/[a-z]/.test(newPassword) ? 'font-bold text-semantic-green-dark' : ''}>
+                  • 1 lowercase letter
+                </li>
+                <li className={/[0-9]/.test(newPassword) ? 'font-bold text-semantic-green-dark' : ''}>
+                  • 1 number
+                </li>
+              </ul>
             </div>
 
             <div>

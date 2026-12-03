@@ -13,20 +13,20 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { Database, MailCheck, Menu, ShieldAlert } from 'lucide-react';
-import { AccountModal } from './components/AccountModal';
-import { ActivitiesView } from './components/ActivitiesView';
+import { Database, MailCheck, Menu, ShieldAlert, X } from 'lucide-react';
 import { AuthActionView, type PendingAuthAction } from './components/AuthActionView';
-import { DataPortabilityModal } from './components/DataPortabilityModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ForcePasswordChangeView } from './components/ForcePasswordChangeView';
-import { LessonsView } from './components/LessonsView';
 import { NotificationCenter } from './components/NotificationCenter';
-import { OverviewView } from './components/OverviewView';
 import { Sidebar } from './components/Sidebar';
 import { SignInView } from './components/SignInView';
-import { UnitsView } from './components/UnitsView';
-import { VocabularyView } from './components/VocabularyView';
 
+const AccountModal = lazy(() =>
+  import('./components/AccountModal').then((m) => ({ default: m.AccountModal }))
+);
+const ActivitiesView = lazy(() =>
+  import('./components/ActivitiesView').then((m) => ({ default: m.ActivitiesView }))
+);
 const AnalyticsDashboardView = lazy(() =>
   import('./components/AnalyticsDashboardView').then((m) => ({ default: m.AnalyticsDashboardView }))
 );
@@ -36,8 +36,17 @@ const AudioRecordingsView = lazy(() =>
 const AuditLogsView = lazy(() =>
   import('./components/AuditLogsView').then((m) => ({ default: m.AuditLogsView }))
 );
+const DataPortabilityModal = lazy(() =>
+  import('./components/DataPortabilityModal').then((m) => ({ default: m.DataPortabilityModal }))
+);
 const EducatorClassroomsView = lazy(() =>
   import('./components/EducatorClassroomsView').then((m) => ({ default: m.EducatorClassroomsView }))
+);
+const LessonsView = lazy(() =>
+  import('./components/LessonsView').then((m) => ({ default: m.LessonsView }))
+);
+const OverviewView = lazy(() =>
+  import('./components/OverviewView').then((m) => ({ default: m.OverviewView }))
 );
 const SentimentDashboardView = lazy(() =>
   import('./components/SentimentDashboardView').then((m) => ({ default: m.SentimentDashboardView }))
@@ -45,8 +54,14 @@ const SentimentDashboardView = lazy(() =>
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
+const UnitsView = lazy(() =>
+  import('./components/UnitsView').then((m) => ({ default: m.UnitsView }))
+);
 const UsersView = lazy(() =>
   import('./components/UsersView').then((m) => ({ default: m.UsersView }))
+);
+const VocabularyView = lazy(() =>
+  import('./components/VocabularyView').then((m) => ({ default: m.VocabularyView }))
 );
 import {
   adminProvisionUser,
@@ -104,7 +119,6 @@ import {
   updateFirestoreDocument,
   updateVocabularyCache,
 } from './lib/firestoreService';
-import { createSeedDatabase } from './shared/seedData';
 import type {
   AdminRecord,
   AdminRole,
@@ -223,11 +237,11 @@ function formatAuthError(err: unknown): string {
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a moment and try again.';
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not enabled in Firebase Authentication Console.';
+      return 'Email/Password sign-in is currently disabled for this workspace. Contact your system administrator.';
     case 'auth/popup-closed-by-user':
       return 'Google sign-in popup was closed before completing.';
     case 'auth/unauthorized-domain':
-      return 'This domain is not authorized in Firebase Authentication -> Settings -> Authorized domains.';
+      return 'This domain is not authorized for sign-in. Contact your system administrator.';
     default:
       return err instanceof Error ? err.message : 'Authentication failed.';
   }
@@ -628,13 +642,22 @@ export default function App() {
     authReady,
     currentUser,
     adminRole,
+    roleResolutionError,
     accountSuspended,
     firstLoginState?.mustChangePassword,
     requiresEmailVerificationGate,
   ]);
 
   useEffect(() => {
-    if (!authReady || !currentUser || activeRole !== 'admin' || activeSection !== 'audit_logs') {
+    if (
+      !authReady ||
+      !currentUser ||
+      activeRole !== 'admin' ||
+      Boolean(roleResolutionError) ||
+      accountSuspended ||
+      firstLoginState?.mustChangePassword ||
+      requiresEmailVerificationGate
+    ) {
       return;
     }
     setAuditLogsLoading(true);
@@ -653,7 +676,15 @@ export default function App() {
     return () => {
       unsubAudit();
     };
-  }, [authReady, currentUser, activeRole, activeSection]);
+  }, [
+    authReady,
+    currentUser,
+    activeRole,
+    roleResolutionError,
+    accountSuspended,
+    firstLoginState?.mustChangePassword,
+    requiresEmailVerificationGate,
+  ]);
 
   const handleRefresh = useCallback(async () => {
     setLoading(true);
@@ -679,13 +710,23 @@ export default function App() {
         const parsed = parseErrorMessage(adminErr);
         setAdminSyncError(parsed.message);
       }
+      if (activeRole === 'admin') {
+        try {
+          const entries = await fetchAuditLogs();
+          setAuditLogs(entries);
+          setAuditSyncError(null);
+        } catch (auditErr) {
+          const parsed = parseErrorMessage(auditErr);
+          setAuditSyncError(parsed.message);
+        }
+      }
     } catch (err) {
       const parsed = parseErrorMessage(err);
       setError(parsed.message);
     } finally {
       setLoading(false);
     }
-  }, [adminRole]);
+  }, [adminRole, activeRole]);
 
   const logAdminEvent = useCallback(
     (params: {
@@ -906,7 +947,6 @@ export default function App() {
       showToast('System settings saved.');
     } catch (err) {
       const parsed = parseErrorMessage(err);
-      setError(parsed.message);
       throw new Error(parsed.message);
     }
   };
@@ -1412,7 +1452,6 @@ export default function App() {
       showToast(`${label} updated.`);
     } catch (err) {
       const parsed = parseErrorMessage(err);
-      setError(parsed.message);
       throw new Error(parsed.message);
     }
   };
@@ -1466,7 +1505,6 @@ export default function App() {
       );
     } catch (err) {
       const parsed = parseErrorMessage(err);
-      setError(parsed.message);
       throw new Error(parsed.message);
     }
   };
@@ -1474,7 +1512,11 @@ export default function App() {
   const handleDeleteAdminOnly = async (userId: string) => {
     try {
       await deleteAdminRecord(userId);
-      const authRes = await deleteAuthUserServer(userId).catch(() => ({ authDeleted: false }));
+      const authRes = await deleteAuthUserServer(userId).catch((err) => ({
+        authDeleted: false,
+        userNotFoundInAuth: false,
+        reason: err instanceof Error ? err.message : 'Server auth removal unavailable',
+      }));
       setAdminRecords((prev) => prev.filter((r) => r.userId !== userId));
       setAdminRoles((prev) => {
         const next = { ...prev };
@@ -1485,7 +1527,7 @@ export default function App() {
         action: 'delete',
         collection: 'admins',
         targetId: userId,
-        summary: `Removed admin role record (${userId})${authRes.authDeleted ? ' and deleted Firebase Auth login' : ''}`,
+        summary: `Removed admin role record (${userId})${authRes.authDeleted ? ' and deleted Firebase Auth login' : ' (Auth login retained)'}`,
         notificationTitle: 'Role record removed',
         notificationMessage: `Removed role entry for user ${userId}.`,
         category: 'security',
@@ -1494,11 +1536,11 @@ export default function App() {
       showToast(
         authRes.authDeleted
           ? 'Role entry and Firebase Auth login deleted.'
-          : 'Role entry deleted.'
+          : 'Role entry removed. Auth login could not be deleted automatically.'
       );
     } catch (err) {
       const parsed = parseErrorMessage(err);
-      setError(parsed.message);
+      throw new Error(parsed.message);
     }
   };
 
@@ -1507,6 +1549,7 @@ export default function App() {
     try {
       const cascaded = await deleteFirestoreDocument(collection, id, db);
       let authDeleted = false;
+      let authSkippedWarning = false;
       if (collection === 'vocabulary') {
         setDb((prev) => {
           if (!prev) return prev;
@@ -1516,8 +1559,13 @@ export default function App() {
         });
       }
       if (collection === 'users') {
-        const authRes = await deleteAuthUserServer(id).catch(() => ({ authDeleted: false }));
+        const authRes = await deleteAuthUserServer(id).catch((err) => ({
+          authDeleted: false,
+          userNotFoundInAuth: false,
+          reason: err instanceof Error ? err.message : 'Server auth removal unavailable',
+        }));
         authDeleted = authRes.authDeleted;
+        authSkippedWarning = !authRes.authDeleted && !authRes.userNotFoundInAuth;
         setAdminRecords((prev) => prev.filter((r) => r.userId !== id));
         setAdminRoles((prev) => {
           const next = { ...prev };
@@ -1529,21 +1577,33 @@ export default function App() {
         action: 'delete',
         collection,
         targetId: id,
-        summary: `Deleted ${label} (${id})${cascaded > 0 ? ` with ${cascaded} cascaded record(s)` : ''}${authDeleted ? ' + Firebase Auth login' : ''}`,
+        summary: `Deleted ${label} (${id})${cascaded > 0 ? ` with ${cascaded} cascaded record(s)` : ''}${authDeleted ? ' + Firebase Auth login' : authSkippedWarning ? ' (Auth login retained)' : ''}`,
         notificationTitle: `${label} deleted`,
         notificationMessage: `Deleted ${label.toLowerCase()} ${id}.`,
         category: collection === 'users' ? 'users' : 'curriculum',
         targetSection: toNavSection(collection),
         details:
-          cascaded > 0 || authDeleted
-            ? { ...(cascaded > 0 ? { cascadedRecords: cascaded } : {}), ...(authDeleted ? { authDeleted: true } : {}) }
+          cascaded > 0 || authDeleted || authSkippedWarning
+            ? {
+                ...(cascaded > 0 ? { cascadedRecords: cascaded } : {}),
+                ...(authDeleted ? { authDeleted: true } : {}),
+                ...(authSkippedWarning ? { authLoginRetained: true } : {}),
+              }
             : undefined,
       });
       const suffix = cascaded > 0 ? ` (${cascaded} linked record(s) removed)` : '';
-      showToast(`${label} deleted${suffix}${authDeleted ? ' and Auth login removed' : ''}.`);
+      showToast(
+        `${label} deleted${suffix}${
+          authDeleted
+            ? ' and Auth login removed'
+            : authSkippedWarning
+              ? '. Note: Auth credentials remain active until removed on the server'
+              : ''
+        }.`
+      );
     } catch (err) {
       const parsed = parseErrorMessage(err);
-      setError(parsed.message);
+      throw new Error(parsed.message);
     }
   };
 
@@ -1870,6 +1930,7 @@ export default function App() {
   const handleResetSeed = async () => {
     setSeeding(true);
     try {
+      const { createSeedDatabase } = await import('./shared/seedData');
       await seedMissingFirestoreData(createSeedDatabase());
       const freshVocab = await fetchVocabularyEntries(true);
       setDb((prev) => (prev ? { ...prev, vocabulary: freshVocab } : prev));
@@ -1885,7 +1946,6 @@ export default function App() {
       showToast('Mansaka sample dataset written to Firestore.');
     } catch (err) {
       const parsed = parseErrorMessage(err);
-      setError(parsed.message);
       throw new Error(parsed.message);
     } finally {
       setSeeding(false);
@@ -2331,6 +2391,14 @@ export default function App() {
                 >
                   Retry
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  className="rounded-[10px] p-1.5 text-semantic-red-dark hover:bg-semantic-red/15"
+                  aria-label="Dismiss alert"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
               </div>
             </div>
           )}
@@ -2369,23 +2437,34 @@ export default function App() {
             </div>
           ) : (
             db && (
-              <Suspense
-                fallback={
-                  <div className="space-y-4">
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                      {[1, 2, 3, 4].map((i) => (
-                        <div key={i} className="brand-card h-28 animate-pulse" />
-                      ))}
-                    </div>
-                    <div className="brand-card h-80 animate-pulse" />
-                  </div>
-                }
+              <ErrorBoundary
+                resetKey={activeSection}
+                title="View failed to render"
+                description="An unexpected error occurred in this section. Reload this view or switch sections."
+                actionLabel="Reload View"
+                onReset={() => void handleRefresh()}
               >
+                <Suspense
+                  fallback={
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                        {[1, 2, 3, 4].map((i) => (
+                          <div key={i} className="brand-card h-28 animate-pulse" />
+                        ))}
+                      </div>
+                      <div className="brand-card h-80 animate-pulse" />
+                    </div>
+                  }
+                >
                 {activeSection === 'overview' && (
                   <OverviewView
                     db={educatorScopedDb ?? db}
                     adminRole={activeRole}
                     adminRoles={adminRoles}
+                    auditLogs={auditLogs}
+                    auditLogsLoading={auditLogsLoading}
+                    auditSyncError={auditSyncError}
+                    onRefreshAuditLogs={handleRefreshAuditLogs}
                     onNavigate={handleNavigate}
                   />
                 )}
@@ -2653,42 +2732,47 @@ export default function App() {
                     onNotify={showToast}
                   />
                 )}
-              </Suspense>
+                </Suspense>
+              </ErrorBoundary>
             )
           )}
         </main>
       </div>
 
-      {db && activeRole === 'admin' && (
-        <DataPortabilityModal
-          open={portabilityOpen}
-          db={db}
-          isEmptyDatabase={isEmptyDatabase}
-          onClose={() => setPortabilityOpen(false)}
-          onImport={handleImport}
-          onResetSeed={handleResetSeed}
-          onNotify={showToast}
-        />
+      {db && activeRole === 'admin' && portabilityOpen && (
+        <Suspense fallback={null}>
+          <DataPortabilityModal
+            open={portabilityOpen}
+            db={db}
+            isEmptyDatabase={isEmptyDatabase}
+            onClose={() => setPortabilityOpen(false)}
+            onImport={handleImport}
+            onResetSeed={handleResetSeed}
+            onNotify={showToast}
+          />
+        </Suspense>
       )}
 
-      {currentUser && (
-        <AccountModal
-          open={accountModalOpen}
-          email={currentUser.email ?? ''}
-          uid={currentUser.uid}
-          displayName={currentUser.displayName ?? ''}
-          emailVerified={emailVerified}
-          providers={currentUser.providerData.map((p) => p.providerId).filter(Boolean)}
-          role={activeRole}
-          verificationSending={verificationSending}
-          verificationRefreshing={verificationRefreshing}
-          onClose={() => setAccountModalOpen(false)}
-          onUpdateProfile={handleUpdateAccountProfile}
-          onChangePassword={handleChangeAccountPassword}
-          onSendPasswordReset={handlePasswordReset}
-          onResendVerification={handleResendVerificationEmail}
-          onRefreshVerification={handleRefreshVerificationStatus}
-        />
+      {currentUser && accountModalOpen && (
+        <Suspense fallback={null}>
+          <AccountModal
+            open={accountModalOpen}
+            email={currentUser.email ?? ''}
+            uid={currentUser.uid}
+            displayName={currentUser.displayName ?? ''}
+            emailVerified={emailVerified}
+            providers={currentUser.providerData.map((p) => p.providerId).filter(Boolean)}
+            role={activeRole}
+            verificationSending={verificationSending}
+            verificationRefreshing={verificationRefreshing}
+            onClose={() => setAccountModalOpen(false)}
+            onUpdateProfile={handleUpdateAccountProfile}
+            onChangePassword={handleChangeAccountPassword}
+            onSendPasswordReset={handlePasswordReset}
+            onResendVerification={handleResendVerificationEmail}
+            onRefreshVerification={handleRefreshVerificationStatus}
+          />
+        </Suspense>
       )}
 
       {toast && (

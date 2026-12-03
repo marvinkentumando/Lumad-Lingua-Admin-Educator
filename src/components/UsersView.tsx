@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -100,7 +100,10 @@ export function UsersView({
   const [saving, setSaving] = useState(false);
   const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 25;
   const [selectedRoleState, setSelectedRoleState] = useState<AdminRole>('learner');
   const [selectedStatusState, setSelectedStatusState] = useState<'active' | 'suspended'>('active');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -234,6 +237,10 @@ export function UsersView({
     });
   }, [unifiedUsers, search, unitFilter, roleFilter, statusFilter]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [search, unitFilter, roleFilter, statusFilter]);
+
   const openCreate = () => {
     const defaultUnitId = units[0]?.unitId ?? '';
     const defaultLessonId =
@@ -304,7 +311,7 @@ export function UsersView({
     setFormState((prev) => ({
       ...prev,
       currentUnitId: newUnitId,
-      currentLessonId: keepCurrent ? prev.currentLessonId : unitLessons[0]?.lessonId ?? prev.currentLessonId,
+      currentLessonId: keepCurrent ? prev.currentLessonId : unitLessons[0]?.lessonId ?? '',
     }));
   };
 
@@ -392,6 +399,7 @@ export function UsersView({
     if (!deletingUser) return;
     setSaving(true);
     setActionError(null);
+    setDeleteError(null);
     try {
       if (deletingUser.hasLearnerProfile) {
         await onDelete(deletingUser.userId);
@@ -400,9 +408,9 @@ export function UsersView({
       }
       setDeletingUser(null);
     } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : 'Unable to delete user account.'
-      );
+      const msg = err instanceof Error ? err.message : 'Unable to delete user account.';
+      setDeleteError(msg);
+      setActionError(msg);
     } finally {
       setSaving(false);
     }
@@ -717,7 +725,9 @@ export function UsersView({
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map((user) => {
+                filteredUsers
+                  .slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
+                  .map((user) => {
                   const unit = unitMap.get(user.currentUnitId);
                   const lesson = lessonMap.get(user.currentLessonId);
                   const isCurrentUser = currentUserId !== null && user.userId === currentUserId;
@@ -741,18 +751,18 @@ export function UsersView({
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-semibold text-cream-text">{user.name}</span>
                               {isCurrentUser && (
-                                <span className="rounded-full border border-forest-400/50 bg-forest-50 px-2 py-0.5 text-[10px] font-bold text-forest-700">
+                                <span className="rounded-[10px] border border-forest-400/50 bg-forest-50 px-2 py-0.5 text-[10px] font-bold text-forest-700">
                                   You
                                 </span>
                               )}
                               {user.status === 'suspended' && (
-                                <span className="rounded-full border border-semantic-red/35 bg-semantic-red/10 px-2 py-0.5 text-[10px] font-bold text-semantic-red-dark">
+                                <span className="rounded-[10px] border border-semantic-red/35 bg-semantic-red/10 px-2 py-0.5 text-[10px] font-bold text-semantic-red-dark">
                                   Suspended
                                 </span>
                               )}
                               {adminRecordMap.get(user.userId)?.mustChangePassword && (
                                 <span
-                                  className="rounded-full border border-gold-400/60 bg-gold-50 px-2 py-0.5 text-[10px] font-bold text-gold-900"
+                                  className="rounded-[10px] border border-gold-400/60 bg-gold-50 px-2 py-0.5 text-[10px] font-bold text-gold-900"
                                   title="User must change temporary password on first login"
                                 >
                                   First-Login Pending
@@ -760,7 +770,7 @@ export function UsersView({
                               )}
                               {!user.hasLearnerProfile && !user.hasProgressOnly && (
                                 <span
-                                  className="rounded-full border border-gold-400/60 bg-gold-100 px-2 py-0.5 text-[10px] font-bold text-gold-900"
+                                  className="rounded-[10px] border border-gold-400/60 bg-gold-100 px-2 py-0.5 text-[10px] font-bold text-gold-900"
                                   title="Account exists in admins role directory without a learner profile document yet"
                                 >
                                   Role Only
@@ -768,7 +778,7 @@ export function UsersView({
                               )}
                               {user.hasProgressOnly && (
                                 <span
-                                  className="rounded-full border border-cream-border bg-cream-tint px-2 py-0.5 text-[10px] font-bold text-cream-text2"
+                                  className="rounded-[10px] border border-cream-border bg-cream-tint px-2 py-0.5 text-[10px] font-bold text-cream-text2"
                                   title="Account exists in user_progress without a users profile document yet"
                                 >
                                   Progress Only
@@ -890,6 +900,37 @@ export function UsersView({
             </tbody>
           </table>
         </div>
+        {filteredUsers.length > PAGE_SIZE && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-cream-border bg-cream-tint/35 px-4 py-2.5 text-xs font-semibold text-cream-text2">
+            <span>
+              Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, filteredUsers.length)} of{' '}
+              {filteredUsers.length}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="brand-btn-secondary px-2.5 py-1 text-xs disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="px-2 font-mono">
+                Page {page} / {Math.max(1, Math.ceil(filteredUsers.length / PAGE_SIZE))}
+              </span>
+              <button
+                type="button"
+                disabled={page >= Math.ceil(filteredUsers.length / PAGE_SIZE)}
+                onClick={() =>
+                  setPage((p) => Math.min(Math.ceil(filteredUsers.length / PAGE_SIZE), p + 1))
+                }
+                className="brand-btn-secondary px-2.5 py-1 text-xs disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="flex items-start gap-2.5 rounded-[16px] border border-cream-border bg-cream-surface px-4 py-3 text-xs text-cream-text2">
@@ -1019,7 +1060,9 @@ export function UsersView({
             </div>
           </div>
 
-          {(editingUser || !onProvisionUser) && (
+          {((editingUser && editingUser.hasLearnerProfile) ||
+            selectedRoleState === 'learner' ||
+            (!editingUser && !onProvisionUser)) && (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label htmlFor="user-xp" className="block text-xs font-bold text-cream-text">
@@ -1071,7 +1114,7 @@ export function UsersView({
             </div>
           )}
 
-          {(editingUser || selectedRoleState === 'learner') && (
+          {((editingUser && editingUser.hasLearnerProfile) || selectedRoleState === 'learner') && (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label htmlFor="user-unit" className="block text-xs font-bold text-cream-text">
@@ -1104,8 +1147,12 @@ export function UsersView({
                   }
                   className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
                 >
-                  <option value="">Select lesson</option>
-                  {(lessonsForSelectedUnit.length > 0 ? lessonsForSelectedUnit : lessons).map((l) => (
+                  <option value="">
+                    {formState.currentUnitId && lessonsForSelectedUnit.length === 0
+                      ? 'No lessons in selected unit'
+                      : 'Select lesson'}
+                  </option>
+                  {(formState.currentUnitId ? lessonsForSelectedUnit : lessons).map((l) => (
                     <option key={l.lessonId} value={l.lessonId}>
                       {l.title}
                     </option>
@@ -1193,8 +1240,12 @@ export function UsersView({
         }
         confirmLabel="Delete Account"
         isLoading={saving}
+        error={deleteError}
         onConfirm={handleConfirmDelete}
-        onCancel={() => setDeletingUser(null)}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeletingUser(null);
+        }}
       />
     </div>
   );

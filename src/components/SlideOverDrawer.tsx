@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 
 interface SlideOverDrawerProps {
@@ -19,6 +19,8 @@ export function SlideOverDrawer({
   children,
 }: SlideOverDrawerProps) {
   const [copied, setCopied] = useState(false);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const titleId = useId();
 
   useEffect(() => {
     setCopied(false);
@@ -26,6 +28,7 @@ export function SlideOverDrawer({
 
   useEffect(() => {
     if (!open) return;
+    panelRef.current?.focus();
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -49,11 +52,25 @@ export function SlideOverDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-forest-900/45" role="dialog" aria-modal="true">
-      <div className="flex h-full w-full max-w-xl flex-col border-l border-cream-border bg-cream-surface shadow-xl">
+    <div
+      className="fixed inset-0 z-40 flex justify-end bg-forest-900/45"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+    >
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className="flex h-full w-full max-w-xl flex-col border-l border-cream-border bg-cream-surface shadow-xl outline-none"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-cream-border bg-cream-tint/50 px-6 py-5">
           <div className="min-w-0 flex-1">
-            <h2 className="font-display text-xl font-semibold text-cream-text truncate">{title}</h2>
+            <h2 id={titleId} className="font-display text-xl font-semibold text-cream-text truncate">{title}</h2>
             {(subtitle || copyId) && (
               <div className="mt-1 flex items-center gap-2">
                 {subtitle && (

@@ -205,18 +205,17 @@ async function verifyStaffSession(
       return null;
     }
 
-    if (BOOTSTRAP_ADMIN_EMAILS.has(email) && emailVerified) {
-      if (allowedRoles.has('admin')) {
-        return { uid, email, emailVerified, role: 'admin', idToken };
-      }
+    let adminDocRes: Response | null = null;
+    try {
+      adminDocRes = await fetch(
+        `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/admins/${encodeURIComponent(uid)}`,
+        { headers: { Authorization: `Bearer ${idToken}` } }
+      );
+    } catch {
+      adminDocRes = null;
     }
 
-    const adminDocRes = await fetch(
-      `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/admins/${encodeURIComponent(uid)}`,
-      { headers: { Authorization: `Bearer ${idToken}` } }
-    );
-
-    if (adminDocRes.ok) {
+    if (adminDocRes && adminDocRes.ok) {
       const adminDoc = (await adminDocRes.json()) as {
         fields?: {
           role?: { stringValue?: string };
@@ -251,10 +250,15 @@ async function verifyStaffSession(
           ? 'admin'
           : rawRole === 'educator'
             ? 'educator'
-            : 'learner';
+            : BOOTSTRAP_ADMIN_EMAILS.has(email) && emailVerified
+              ? 'admin'
+              : 'learner';
 
       if (allowedRoles.has(normalizedRole)) {
         return { uid, email, emailVerified, role: normalizedRole, idToken };
+      }
+      if (BOOTSTRAP_ADMIN_EMAILS.has(email) && emailVerified && allowedRoles.has('admin') && rawRole !== 'educator' && rawRole !== 'learner') {
+        return { uid, email, emailVerified, role: 'admin', idToken };
       }
       res.status(401).json({
         code: 'FORBIDDEN',
@@ -263,12 +267,18 @@ async function verifyStaffSession(
       return null;
     }
 
-    if (adminDocRes.status === 429) {
+    if (adminDocRes && adminDocRes.status === 429) {
       res.status(429).json({
         code: 'QUOTA_EXCEEDED',
         error: 'Firestore quota temporarily exceeded while verifying role. Please retry shortly.',
       });
       return null;
+    }
+
+    if (BOOTSTRAP_ADMIN_EMAILS.has(email) && emailVerified) {
+      if (allowedRoles.has('admin')) {
+        return { uid, email, emailVerified, role: 'admin', idToken };
+      }
     }
 
     if (BOOTSTRAP_ADMIN_EMAILS.has(email) && !emailVerified) {
@@ -441,15 +451,33 @@ function createDefaultEmailSender(): EmailSenderFn | null {
     }
 
     if (cfg.provider === 'smtp' && cfg.smtp) {
-      const transporter = nodemailer.createTransport({
-        host: cfg.smtp.host,
-        port: cfg.smtp.port,
-        secure: cfg.smtp.secure,
-        auth: {
-          user: cfg.smtp.user,
-          pass: cfg.smtp.pass,
-        },
-      });
+      const cacheKey = `${cfg.smtp.host}:${cfg.smtp.port}:${cfg.smtp.secure}:${cfg.smtp.user}`;
+      const cached = pooledSmtpTransport;
+      const transporter =
+        cached && cached.key === cacheKey
+          ? cached.transporter
+          : (() => {
+              if (cached) {
+                try {
+                  cached.transporter.close();
+                } catch {
+                  // Ignore cleanup error
+                }
+              }
+              const nextTransporter = nodemailer.createTransport({
+                pool: true,
+                maxConnections: 3,
+                host: cfg.smtp.host,
+                port: cfg.smtp.port,
+                secure: cfg.smtp.secure,
+                auth: {
+                  user: cfg.smtp.user,
+                  pass: cfg.smtp.pass,
+                },
+              });
+              pooledSmtpTransport = { key: cacheKey, transporter: nextTransporter };
+              return nextTransporter;
+            })();
       const logoPath = path.resolve(process.cwd(), 'public', 'assets', 'aistudio', 'Untitled_Design__4__64ed2115.png');
       const attachments =
         payload.html.includes('cid:lumad-lingua-logo') && fs.existsSync(logoPath)
@@ -473,6 +501,10 @@ function createDefaultEmailSender(): EmailSenderFn | null {
     }
   };
 }
+
+let pooledSmtpTransport:
+  | { key: string; transporter: ReturnType<typeof nodemailer.createTransport> }
+  | null = null;
 
 let cachedSaToken: { token: string; expiresAtMs: number } | null = null;
 let inflightSaTokenPromise: Promise<string | null> | null = null;
@@ -1233,27 +1265,36 @@ export function createApiApp(
   });
 
   const handleCronTrigger = async (req: express.Request, res: express.Response) => {
-    const cronSecret = process.env.CRON_SECRET?.trim();
-    const authHeader = req.headers.authorization;
-    const bearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    try {
+      const cronSecret = process.env.CRON_SECRET?.trim();
+      const authHeader = req.headers.authorization;
+      const bearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 
-    if (cronSecret && bearer && bearer === cronSecret) {
-      const notifications = await runScheduledNotificationCron('scheduler');
+      if (cronSecret && bearer && bearer === cronSecret) {
+        const notifications = await runScheduledNotificationCron('scheduler');
+        res.json({ ok: true, triggered: notifications.length, notifications });
+        return;
+      }
+
+      const ctx = await verifyStaffSession(req, res, new Set<AdminRole>(['admin']));
+      if (!ctx) return;
+      const notifications = await runScheduledNotificationCron('manual');
       res.json({ ok: true, triggered: notifications.length, notifications });
-      return;
+    } catch (error) {
+      if (!res.headersSent) {
+        res.status(500).json({
+          code: 'CRON_TRIGGER_FAILED',
+          error: error instanceof Error ? error.message : 'Failed to execute notification cron.',
+        });
+      }
     }
-
-    const ctx = await verifyStaffSession(req, res, new Set<AdminRole>(['admin']));
-    if (!ctx) return;
-    const notifications = await runScheduledNotificationCron('manual');
-    res.json({ ok: true, triggered: notifications.length, notifications });
   };
 
-  app.get('/api/cron/notifications', (req, res) => {
-    void handleCronTrigger(req, res);
+  app.get('/api/cron/notifications', (req, res, next) => {
+    void handleCronTrigger(req, res).catch(next);
   });
-  app.post('/api/cron/notifications', (req, res) => {
-    void handleCronTrigger(req, res);
+  app.post('/api/cron/notifications', (req, res, next) => {
+    void handleCronTrigger(req, res).catch(next);
   });
 
   app.get('/api/email/status', requireAdminAuth, (_req, res) => {
@@ -2354,25 +2395,40 @@ export function createApiApp(
 
       if (datasetParam && datasetParam !== 'last') {
         let lastErr: Error | null = null;
+        let clientClosed = false;
+        if (streamMode) {
+          req.on('close', () => {
+            clientClosed = true;
+          });
+        }
         for (const entry of tokens) {
+          if (clientClosed) break;
+          let streamStarted = false;
           try {
             if (streamMode) {
               const dedup = new IncrementalPostDeduplicator(25000);
-              res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
               await streamApifyDatasetItems(
                 datasetParam,
                 entry.token,
                 (batch) => {
+                  if (clientClosed || res.writableEnded || res.destroyed) return false;
+                  if (!streamStarted) {
+                    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+                    streamStarted = true;
+                  }
                   const accepted = dedup.addBatch(batch);
                   if (!res.writableEnded) {
                     for (const post of accepted) {
                       res.write(`${JSON.stringify(post)}\n`);
                     }
                   }
-                  return !dedup.isFull;
+                  return !dedup.isFull && !clientClosed;
                 },
                 25000
               );
+              if (!res.headersSent) {
+                res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+              }
               res.end();
               return;
             }
@@ -2391,7 +2447,18 @@ export function createApiApp(
             return;
           } catch (err) {
             lastErr = err instanceof Error ? err : new Error(String(err));
+            if (streamMode && (streamStarted || res.headersSent)) {
+              if (!res.writableEnded) {
+                res.write(`${JSON.stringify({ type: 'error', error: lastErr.message })}\n`);
+                res.end();
+              }
+              return;
+            }
           }
+        }
+        if (streamMode && res.headersSent) {
+          if (!res.writableEnded) res.end();
+          return;
         }
         res.status(404).json({
           error: lastErr?.message || `Dataset ${datasetParam} was not accessible with any configured Apify token.`,
@@ -2445,18 +2512,23 @@ export function createApiApp(
 
       if (streamMode) {
         const dedup = new IncrementalPostDeduplicator(25000);
+        let clientClosed = false;
         res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        req.on('close', () => {
+          clientClosed = true;
+        });
         await streamApifyDatasetItems(
           newest.datasetId,
           newest.token,
           (batch) => {
+            if (clientClosed || res.writableEnded || res.destroyed) return false;
             const accepted = dedup.addBatch(batch);
             if (!res.writableEnded) {
               for (const post of accepted) {
                 res.write(`${JSON.stringify(post)}\n`);
               }
             }
-            return !dedup.isFull;
+            return !dedup.isFull && !clientClosed;
           },
           25000
         );
@@ -2741,6 +2813,13 @@ export function createApiApp(
         error: error instanceof Error ? error.message : 'Failed to abort Apify run.',
       });
     }
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({
+      code: 'NOT_FOUND',
+      error: 'API endpoint not found.',
+    });
   });
 
   return app;

@@ -66,6 +66,9 @@ export function EducatorClassroomsView({
   const [deletingClass, setDeletingClass] = useState<Classroom | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [rosterSaving, setRosterSaving] = useState(false);
+  const [rosterError, setRosterError] = useState<string | null>(null);
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
   const [studentSearch, setStudentSearch] = useState('');
   const [enrollCandidateId, setEnrollCandidateId] = useState('');
@@ -224,29 +227,59 @@ export function EducatorClassroomsView({
   const handleConfirmDelete = async () => {
     if (!deletingClass) return;
     setSaving(true);
+    setDeleteError(null);
     try {
       await onDelete(deletingClass.classId);
       if (rosterClassId === deletingClass.classId) {
         setRosterClassId(null);
       }
       setDeletingClass(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete classroom.');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleEnrollInRoster = async (classroom: Classroom, studentId: string) => {
-    if (!studentId || classroom.studentIds.includes(studentId)) return;
-    await onUpdate(classroom.classId, {
-      studentIds: [...classroom.studentIds, studentId],
-    });
-    setEnrollCandidateId('');
+  const handleEnrollInRoster = async (classroom: Classroom, studentId: string): Promise<boolean> => {
+    const cleanUid = studentId.trim();
+    if (!cleanUid) return false;
+    if (classroom.studentIds.includes(cleanUid)) {
+      setRosterError('That student is already enrolled in this classroom.');
+      return false;
+    }
+    if (!userMap.has(cleanUid)) {
+      setRosterError(`No learner profile found matching User ID "${cleanUid}". Verify the UID in Users first.`);
+      return false;
+    }
+    setRosterSaving(true);
+    setRosterError(null);
+    try {
+      await onUpdate(classroom.classId, {
+        studentIds: [...classroom.studentIds, cleanUid],
+      });
+      setEnrollCandidateId('');
+      return true;
+    } catch (err) {
+      setRosterError(err instanceof Error ? err.message : 'Unable to enroll student in classroom.');
+      return false;
+    } finally {
+      setRosterSaving(false);
+    }
   };
 
   const handleRemoveFromRoster = async (classroom: Classroom, studentId: string) => {
-    await onUpdate(classroom.classId, {
-      studentIds: classroom.studentIds.filter((id) => id !== studentId),
-    });
+    setRosterSaving(true);
+    setRosterError(null);
+    try {
+      await onUpdate(classroom.classId, {
+        studentIds: classroom.studentIds.filter((id) => id !== studentId),
+      });
+    } catch (err) {
+      setRosterError(err instanceof Error ? err.message : 'Unable to remove student from classroom.');
+    } finally {
+      setRosterSaving(false);
+    }
   };
 
   const handleExportClassCsv = (classroom: Classroom) => {
@@ -590,12 +623,12 @@ export function EducatorClassroomsView({
                     </select>
                     <button
                       type="button"
-                      disabled={!enrollCandidateId}
+                      disabled={!enrollCandidateId || rosterSaving}
                       onClick={() => void handleEnrollInRoster(activeRosterClass, enrollCandidateId)}
                       className="brand-btn-gold inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs disabled:opacity-50"
                     >
                       <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Enroll</span>
+                      <span>{rosterSaving ? 'Adding...' : 'Enroll'}</span>
                     </button>
                   </div>
                 )}
@@ -603,28 +636,40 @@ export function EducatorClassroomsView({
                   <input
                     type="text"
                     value={manualStudentUid}
-                    onChange={(e) => setManualStudentUid(e.target.value)}
+                    disabled={rosterSaving}
+                    onChange={(e) => {
+                      setManualStudentUid(e.target.value);
+                      if (rosterError) setRosterError(null);
+                    }}
                     placeholder="Enroll by Student User ID (UID)..."
                     aria-label="Enroll student by User ID"
-                    className="brand-input flex-1 px-3 py-2 font-mono text-xs"
+                    className="brand-input flex-1 px-3 py-2 font-mono text-xs disabled:opacity-50"
                   />
                   <button
                     type="button"
-                    disabled={!manualStudentUid.trim()}
+                    disabled={!manualStudentUid.trim() || rosterSaving}
                     onClick={async () => {
                       const cleanUid = manualStudentUid.trim();
                       if (!cleanUid) return;
-                      await handleEnrollInRoster(activeRosterClass, cleanUid);
-                      setManualStudentUid('');
+                      const ok = await handleEnrollInRoster(activeRosterClass, cleanUid);
+                      if (ok) setManualStudentUid('');
                     }}
                     className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs disabled:opacity-50"
                   >
                     <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Add UID</span>
+                    <span>{rosterSaving ? 'Adding...' : 'Add UID'}</span>
                   </button>
                 </div>
+                {rosterError && (
+                  <p
+                    className="mt-2 rounded-[12px] border border-semantic-red/30 bg-semantic-red/10 px-3 py-2 text-xs font-medium text-semantic-red-dark"
+                    role="alert"
+                  >
+                    {rosterError}
+                  </p>
+                )}
                 <p className="mt-1.5 text-[11px] text-cream-text2">
-                  Share join code <span className="font-mono font-bold text-gold-800">{activeRosterClass.joinCode}</span> for learners to join from the mobile app, or add a student by User ID.
+                  Share join code <span className="font-mono font-bold text-gold-800">{activeRosterClass.joinCode}</span> for learners to join from the mobile app, or add an existing student by User ID.
                 </p>
               </div>
 
@@ -698,10 +743,11 @@ export function EducatorClassroomsView({
                             </button>
                             <button
                               type="button"
+                              disabled={rosterSaving}
                               onClick={() =>
                                 void handleRemoveFromRoster(activeRosterClass, student.userId)
                               }
-                              className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
+                              className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark disabled:opacity-50"
                               aria-label={`Remove ${student.name} from class`}
                               title="Remove from class"
                             >
@@ -936,8 +982,12 @@ export function EducatorClassroomsView({
         }
         confirmLabel="Delete Classroom"
         isLoading={saving}
+        error={deleteError}
         onConfirm={handleConfirmDelete}
-        onCancel={() => setDeletingClass(null)}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeletingClass(null);
+        }}
       />
     </div>
   );

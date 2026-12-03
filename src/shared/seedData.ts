@@ -422,7 +422,7 @@ export function createSeedDatabase(): LumadDatabase {
         schoolOrCenter: 'Maragusan Central Elementary School',
         joinCode: 'MANSAKA-4A',
         educatorEmail: 'marvinkentumando@gmail.com',
-        studentIds: ['uid_kiko_01', 'uid_amaya_02', 'uid_clarissa_04'],
+        studentIds: ['uid_marvin_01', 'uid_amaya_02', 'uid_clarissa_04'],
         assignedUnitIds: ['unit_01', 'unit_02'],
         notes: 'Focus on foundational greetings and family vocabulary pronunciation.',
       },

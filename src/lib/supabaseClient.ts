@@ -10,6 +10,7 @@ import {
   toSupabaseObjectKey,
 } from './audioHelpers';
 import { resolveSupabaseAudioUrl } from './supabaseStorage';
+import type { SentimentLog, SentimentDataset } from '../types/lumad';
 
 const SUPABASE_URL =
   (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
@@ -519,8 +520,6 @@ export async function probeAudioDurationSeconds(source: File | string): Promise<
   });
 }
 
-import type { SentimentLog, SentimentDataset } from '../types/lumad';
-
 export async function fetchSupabaseSentimentLogs(): Promise<SentimentLog[]> {
   try {
     const { data, error } = await supabase
@@ -558,19 +557,15 @@ export async function logSupabaseSentimentResult(
     user_email: data.userEmail ?? 'anonymous',
     created_at: new Date().toISOString(),
   };
-  try {
-    const { data: inserted, error } = await supabase
-      .from('sentiment_logs')
-      .insert([record])
-      .select('id')
-      .single();
-    if (!error && inserted?.id) {
-      return String(inserted.id);
-    }
-  } catch {
-    // Fallback
+  const { data: inserted, error } = await supabase
+    .from('sentiment_logs')
+    .insert([record])
+    .select('id')
+    .single();
+  if (error || !inserted?.id) {
+    throw new Error(error?.message || 'Failed to persist sentiment result to Supabase.');
   }
-  return 'local_' + Date.now();
+  return String(inserted.id);
 }
 
 export async function fetchSupabaseSentimentDatasets(): Promise<SentimentDataset[]> {
@@ -594,23 +589,22 @@ export async function fetchSupabaseSentimentDatasets(): Promise<SentimentDataset
 }
 
 export async function saveSupabaseSentimentDataset(dataset: SentimentDataset): Promise<void> {
-  try {
-    await supabase.from('sentiment_datasets').upsert(
-      {
-        dataset_id: dataset.datasetId,
-        name: dataset.name,
-        description: dataset.description,
-        keywords_positive: dataset.keywordsPositive,
-        keywords_negative: dataset.keywordsNegative,
-        keywords_neutral: dataset.keywordsNeutral,
-        is_active: dataset.isActive,
-        updated_at: new Date().toISOString(),
-        updated_by: dataset.updatedBy ?? 'admin',
-      },
-      { onConflict: 'dataset_id' }
-    );
-  } catch {
-    // Ignore upsert fail
+  const { error } = await supabase.from('sentiment_datasets').upsert(
+    {
+      dataset_id: dataset.datasetId,
+      name: dataset.name,
+      description: dataset.description,
+      keywords_positive: dataset.keywordsPositive,
+      keywords_negative: dataset.keywordsNegative,
+      keywords_neutral: dataset.keywordsNeutral,
+      is_active: dataset.isActive,
+      updated_at: new Date().toISOString(),
+      updated_by: dataset.updatedBy ?? 'admin',
+    },
+    { onConflict: 'dataset_id' }
+  );
+  if (error) {
+    throw new Error(error.message || 'Failed to save sentiment dataset to Supabase.');
   }
 }
 

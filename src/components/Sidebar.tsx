@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BookA,
   BookOpen,
@@ -66,6 +66,17 @@ export function Sidebar({
   onSignOut,
 }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [mobileOpen, onCloseMobile]);
 
   const groups: NavGroup[] =
     activeRole === 'admin'
@@ -410,13 +421,13 @@ export function Sidebar({
           <button
             type="button"
             onClick={onSignIn}
-            title={collapsed ? 'Sign in with Google' : undefined}
+            title={collapsed ? 'Sign in' : undefined}
             className={`brand-btn-gold flex items-center justify-center gap-2 text-xs whitespace-nowrap ${
               collapsed ? 'w-full p-3' : 'w-full px-3 py-2.5'
             }`}
           >
             <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-            {!collapsed && <span>Sign in with Google</span>}
+            {!collapsed && <span>Sign in</span>}
           </button>
         )}
       </div>

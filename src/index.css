@@ -33,8 +33,8 @@
   --color-cream-border: #E0CFA8;
   --color-cream-shadow: #B8A070;
   --color-cream-text: #1A0E05;
-  --color-cream-text2: #7A5C3A;
-  --color-cream-text3: #A8906E;
+  --color-cream-text2: #684D30;
+  --color-cream-text3: #7D6140;
 
   --color-semantic-green: #3DAF5C;
   --color-semantic-green-dark: #227B3B;
@@ -86,7 +86,7 @@
   }
 
   .brand-input::placeholder {
-    color: #A8906E;
+    color: #7D6140;
   }
 
   .brand-input:focus-visible {

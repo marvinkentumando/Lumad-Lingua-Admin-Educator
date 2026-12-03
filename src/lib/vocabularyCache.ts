@@ -5,7 +5,7 @@ const DB_VERSION = 1;
 const STORE_NAME = 'collections';
 const VOCAB_KEY = 'vocabulary_v1';
 const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days hard cache expiry
-const SOFT_REVALIDATE_MS = 60 * 60 * 1000; // 1 hour version-check revalidation window
+const SOFT_REVALIDATE_MS = 60 * 1000; // 60s version-check revalidation window
 
 interface CachedVocabularyPayload {
   updatedAt: number;

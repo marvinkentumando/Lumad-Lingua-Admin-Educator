@@ -3,6 +3,8 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Mail,
   MailCheck,
@@ -58,6 +60,9 @@ export function AccountModal({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordStatus, setPasswordStatus] = useState<{
     type: 'success' | 'error';
@@ -353,44 +358,74 @@ export function AccountModal({
                   <label htmlFor="acc-cur-pw" className="block text-xs font-bold text-cream-text">
                     Current Password
                   </label>
-                  <input
-                    id="acc-cur-pw"
-                    type="password"
-                    autoComplete="current-password"
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="Enter current password"
-                    className="brand-input mt-1 w-full px-3.5 py-2 text-sm"
-                  />
+                  <div className="relative mt-1">
+                    <input
+                      id="acc-cur-pw"
+                      type={showCurrentPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Enter current password"
+                      className="brand-input w-full py-2 pr-10 pl-3.5 text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentPassword((p) => !p)}
+                      className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-cream-text3 hover:text-cream-text"
+                      aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                    >
+                      {showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label htmlFor="acc-new-pw" className="block text-xs font-bold text-cream-text">
                       New Password
                     </label>
-                    <input
-                      id="acc-new-pw"
-                      type="password"
-                      autoComplete="new-password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="Min. 8 chars (A-Z, a-z, 0-9)"
-                      className="brand-input mt-1 w-full px-3.5 py-2 text-sm"
-                    />
+                    <div className="relative mt-1">
+                      <input
+                        id="acc-new-pw"
+                        type={showNewPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="Min. 8 chars (A-Z, a-z, 0-9)"
+                        className="brand-input w-full py-2 pr-10 pl-3.5 text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassword((p) => !p)}
+                        className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-cream-text3 hover:text-cream-text"
+                        aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                      >
+                        {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label htmlFor="acc-conf-pw" className="block text-xs font-bold text-cream-text">
                       Confirm New Password
                     </label>
-                    <input
-                      id="acc-conf-pw"
-                      type="password"
-                      autoComplete="new-password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Repeat new password"
-                      className="brand-input mt-1 w-full px-3.5 py-2 text-sm"
-                    />
+                    <div className="relative mt-1">
+                      <input
+                        id="acc-conf-pw"
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Repeat new password"
+                        className="brand-input w-full py-2 pr-10 pl-3.5 text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((p) => !p)}
+                        className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-cream-text3 hover:text-cream-text"
+                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      >
+                        {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
                   </div>
                 </div>
                 <div className="flex justify-end pt-1">

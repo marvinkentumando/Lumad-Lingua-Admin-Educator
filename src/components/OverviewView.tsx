@@ -1,15 +1,41 @@
 import { useMemo } from 'react';
-import { AlertTriangle, ArrowRight, GraduationCap, Lock, Unlock } from 'lucide-react';
-import type { AdminRole, LumadDatabase, NavSection } from '../types/lumad';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  GraduationCap,
+  Lock,
+  RefreshCw,
+  Unlock,
+} from 'lucide-react';
+import type { AdminRole, AuditLogEntry, LumadDatabase, NavSection } from '../types/lumad';
+import {
+  AUDIT_ACTION_LABELS,
+  getAuditActionBadgeClasses,
+  getRecentAuditLogs,
+} from '../lib/auditHelpers';
 
 interface OverviewViewProps {
   db: LumadDatabase;
   adminRole: AdminRole;
   adminRoles?: Record<string, AdminRole>;
+  auditLogs?: AuditLogEntry[];
+  auditLogsLoading?: boolean;
+  auditSyncError?: string | null;
+  onRefreshAuditLogs?: () => void;
   onNavigate: (section: NavSection, filterId?: string) => void;
 }
 
-export function OverviewView({ db, adminRole, adminRoles, onNavigate }: OverviewViewProps) {
+export function OverviewView({
+  db,
+  adminRole,
+  adminRoles,
+  auditLogs = [],
+  auditLogsLoading = false,
+  auditSyncError = null,
+  onRefreshAuditLogs,
+  onNavigate,
+}: OverviewViewProps) {
   const isAdmin = adminRole === 'admin';
 
   const {
@@ -107,6 +133,8 @@ export function OverviewView({ db, adminRole, adminRoles, onNavigate }: Overview
       unitCountsById: countsByUnit,
     };
   }, [db, adminRoles]);
+
+  const recentAuditLogs = useMemo(() => getRecentAuditLogs(auditLogs, 5), [auditLogs]);
 
   if (!isAdmin) {
     return (
@@ -597,6 +625,130 @@ export function OverviewView({ db, adminRole, adminRoles, onNavigate }: Overview
           </div>
         </section>
       </div>
+
+      <section className="brand-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cream-border bg-cream-tint/45 px-5 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-forest-500/12 text-forest-700">
+              <Activity className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display text-lg font-semibold text-cream-text">
+                Recent Administrative Activity
+              </h2>
+              <p className="mt-0.5 text-xs text-cream-text2">
+                The 5 most recent system updates, curriculum changes, and role actions.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {onRefreshAuditLogs && (
+              <button
+                type="button"
+                onClick={onRefreshAuditLogs}
+                disabled={auditLogsLoading}
+                className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-forest-600 ${auditLogsLoading ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>Refresh</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('audit_logs')}
+              className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-bold text-forest-500 hover:text-forest-400"
+            >
+              <span>View full audit log</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {auditSyncError && (
+          <div
+            className="border-b border-gold-400/50 bg-gold-50 px-5 py-2.5 text-xs font-medium text-gold-900"
+            role="status"
+          >
+            Audit log sync notice: {auditSyncError}.
+          </div>
+        )}
+
+        <div className="divide-y divide-cream-border/60">
+          {auditLogsLoading && recentAuditLogs.length === 0 ? (
+            Array.from({ length: 3 }).map((_, idx) => (
+              <div
+                key={`audit_skeleton_${idx}`}
+                className="flex items-center justify-between gap-4 px-5 py-3.5 animate-pulse"
+              >
+                <div className="space-y-2 flex-1">
+                  <div className="h-4 w-28 rounded bg-cream-tint" />
+                  <div className="h-3.5 w-2/3 rounded bg-cream-tint/80" />
+                </div>
+                <div className="h-3.5 w-32 rounded bg-cream-tint" />
+              </div>
+            ))
+          ) : recentAuditLogs.length === 0 ? (
+            <div className="px-5 py-10 text-center text-sm text-cream-text2">
+              No administrative audit events recorded yet.
+            </div>
+          ) : (
+            recentAuditLogs.map((entry) => {
+              const entryStatus = entry.status ?? 'success';
+              const actionLabel = AUDIT_ACTION_LABELS[entry.action] ?? entry.action;
+              const actorLabel = entry.actorName?.trim() || entry.actorEmail;
+
+              return (
+                <div
+                  key={entry.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-gold-50"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center rounded-[10px] border px-2 py-0.5 text-[11px] font-bold ${getAuditActionBadgeClasses(
+                          entry.action
+                        )}`}
+                      >
+                        {actionLabel}
+                      </span>
+                      {entryStatus === 'failed' && (
+                        <span className="inline-flex items-center rounded-[10px] border border-semantic-red/30 bg-semantic-red/12 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-semantic-red-dark">
+                          Failed
+                        </span>
+                      )}
+                      <span className="font-mono text-[11px] font-semibold text-cream-text2">
+                        {entry.collection}
+                        {entry.targetId ? ` / ${entry.targetId}` : ''}
+                      </span>
+                    </div>
+                    <p className="text-sm font-semibold text-cream-text truncate">
+                      {entry.summary}
+                    </p>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <div className="text-xs font-semibold text-cream-text">
+                      {actorLabel}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] text-cream-text2 tabular-nums">
+                      {new Date(entry.createdAt).toLocaleString([], {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
     </div>
   );
 }

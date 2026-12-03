@@ -11,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { AdminRole, AuditActionType, AuditLogEntry } from '../types/lumad';
+import { AUDIT_ACTION_LABELS, getAuditActionBadgeClasses } from '../lib/auditHelpers';
 import { toCsvRow } from '../lib/csvExport';
 import { TableRowsSkeleton } from './SkeletonLoaders';
 
@@ -20,46 +21,6 @@ interface AuditLogsViewProps {
   syncError?: string | null;
   onRefresh: () => void;
   onNotify?: (message: string) => void;
-}
-
-const ACTION_LABELS: Record<AuditActionType, string> = {
-  create: 'Create',
-  update: 'Update',
-  delete: 'Delete',
-  role_change: 'Role Change',
-  bulk_import: 'Bulk Import',
-  bulk_delete: 'Bulk Delete',
-  settings_update: 'Settings Update',
-  seed_reset: 'Seed / Reset',
-  auth_action: 'Auth & Security',
-  login: 'Sign In',
-  logout: 'Sign Out',
-  register: 'Registration',
-  sentiment_action: 'Sentiment Analysis',
-};
-
-function getActionBadgeClasses(action: AuditActionType): string {
-  switch (action) {
-    case 'create':
-    case 'bulk_import':
-    case 'register':
-      return 'bg-semantic-green/12 text-semantic-green-dark border-semantic-green/30';
-    case 'delete':
-    case 'bulk_delete':
-      return 'bg-semantic-red/12 text-semantic-red-dark border-semantic-red/30';
-    case 'role_change':
-    case 'auth_action':
-    case 'login':
-    case 'logout':
-      return 'bg-gold-500/15 text-gold-900 border-gold-400/50';
-    case 'settings_update':
-    case 'seed_reset':
-    case 'sentiment_action':
-      return 'bg-forest-500/12 text-forest-800 border-forest-400/40';
-    case 'update':
-    default:
-      return 'bg-cream-tint text-cream-text border-cream-border';
-  }
 }
 
 export function AuditLogsView({
@@ -156,7 +117,7 @@ export function AuditLogsView({
       ...filteredLogs.map((l) =>
         toCsvRow([
           l.createdAt,
-          ACTION_LABELS[l.action],
+          AUDIT_ACTION_LABELS[l.action],
           l.status ?? 'success',
           l.collection,
           l.targetId ?? '',
@@ -271,9 +232,9 @@ export function AuditLogsView({
               className="brand-input px-3 py-2 text-xs font-semibold"
             >
               <option value="all">All Actions</option>
-              {(Object.keys(ACTION_LABELS) as AuditActionType[]).map((key) => (
+              {(Object.keys(AUDIT_ACTION_LABELS) as AuditActionType[]).map((key) => (
                 <option key={key} value={key}>
-                  {ACTION_LABELS[key]}
+                  {AUDIT_ACTION_LABELS[key]}
                 </option>
               ))}
             </select>
@@ -361,11 +322,11 @@ export function AuditLogsView({
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
                           <span
-                            className={`inline-flex items-center rounded-[10px] border px-2 py-0.5 text-[11px] font-bold ${getActionBadgeClasses(
+                            className={`inline-flex items-center rounded-[10px] border px-2 py-0.5 text-[11px] font-bold ${getAuditActionBadgeClasses(
                               entry.action
                             )}`}
                           >
-                            {ACTION_LABELS[entry.action]}
+                            {AUDIT_ACTION_LABELS[entry.action]}
                           </span>
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">

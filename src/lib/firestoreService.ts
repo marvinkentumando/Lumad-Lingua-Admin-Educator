@@ -164,9 +164,8 @@ export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
   if (!user) return 'learner';
 
   const emailLower = user.email ? user.email.toLowerCase() : '';
-  if (emailLower && ADMIN_EMAILS.has(emailLower) && user.emailVerified === true) {
-    return 'admin';
-  }
+  const isVerifiedBootstrapAdmin =
+    Boolean(emailLower) && ADMIN_EMAILS.has(emailLower) && user.emailVerified === true;
 
   try {
     const adminSnap = await getDoc(doc(db, 'admins', user.uid));
@@ -182,6 +181,8 @@ export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
         resolved = 'admin';
       } else if (roleVal === 'educator') {
         resolved = 'educator';
+      } else if (isVerifiedBootstrapAdmin) {
+        resolved = 'admin';
       }
 
       if (typeof window !== 'undefined' && emailLower) {
@@ -197,9 +198,16 @@ export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
       return resolved;
     }
 
+    if (isVerifiedBootstrapAdmin) {
+      return 'admin';
+    }
+
     clearAdminRoleCache(user.uid);
     return 'learner';
   } catch (err: unknown) {
+    if (isVerifiedBootstrapAdmin && isTransientFirestoreError(err)) {
+      return 'admin';
+    }
     if (isTransientFirestoreError(err) && typeof window !== 'undefined' && emailLower) {
       try {
         const cached = localStorage.getItem(`${ROLE_CACHE_KEY}_${user.uid}`);
@@ -213,6 +221,9 @@ export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
       } catch {
         // Ignore cache read error
       }
+    }
+    if (isVerifiedBootstrapAdmin) {
+      return 'admin';
     }
     return 'learner';
   }
@@ -3002,10 +3013,20 @@ const LOCAL_AUDIO_META_KEY = 'lumad_audio_recordings_meta_v1';
 const LOCAL_AUDIO_META_FETCHED_AT_KEY = 'lumad_audio_recordings_meta_fetched_at_v1';
 const AUDIO_META_CACHE_TTL_MS = 10 * 60 * 1000;
 
+function getScopedAudioMetaKey(): string {
+  const uid = auth.currentUser?.uid?.trim();
+  return uid ? `${LOCAL_AUDIO_META_KEY}_${uid}` : LOCAL_AUDIO_META_KEY;
+}
+
+function getScopedAudioMetaFetchedAtKey(): string {
+  const uid = auth.currentUser?.uid?.trim();
+  return uid ? `${LOCAL_AUDIO_META_FETCHED_AT_KEY}_${uid}` : LOCAL_AUDIO_META_FETCHED_AT_KEY;
+}
+
 function readLocalAudioMetadata(): Record<string, AudioRecordingMetadata> {
   if (typeof window === 'undefined') return {};
   try {
-    const raw = localStorage.getItem(LOCAL_AUDIO_META_KEY);
+    const raw = localStorage.getItem(getScopedAudioMetaKey());
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, AudioRecordingMetadata>;
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -3017,7 +3038,7 @@ function readLocalAudioMetadata(): Record<string, AudioRecordingMetadata> {
 function readLocalAudioMetadataFetchedAt(): number {
   if (typeof window === 'undefined') return 0;
   try {
-    const raw = localStorage.getItem(LOCAL_AUDIO_META_FETCHED_AT_KEY);
+    const raw = localStorage.getItem(getScopedAudioMetaFetchedAtKey());
     const num = raw ? Number(raw) : 0;
     return Number.isFinite(num) ? num : 0;
   } catch {
@@ -3031,9 +3052,9 @@ function writeLocalAudioMetadata(
 ): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(LOCAL_AUDIO_META_KEY, JSON.stringify(map));
+    localStorage.setItem(getScopedAudioMetaKey(), JSON.stringify(map));
     if (stampFetchedAt) {
-      localStorage.setItem(LOCAL_AUDIO_META_FETCHED_AT_KEY, String(Date.now()));
+      localStorage.setItem(getScopedAudioMetaFetchedAtKey(), String(Date.now()));
     }
   } catch {
     // Ignore localStorage quota errors
