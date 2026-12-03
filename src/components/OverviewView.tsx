@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { AlertTriangle, ArrowRight, GraduationCap, Lock, Unlock } from 'lucide-react';
 import type { AdminRole, LumadDatabase, NavSection } from '../types/lumad';
 
@@ -10,54 +11,102 @@ interface OverviewViewProps {
 
 export function OverviewView({ db, adminRole, adminRoles, onNavigate }: OverviewViewProps) {
   const isAdmin = adminRole === 'admin';
-  const learnerUsers = db.users.filter((u) => {
-    const r = adminRoles?.[u.userId];
-    return !r || r === 'learner';
-  });
-  const learnerUserIds = new Set(learnerUsers.map((u) => u.userId));
-  const learnerProgress = db.user_progress.filter((p) => learnerUserIds.has(p.userId));
 
-  const unlockedUnits = db.learning_units.filter((u) => u.isUnlocked).length;
-  const avgMastery =
-    learnerProgress.length > 0
-      ? Math.round(
-          learnerProgress.reduce((sum, p) => sum + p.overallMasteryPercentage, 0) /
-            learnerProgress.length
-        )
-      : 0;
-  const totalXpSum = learnerUsers.reduce((sum, u) => sum + u.totalXp, 0);
+  const {
+    learnerUsers,
+    unlockedUnits,
+    avgMastery,
+    totalXpSum,
+    sortedUnits,
+    topLearners,
+    progressByUserId,
+    unitTitleById,
+    userById,
+    enrolledStudentIds,
+    avgClassMastery,
+    studentsNeedingSupport,
+    unitCountsById,
+  } = useMemo(() => {
+    const learners = db.users.filter((u) => {
+      const r = adminRoles?.[u.userId];
+      return !r || r === 'learner';
+    });
+    const learnerIds = new Set(learners.map((u) => u.userId));
+    const progressForLearners = db.user_progress.filter((p) => learnerIds.has(p.userId));
 
-  const sortedUnits = [...db.learning_units].sort((a, b) => a.unitNumber - b.unitNumber);
-  const topLearners = [...learnerUsers].sort((a, b) => b.totalXp - a.totalXp).slice(0, 5);
+    const unlocked = db.learning_units.filter((u) => u.isUnlocked).length;
+    const masteryAvg =
+      progressForLearners.length > 0
+        ? Math.round(
+            progressForLearners.reduce((sum, p) => sum + p.overallMasteryPercentage, 0) /
+              progressForLearners.length
+          )
+        : 0;
+    const xpSum = learners.reduce((sum, u) => sum + u.totalXp, 0);
 
-  const progressByUserId = new Map(db.user_progress.map((p) => [p.userId, p]));
-  const unitTitleById = new Map(db.learning_units.map((u) => [u.unitId, u.title]));
-  const userById = new Map(db.users.map((u) => [u.userId, u]));
+    const unitsSorted = [...db.learning_units].sort((a, b) => a.unitNumber - b.unitNumber);
+    const learnersTop = [...learners].sort((a, b) => b.totalXp - a.totalXp).slice(0, 5);
 
-  // Educator cohort metrics
-  const enrolledStudentIds = new Set(db.classrooms.flatMap((c) => c.studentIds));
-  const enrolledStudents = learnerUsers.filter((u) => enrolledStudentIds.has(u.userId));
-  const cohortStudents = enrolledStudents.length > 0 ? enrolledStudents : learnerUsers;
+    const progressMap = new Map(db.user_progress.map((p) => [p.userId, p]));
+    const unitTitleMap = new Map(db.learning_units.map((u) => [u.unitId, u.title]));
+    const userMap = new Map(db.users.map((u) => [u.userId, u]));
 
-  const avgClassMastery =
-    cohortStudents.length > 0
-      ? Math.round(
-          cohortStudents.reduce(
-            (sum, u) => sum + (progressByUserId.get(u.userId)?.overallMasteryPercentage ?? 0),
-            0
-          ) / cohortStudents.length
-        )
-      : avgMastery;
+    const activityCountsByLesson = new Map<string, number>();
+    for (const act of db.learning_activities) {
+      activityCountsByLesson.set(
+        act.lessonId,
+        (activityCountsByLesson.get(act.lessonId) ?? 0) + 1
+      );
+    }
 
-  const studentsNeedingSupport = cohortStudents
-    .map((student) => {
-      const prog = progressByUserId.get(student.userId);
-      const mastery = prog?.overallMasteryPercentage ?? 0;
-      return { student, mastery, completed: prog?.totalLessonsCompleted ?? 0 };
-    })
-    .filter(({ student, mastery }) => mastery < 50 || student.streakDays === 0)
-    .sort((a, b) => a.mastery - b.mastery)
-    .slice(0, 6);
+    const countsByUnit = new Map<string, { lessons: number; activities: number }>();
+    for (const lesson of db.lessons) {
+      const entry = countsByUnit.get(lesson.unitId) ?? { lessons: 0, activities: 0 };
+      entry.lessons += 1;
+      entry.activities += activityCountsByLesson.get(lesson.lessonId) ?? 0;
+      countsByUnit.set(lesson.unitId, entry);
+    }
+
+    const enrolledIds = new Set(db.classrooms.flatMap((c) => c.studentIds));
+    const enrolled = learners.filter((u) => enrolledIds.has(u.userId));
+    const cohort = enrolled.length > 0 ? enrolled : learners;
+
+    const classMasteryAvg =
+      cohort.length > 0
+        ? Math.round(
+            cohort.reduce(
+              (sum, u) => sum + (progressMap.get(u.userId)?.overallMasteryPercentage ?? 0),
+              0
+            ) / cohort.length
+          )
+        : masteryAvg;
+
+    const needingSupport = cohort
+      .map((student) => {
+        const prog = progressMap.get(student.userId);
+        const mastery = prog?.overallMasteryPercentage ?? 0;
+        return { student, mastery, completed: prog?.totalLessonsCompleted ?? 0 };
+      })
+      .filter(({ student, mastery }) => mastery < 50 || student.streakDays === 0)
+      .sort((a, b) => a.mastery - b.mastery)
+      .slice(0, 6);
+
+    return {
+      learnerUsers: learners,
+      unlockedUnits: unlocked,
+      avgMastery: masteryAvg,
+      totalXpSum: xpSum,
+      sortedUnits: unitsSorted,
+      topLearners: learnersTop,
+      progressByUserId: progressMap,
+      unitTitleById: unitTitleMap,
+      userById: userMap,
+      enrolledStudentIds: enrolledIds,
+      avgClassMastery: classMasteryAvg,
+      studentsNeedingSupport: needingSupport,
+      unitCountsById: countsByUnit,
+    };
+  }, [db, adminRoles]);
 
   if (!isAdmin) {
     return (
@@ -432,11 +481,7 @@ export function OverviewView({ db, adminRole, adminRoles, onNavigate }: Overview
               </div>
             ) : (
               sortedUnits.map((unit) => {
-                const unitLessons = db.lessons.filter((l) => l.unitId === unit.unitId);
-                const lessonIdSet = new Set(unitLessons.map((l) => l.lessonId));
-                const activityCount = db.learning_activities.filter((a) =>
-                  lessonIdSet.has(a.lessonId)
-                ).length;
+                const counts = unitCountsById.get(unit.unitId) ?? { lessons: 0, activities: 0 };
 
                 return (
                   <div
@@ -476,7 +521,7 @@ export function OverviewView({ db, adminRole, adminRoles, onNavigate }: Overview
 
                     <div className="flex items-center gap-4 shrink-0">
                       <div className="text-right text-xs font-mono text-cream-text2 tabular-nums">
-                        {unitLessons.length} lessons · {activityCount} activities
+                        {counts.lessons} lessons · {counts.activities} activities
                       </div>
                       <button
                         type="button"

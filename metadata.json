@@ -1,6 +1,6 @@
 {
   "name": "Lumad Lingua Admin",
-  "description": "Administrative management console for Lumad Lingua Mansaka language curriculum, learners, dictionary, achievements, and mastery telemetry.",
+  "description": "Administrative management console for Lumad Lingua Mansaka language curriculum, learners, dictionary, and mastery telemetry.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

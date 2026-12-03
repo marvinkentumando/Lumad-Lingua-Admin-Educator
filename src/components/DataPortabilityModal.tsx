@@ -111,8 +111,7 @@ export function DataPortabilityModal({
               <p className="mt-0.5 text-xs text-cream-text2">
                 Includes {db.users.length} users, {db.classrooms.length} classrooms,{' '}
                 {db.learning_units.length} units, {db.lessons.length} lessons,{' '}
-                {db.learning_activities.length} activities, {db.vocabulary.length} words, and{' '}
-                {db.achievements.length} badges.
+                {db.learning_activities.length} activities, and {db.vocabulary.length} words.
               </p>
             </div>
             <button

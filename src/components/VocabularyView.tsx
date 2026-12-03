@@ -90,6 +90,7 @@ export function VocabularyView({
   onNotify,
 }: VocabularyViewProps) {
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [posFilter, setPosFilter] = useState<string>('all');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(15);
@@ -98,6 +99,7 @@ export function VocabularyView({
   const [editingWord, setEditingWord] = useState<VocabularyEntry | null>(null);
   const [deletingWord, setDeletingWord] = useState<VocabularyEntry | null>(null);
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [speakingKey, setSpeakingKey] = useState<string | null>(null);
@@ -107,7 +109,19 @@ export function VocabularyView({
   const [flutterModalOpen, setFlutterModalOpen] = useState(false);
   const [copiedFlutter, setCopiedFlutter] = useState(false);
 
+  useEffect(() => {
+    if (!search.trim()) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
   const flutterCode = useMemo(() => {
+    if (!flutterModalOpen) return '';
     const entries = vocabulary.map((v) => {
       const examples = getVocabularyExamples(v);
       const examplesList = examples
@@ -161,7 +175,7 @@ final List<VocabularyEntry> kMansakaDictionary = [
 ${entries}
 ];
 `;
-  }, [vocabulary]);
+  }, [flutterModalOpen, vocabulary]);
 
   const handleCopyFlutter = async () => {
     try {
@@ -255,20 +269,34 @@ ${entries}
     notes: '',
   });
 
-  const partOfSpeechOptions = useMemo(
+  const basePartOfSpeechOptions = useMemo(
     () =>
       Array.from(
         new Set([
           ...PARTS_OF_SPEECH,
           ...vocabulary.map((v) => v.partOfSpeech).filter(Boolean),
-          ...(formState.partOfSpeech ? [formState.partOfSpeech] : []),
         ])
       ),
-    [vocabulary, formState.partOfSpeech]
+    [vocabulary]
+  );
+
+  const partOfSpeechOptions = useMemo(() => {
+    if (formState.partOfSpeech && !basePartOfSpeechOptions.includes(formState.partOfSpeech)) {
+      return [...basePartOfSpeechOptions, formState.partOfSpeech];
+    }
+    return basePartOfSpeechOptions;
+  }, [basePartOfSpeechOptions, formState.partOfSpeech]);
+
+  const existingHeadwords = useMemo(
+    () =>
+      new Set(
+        vocabulary.map((v) => v.mansakaWord.trim().toLowerCase()).filter(Boolean)
+      ),
+    [vocabulary]
   );
 
   const filteredVocabulary = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return vocabulary.filter((v) => {
       if (posFilter !== 'all' && v.partOfSpeech !== posFilter) return false;
       if (!q) return true;
@@ -287,7 +315,7 @@ ${entries}
         v.wordId.toLowerCase().includes(q)
       );
     });
-  }, [vocabulary, search, posFilter]);
+  }, [vocabulary, debouncedSearch, posFilter]);
 
   const totalItems = filteredVocabulary.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
@@ -545,9 +573,12 @@ ${entries}
   const handleConfirmDelete = async () => {
     if (!deletingWord) return;
     setSaving(true);
+    setDeleteError(null);
     try {
       await onDelete(deletingWord.wordId);
       setDeletingWord(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete dictionary entry.');
     } finally {
       setSaving(false);
     }
@@ -556,10 +587,13 @@ ${entries}
   const handleConfirmDeleteAll = async () => {
     if (!onDeleteAll) return;
     setSaving(true);
+    setDeleteError(null);
     try {
       await onDeleteAll();
       setDeleteAllOpen(false);
       setCurrentPage(1);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete dictionary entries.');
     } finally {
       setSaving(false);
     }
@@ -1032,11 +1066,7 @@ ${entries}
               />
               {!editingWord &&
                 formState.mansakaWord.trim().length > 0 &&
-                vocabulary.some(
-                  (v) =>
-                    v.mansakaWord.trim().toLowerCase() ===
-                    formState.mansakaWord.trim().toLowerCase()
-                ) && (
+                existingHeadwords.has(formState.mansakaWord.trim().toLowerCase()) && (
                   <p className="mt-1 text-[11px] font-semibold text-gold-800">
                     Note: A dictionary entry for &ldquo;{formState.mansakaWord.trim()}&rdquo; already exists.
                   </p>
@@ -1379,20 +1409,28 @@ ${entries}
             ? `Remove "${deletingWord.mansakaWord}" (${deletingWord.englishTranslation}) from the Mansaka-English dictionary?`
             : ''
         }
+        error={deleteError}
         confirmLabel="Delete Word"
         isLoading={saving}
         onConfirm={handleConfirmDelete}
-        onCancel={() => setDeletingWord(null)}
+        onCancel={() => {
+          setDeletingWord(null);
+          setDeleteError(null);
+        }}
       />
 
       <ConfirmDialog
         open={deleteAllOpen}
         title="Delete All Dictionary Entries"
         description={`Permanently delete all ${vocabulary.length} word(s) from the Mansaka-English dictionary? This action cannot be undone.`}
+        error={deleteError}
         confirmLabel="Delete All Words"
         isLoading={saving}
         onConfirm={handleConfirmDeleteAll}
-        onCancel={() => setDeleteAllOpen(false)}
+        onCancel={() => {
+          setDeleteAllOpen(false);
+          setDeleteError(null);
+        }}
       />
 
       <VocabularyCsvImportModal

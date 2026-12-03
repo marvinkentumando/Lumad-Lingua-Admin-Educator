@@ -291,50 +291,6 @@ export function createSeedDatabase(): LumadDatabase {
         audioUrl: 'assets/audio/vocab/ngaran.mp3',
       },
     ],
-    achievements: [
-      {
-        achievementId: 'ach_first_step',
-        title: 'First Greeting',
-        description: 'Complete your very first Mansaka lesson and earn 50 XP.',
-        iconName: '🧭',
-        xpRequirement: 50,
-      },
-      {
-        achievementId: 'ach_word_collector',
-        title: 'Word Collector',
-        description: 'Build foundational vocabulary by reaching 250 total XP.',
-        iconName: '📚',
-        xpRequirement: 250,
-      },
-      {
-        achievementId: 'ach_dedicated_flame',
-        title: 'Steady Flame',
-        description: 'Sustain consistent study habits to reach 500 total XP.',
-        iconName: '🔥',
-        xpRequirement: 500,
-      },
-      {
-        achievementId: 'ach_voice_keeper',
-        title: 'Voice Keeper',
-        description: 'Practice speaking and listening drills up to 1,000 XP.',
-        iconName: '🗣️',
-        xpRequirement: 1000,
-      },
-      {
-        achievementId: 'ach_highland_scholar',
-        title: 'Highland Scholar',
-        description: 'Master family and nature units by reaching 1,800 XP.',
-        iconName: '🏆',
-        xpRequirement: 1800,
-      },
-      {
-        achievementId: 'ach_mansaka_steward',
-        title: 'Mansaka Steward',
-        description: 'Achieve 3,000 XP in preserving the Mansaka language.',
-        iconName: '👑',
-        xpRequirement: 3000,
-      },
-    ],
     users: [
       {
         userId: 'uid_marvin_01',

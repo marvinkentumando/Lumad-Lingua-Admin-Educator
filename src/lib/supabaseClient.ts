@@ -48,6 +48,7 @@ interface StorageListItem {
 
 let inMemoryAudioCache: string[] | null = null;
 let inMemoryInventoryCache: SupabaseAudioObject[] | null = null;
+let inflightInventoryPromise: Promise<SupabaseAudioObject[]> | null = null;
 const CACHE_KEY = 'lumad_supabase_audio_cache_v2';
 const INVENTORY_CACHE_KEY = 'lumad_supabase_audio_inventory_v1';
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -94,11 +95,7 @@ function saveInventoryCache(items: SupabaseAudioObject[]): SupabaseAudioObject[]
         INVENTORY_CACHE_KEY,
         JSON.stringify({ timestamp: Date.now(), items: sorted })
       );
-      if (activePaths.length > 0) {
-        localStorage.setItem(CACHE_KEY, JSON.stringify({ timestamp: Date.now(), files: activePaths }));
-      } else {
-        localStorage.removeItem(CACHE_KEY);
-      }
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ timestamp: Date.now(), files: activePaths }));
     } catch {
       // Ignore localStorage quota errors
     }
@@ -154,7 +151,7 @@ async function listBucketPathAll(bucket: string, prefix: string): Promise<Storag
 export async function fetchSupabaseAudioInventory(
   forceRefresh = false
 ): Promise<SupabaseAudioObject[]> {
-  if (!forceRefresh && inMemoryInventoryCache && inMemoryInventoryCache.length > 0) {
+  if (!forceRefresh && inMemoryInventoryCache !== null) {
     return inMemoryInventoryCache;
   }
 
@@ -165,8 +162,7 @@ export async function fetchSupabaseAudioInventory(
         const parsed = JSON.parse(raw) as { timestamp: number; items: SupabaseAudioObject[] };
         if (
           Date.now() - parsed.timestamp < CACHE_TTL_MS &&
-          Array.isArray(parsed.items) &&
-          parsed.items.length > 0
+          Array.isArray(parsed.items)
         ) {
           const normalized = parsed.items.map((item) => ({
             ...item,
@@ -184,54 +180,69 @@ export async function fetchSupabaseAudioInventory(
     }
   }
 
-  try {
-    const allObjects: SupabaseAudioObject[] = [];
-    const visitedPrefixes = new Set<string>();
-    const queue: string[] = [''];
-    const MAX_DIRS = 1200;
-    const BATCH_SIZE = 15;
+  if (!forceRefresh && inflightInventoryPromise) {
+    return inflightInventoryPromise;
+  }
 
-    // Breadth-first scan from bucket root so every folder (dataset/, custom top-level, nested, archived/) is discovered
-    while (queue.length > 0 && visitedPrefixes.size < MAX_DIRS) {
-      const batch: string[] = [];
-      while (queue.length > 0 && batch.length < BATCH_SIZE && visitedPrefixes.size + batch.length < MAX_DIRS) {
-        const nextPrefix = queue.shift()!;
-        if (!visitedPrefixes.has(nextPrefix)) {
-          visitedPrefixes.add(nextPrefix);
-          batch.push(nextPrefix);
-        }
-      }
-      if (batch.length === 0) break;
+  const runScan = async (): Promise<SupabaseAudioObject[]> => {
+    try {
+      const allObjects: SupabaseAudioObject[] = [];
+      const visitedPrefixes = new Set<string>();
+      const queue: string[] = [''];
+      const MAX_DIRS = 1200;
+      const BATCH_SIZE = 15;
 
-      const listings = await Promise.all(
-        batch.map((prefix) => listBucketPathAll(SUPABASE_AUDIO_BUCKET, prefix))
-      );
-
-      listings.forEach((items, idx) => {
-        const prefix = batch[idx];
-        for (const item of items) {
-          if (!item.name || item.name.startsWith('.')) continue;
-          const fullKey = prefix ? `${prefix}/${item.name}` : item.name;
-          if (item.id === null || !item.metadata) {
-            if (!visitedPrefixes.has(fullKey)) {
-              queue.push(fullKey);
-            }
-          } else if (isAudioFilename(item.name)) {
-            allObjects.push(toStorageObject(fullKey, item));
+      // Breadth-first scan from bucket root so every folder (dataset/, custom top-level, nested, archived/) is discovered
+      while (queue.length > 0 && visitedPrefixes.size < MAX_DIRS) {
+        const batch: string[] = [];
+        while (queue.length > 0 && batch.length < BATCH_SIZE && visitedPrefixes.size + batch.length < MAX_DIRS) {
+          const nextPrefix = queue.shift()!;
+          if (!visitedPrefixes.has(nextPrefix)) {
+            visitedPrefixes.add(nextPrefix);
+            batch.push(nextPrefix);
           }
         }
-      });
-    }
+        if (batch.length === 0) break;
 
-    return saveInventoryCache(allObjects);
-  } catch (err) {
-    console.error('Failed to list Supabase storage audio:', err);
-    return inMemoryInventoryCache ?? [];
-  }
+        const listings = await Promise.all(
+          batch.map((prefix) => listBucketPathAll(SUPABASE_AUDIO_BUCKET, prefix))
+        );
+
+        listings.forEach((items, idx) => {
+          const prefix = batch[idx];
+          for (const item of items) {
+            if (!item.name || item.name.startsWith('.')) continue;
+            const fullKey = prefix ? `${prefix}/${item.name}` : item.name;
+            if (item.id === null || !item.metadata) {
+              if (!visitedPrefixes.has(fullKey)) {
+                queue.push(fullKey);
+              }
+            } else if (isAudioFilename(item.name)) {
+              allObjects.push(toStorageObject(fullKey, item));
+            }
+          }
+        });
+      }
+
+      return saveInventoryCache(allObjects);
+    } catch (err) {
+      console.error('Failed to list Supabase storage audio:', err);
+      return inMemoryInventoryCache ?? [];
+    }
+  };
+
+  const scanPromise = runScan().finally(() => {
+    if (inflightInventoryPromise === scanPromise) {
+      inflightInventoryPromise = null;
+    }
+  });
+
+  inflightInventoryPromise = scanPromise;
+  return scanPromise;
 }
 
 export async function fetchSupabaseAudioFiles(forceRefresh = false): Promise<string[]> {
-  if (!forceRefresh && inMemoryAudioCache && inMemoryAudioCache.length > 0) {
+  if (!forceRefresh && inMemoryAudioCache !== null) {
     return inMemoryAudioCache;
   }
 
@@ -242,8 +253,7 @@ export async function fetchSupabaseAudioFiles(forceRefresh = false): Promise<str
         const parsed = JSON.parse(raw) as { timestamp: number; files: string[] };
         if (
           Date.now() - parsed.timestamp < CACHE_TTL_MS &&
-          Array.isArray(parsed.files) &&
-          parsed.files.length > 0
+          Array.isArray(parsed.files)
         ) {
           inMemoryAudioCache = parsed.files;
           return parsed.files;

@@ -1,21 +1,3 @@
-export function KpiCardSkeleton({ count = 4, columnsClass }: { count?: number; columnsClass?: string }) {
-  const gridClass =
-    columnsClass ?? 'grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4';
-  return (
-    <div className={gridClass} aria-busy="true" aria-label="Loading metrics">
-      {Array.from({ length: count }, (_, idx) => (
-        <div key={idx} className="brand-card p-4 sm:p-5 animate-pulse">
-          <div className="h-3.5 w-28 rounded-md bg-cream-tint" />
-          <div className="mt-3 flex items-baseline justify-between gap-3">
-            <div className="h-8 w-20 rounded-lg bg-cream-tint" />
-            <div className="h-3.5 w-28 rounded-md bg-cream-tint/80" />
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export function ChartCardSkeleton({ heightClass = 'h-64' }: { heightClass?: string }) {
   return (
     <div className="brand-card flex flex-col p-4 sm:p-5 animate-pulse" aria-busy="true">

@@ -161,6 +161,8 @@ export function AnalyticsDashboardView({
   const [pronunciationAttempts, setPronunciationAttempts] = useState<PronunciationAttemptRecord[]>([]);
   const [telemetryLoading, setTelemetryLoading] = useState(true);
   const [telemetryInitialized, setTelemetryInitialized] = useState(false);
+  const [telemetryError, setTelemetryError] = useState<string | null>(null);
+  const [telemetryRestricted, setTelemetryRestricted] = useState(false);
 
   useEffect(() => {
     if (initialFocusUserId) {
@@ -170,6 +172,7 @@ export function AnalyticsDashboardView({
 
   const loadExtendedTelemetry = useCallback(async (forceRefresh = false) => {
     setTelemetryLoading(true);
+    setTelemetryError(null);
     try {
       const [quizRes, pronRes] = await Promise.all([
         fetchQuizAttempts(forceRefresh),
@@ -177,6 +180,11 @@ export function AnalyticsDashboardView({
       ]);
       setQuizAttempts(quizRes.records);
       setPronunciationAttempts(pronRes.records);
+      setTelemetryRestricted(Boolean(quizRes.restricted || pronRes.restricted));
+    } catch (err) {
+      setTelemetryError(
+        err instanceof Error ? err.message : 'Unable to load extended quiz and pronunciation telemetry.'
+      );
     } finally {
       setTelemetryLoading(false);
       setTelemetryInitialized(true);
@@ -365,6 +373,32 @@ export function AnalyticsDashboardView({
           </button>
         ))}
       </div>
+
+      {telemetryError && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-4 py-3 text-sm font-medium text-semantic-red-dark"
+          role="alert"
+        >
+          <span>{telemetryError}</span>
+          <button
+            type="button"
+            onClick={() => void loadExtendedTelemetry(true)}
+            disabled={telemetryLoading}
+            className="rounded-[10px] border border-semantic-red/30 bg-cream-surface px-3 py-1 text-xs font-bold text-semantic-red-dark hover:bg-cream-tint disabled:opacity-50"
+          >
+            Retry Telemetry
+          </button>
+        </div>
+      )}
+
+      {!telemetryError && telemetryRestricted && (
+        <div
+          className="rounded-[16px] border border-gold-400/50 bg-gold-50 px-4 py-2.5 text-xs font-medium text-forest-800"
+          role="status"
+        >
+          Detailed quiz and pronunciation attempt history is unavailable with the current permissions; unit mastery and user progress remain active.
+        </div>
+      )}
 
       {/* 4-Column Executive KPI Strip */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4">

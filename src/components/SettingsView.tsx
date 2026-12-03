@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import {
   fetchEmailTransportStatus,
-  triggerCronNotifications,
   type EmailTransportStatus,
 } from '../lib/authService';
 import {
@@ -29,7 +28,6 @@ import {
   type ApifyConfigStatus,
 } from '../lib/facebookService';
 import type {
-  AppNotification,
   AppSettings,
   PronunciationAlgorithm,
   SentimentAnalysisModel,
@@ -40,7 +38,6 @@ interface SettingsViewProps {
   onSave: (
     next: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel' | 'apifyEnabled'>
   ) => Promise<void>;
-  onCronTriggered?: (notifications: AppNotification[]) => void;
 }
 
 const PRONUNCIATION_OPTIONS: {
@@ -99,7 +96,7 @@ const SENTIMENT_OPTIONS: {
   },
 ];
 
-export function SettingsView({ settings, onSave, onCronTriggered }: SettingsViewProps) {
+export function SettingsView({ settings, onSave }: SettingsViewProps) {
   const [pronunciationAlgorithm, setPronunciationAlgorithm] = useState<PronunciationAlgorithm>(
     settings.pronunciationAlgorithm
   );
@@ -116,8 +113,6 @@ export function SettingsView({ settings, onSave, onCronTriggered }: SettingsView
   const [emailStatus, setEmailStatus] = useState<EmailTransportStatus | null>(null);
   const [loadingEmailStatus, setLoadingEmailStatus] = useState(true);
   const [emailStatusError, setEmailStatusError] = useState<string | null>(null);
-  const [runningCron, setRunningCron] = useState(false);
-  const [cronResultMsg, setCronResultMsg] = useState<string | null>(null);
   const [clearingToken, setClearingToken] = useState(false);
   const [managingTokenId, setManagingTokenId] = useState<string | null>(null);
   const [addingToken, setAddingToken] = useState(false);
@@ -329,28 +324,6 @@ export function SettingsView({ settings, onSave, onCronTriggered }: SettingsView
         timeStyle: 'short',
       })
     : null;
-
-  const handleRunCronNow = async () => {
-    setRunningCron(true);
-    setCronResultMsg(null);
-    try {
-      const result = await triggerCronNotifications();
-      if (result.notifications.length > 0) {
-        onCronTriggered?.(result.notifications);
-      }
-      setCronResultMsg(
-        result.triggered > 0
-          ? `Dispatched ${result.triggered} scheduled notification(s) to live recipients.`
-          : 'Scheduled check completed (today’s digest already dispatched).'
-      );
-    } catch (err) {
-      setCronResultMsg(
-        err instanceof Error ? err.message : 'Unable to run scheduled notification check.'
-      );
-    } finally {
-      setRunningCron(false);
-    }
-  };
 
   return (
     <div className="max-w-3xl space-y-6">
@@ -739,7 +712,7 @@ export function SettingsView({ settings, onSave, onCronTriggered }: SettingsView
             Transactional Email &amp; Scheduled Notifications
           </h2>
           <p className="mt-0.5 text-xs text-cream-text2">
-            Server-side email delivery for onboarding credentials, verification, and scheduled cohort notifications.
+            Server-side email delivery for onboarding credentials, verification, and scheduled security checks.
           </p>
         </div>
 
@@ -764,12 +737,12 @@ export function SettingsView({ settings, onSave, onCronTriggered }: SettingsView
                 </p>
                 <p className="mt-0.5 text-cream-text2">
                   {loadingEmailStatus
-                    ? 'Verifying server-side RESEND_API_KEY and SMTP_* configuration...'
+                    ? 'Checking server email delivery configuration...'
                     : emailStatusError
                       ? `${emailStatusError} Check that your session is verified and the backend server is reachable.`
                       : emailStatus?.configured
                         ? `Active sender: ${emailStatus.from ?? 'Configured'}. Branded HTML templates enabled for admin-created temporary passwords${emailStatus.serviceAccountConfigured ? ' and custom reset/verification links.' : '.'}`
-                        : 'Configure RESEND_API_KEY or SMTP_* variables in your deployment environment to send branded temporary credential emails.'}
+                        : 'Configure your email delivery provider in deployment settings to send branded temporary credential emails.'}
                 </p>
               </div>
             </div>
@@ -801,7 +774,7 @@ export function SettingsView({ settings, onSave, onCronTriggered }: SettingsView
                     ? 'Check Failed'
                     : emailStatus?.configured
                       ? 'Configured'
-                      : 'Env Setup Needed'}
+                      : 'Setup Needed'}
               </span>
             </div>
           </div>
@@ -814,24 +787,10 @@ export function SettingsView({ settings, onSave, onCronTriggered }: SettingsView
               <div className="text-xs">
                 <p className="font-bold text-cream-text">Scheduled Notification Job</p>
                 <p className="mt-0.5 text-cream-text2">
-                  Runs daily cohort reminders and checks expired temporary credentials automatically via <code className="font-mono">/api/cron/notifications</code>.
+                  Checks system configuration and expired temporary credentials automatically on schedule.
                 </p>
-                {cronResultMsg && (
-                  <p className="mt-1.5 font-semibold text-forest-700" role="status">
-                    {cronResultMsg}
-                  </p>
-                )}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleRunCronNow()}
-              disabled={runningCron}
-              className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs font-bold disabled:opacity-50"
-            >
-              <BellRing className="h-3.5 w-3.5 text-forest-600" aria-hidden="true" />
-              <span>{runningCron ? 'Running...' : 'Run Scheduled Check'}</span>
-            </button>
           </div>
         </div>
       </div>

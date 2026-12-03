@@ -213,7 +213,6 @@ test('buildLearningAnalytics computes mastery, quiz performance, XP correlation,
       },
     ],
     vocabulary: [],
-    achievements: [],
     user_progress: [
       {
         userId: 'u1',
@@ -649,7 +648,6 @@ test('buildLearningAnalytics scopes learnerRows completions, stars, and mastery 
     ],
     learning_activities: [],
     vocabulary: [],
-    achievements: [],
     user_progress: [
       {
         userId: 'u1',

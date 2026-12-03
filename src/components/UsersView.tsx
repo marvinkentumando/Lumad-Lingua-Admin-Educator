@@ -989,10 +989,18 @@ export function UsersView({
                 id="user-name"
                 type="text"
                 value={formState.name}
+                disabled={Boolean(
+                  editingUser && !editingUser.hasLearnerProfile && selectedRoleState !== 'learner'
+                )}
                 onChange={(e) => setFormState((prev) => ({ ...prev, name: e.target.value }))}
-                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
                 required
               />
+              {editingUser && !editingUser.hasLearnerProfile && selectedRoleState !== 'learner' && (
+                <p className="mt-1 text-[11px] text-cream-text2">
+                  Staff display names are managed in Account Settings or created when assigned a Learner profile.
+                </p>
+              )}
             </div>
 
             <div>

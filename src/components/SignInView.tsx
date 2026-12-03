@@ -1,8 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
-  BarChart3,
-  BookOpen,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -443,25 +441,7 @@ export function SignInView({
           </>
         )}
 
-        {/* Highlights */}
-        <div className="mt-6 grid grid-cols-2 gap-2.5 text-left">
-          <div className="flex items-start gap-2 rounded-[14px] border border-cream-border bg-cream-tint/50 p-2.5">
-            <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-forest-500" aria-hidden="true" />
-            <div>
-              <span className="block text-xs font-bold text-cream-text">Curriculum</span>
-              <span className="block text-[11px] text-cream-text2">Units &amp; flashcards</span>
-            </div>
-          </div>
-          <div className="flex items-start gap-2 rounded-[14px] border border-cream-border bg-cream-tint/50 p-2.5">
-            <BarChart3 className="mt-0.5 h-4 w-4 shrink-0 text-gold-700" aria-hidden="true" />
-            <div>
-              <span className="block text-xs font-bold text-cream-text">Analytics</span>
-              <span className="block text-[11px] text-cream-text2">Mastery &amp; sentiment</span>
-            </div>
-          </div>
-        </div>
-
-        <p className="mt-5 text-center text-[11px] text-cream-text3">
+        <p className="mt-6 text-center text-[11px] text-cream-text3">
           Restricted access for authorized Administrators and Educators of Lumad Lingua.
         </p>
       </div>

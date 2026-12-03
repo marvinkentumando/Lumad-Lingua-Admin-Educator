@@ -420,7 +420,15 @@ test('POST /api/admin/users enforces auth & email config, provisions user with m
 test('Forgot password, email verification, SSE stream, and scheduled cron notification endpoints', async () => {
   const originalFetch = globalThis.fetch;
   const prevCronSecret = process.env.CRON_SECRET;
+  const prevApifyToken = process.env.APIFY_TOKEN;
+  const prevResendKey = process.env.RESEND_API_KEY;
+  const prevSmtpHost = process.env.SMTP_HOST;
+  const prevSaJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
   process.env.CRON_SECRET = 'test_cron_secret_xyz';
+  delete process.env.APIFY_TOKEN;
+  delete process.env.RESEND_API_KEY;
+  delete process.env.SMTP_HOST;
+  delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 
   globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -490,7 +498,7 @@ test('Forgot password, email verification, SSE stream, and scheduled cron notifi
       });
       assert.equal(authVerify.status, 200);
 
-      // 3. Cron notification endpoint requires admin or CRON_SECRET and creates scheduled alerts
+      // 3. Cron notification endpoint requires admin or CRON_SECRET and creates deterministic actionable alerts
       const unauthCron = await fetch(`${baseUrl}/api/cron/notifications`, { method: 'POST' });
       assert.equal(unauthCron.status, 401);
 
@@ -502,11 +510,23 @@ test('Forgot password, email verification, SSE stream, and scheduled cron notifi
       const cronJson = (await cronRes.json()) as {
         ok: boolean;
         triggered: number;
-        notifications: Array<{ source?: string }>;
+        notifications: Array<{ id?: string; title?: string; source?: string }>;
       };
       assert.equal(cronJson.ok, true);
       assert.ok(cronJson.triggered >= 1);
       assert.ok(cronJson.notifications.every((n) => n.source === 'cron'));
+      assert.ok(!cronJson.notifications.some((n) => n.title === 'Daily Cohort & Curriculum Digest'));
+      assert.ok(cronJson.notifications.some((n) => n.id?.startsWith('cron_apify_missing_')));
+
+      // Second scheduler run on the same day should deduplicate
+      const repeatCronRes = await fetch(`${baseUrl}/api/cron/notifications`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test_cron_secret_xyz' },
+      });
+      assert.equal(repeatCronRes.status, 200);
+      const repeatCronJson = (await repeatCronRes.json()) as { ok: boolean; triggered: number };
+      assert.equal(repeatCronJson.ok, true);
+      assert.equal(repeatCronJson.triggered, 0);
 
       // 4. SSE stream sends initial snapshot containing the cron notifications
       const sseController = new AbortController();
@@ -521,7 +541,8 @@ test('Forgot password, email verification, SSE stream, and scheduled cron notifi
       const firstChunk = await reader.read();
       const decoded = new TextDecoder().decode(firstChunk.value);
       assert.ok(decoded.includes('event: snapshot'));
-      assert.ok(decoded.includes('Daily Cohort & Curriculum Digest'));
+      assert.ok(decoded.includes('Scheduled Check: Apify Token Missing'));
+      assert.ok(!decoded.includes('Daily Cohort & Curriculum Digest'));
       await reader.cancel().catch(() => {});
       sseController.abort();
     });
@@ -529,6 +550,14 @@ test('Forgot password, email verification, SSE stream, and scheduled cron notifi
     globalThis.fetch = originalFetch;
     if (prevCronSecret === undefined) delete process.env.CRON_SECRET;
     else process.env.CRON_SECRET = prevCronSecret;
+    if (prevApifyToken === undefined) delete process.env.APIFY_TOKEN;
+    else process.env.APIFY_TOKEN = prevApifyToken;
+    if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = prevResendKey;
+    if (prevSmtpHost === undefined) delete process.env.SMTP_HOST;
+    else process.env.SMTP_HOST = prevSmtpHost;
+    if (prevSaJson === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    else process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSaJson;
   }
 });
 

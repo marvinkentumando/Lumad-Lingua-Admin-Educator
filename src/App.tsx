@@ -13,7 +13,7 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { Database, MailCheck, Menu, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Database, MailCheck, Menu, ShieldAlert } from 'lucide-react';
 import { AccountModal } from './components/AccountModal';
 import { ActivitiesView } from './components/ActivitiesView';
 import { AuthActionView, type PendingAuthAction } from './components/AuthActionView';
@@ -27,9 +27,6 @@ import { SignInView } from './components/SignInView';
 import { UnitsView } from './components/UnitsView';
 import { VocabularyView } from './components/VocabularyView';
 
-const AchievementsView = lazy(() =>
-  import('./components/AchievementsView').then((m) => ({ default: m.AchievementsView }))
-);
 const AnalyticsDashboardView = lazy(() =>
   import('./components/AnalyticsDashboardView').then((m) => ({ default: m.AnalyticsDashboardView }))
 );
@@ -94,12 +91,10 @@ import {
   isCurrentUserSuspended,
   markAllNotificationsRead,
   markNotificationRead,
-  markNotificationUnread,
   recordAuditLog,
   resolveAdminRole,
   saveAppSettings,
   seedMissingFirestoreData,
-  seedStarterAchievements,
   setUserRole,
   subscribeToAdminRecords,
   subscribeToAppSettings,
@@ -111,7 +106,6 @@ import {
 } from './lib/firestoreService';
 import { createSeedDatabase } from './shared/seedData';
 import type {
-  Achievement,
   AdminRecord,
   AdminRole,
   AppNotification,
@@ -166,10 +160,6 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'Audio Recordings',
     subtitle: 'Manage native-speaker recordings in Supabase Storage, speaker metadata, archiving, and word links.',
   },
-  achievements: {
-    title: 'Achievements',
-    subtitle: 'Configure gamification badges, icons, and XP unlock thresholds.',
-  },
   users: {
     title: 'User Management',
     subtitle:
@@ -191,7 +181,6 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
 
 const EDUCATOR_RESTRICTED_SECTIONS = new Set<NavSection>([
   'users',
-  'achievements',
   'system_settings',
   'sentiment_dashboard',
   'audit_logs',
@@ -287,14 +276,8 @@ export default function App() {
     parsePendingAuthActionFromUrl()
   );
   const recentPasswordResetEmailRef = useRef<string | null>(null);
-  if (recentPasswordResetEmailRef.current === null && typeof window !== 'undefined') {
-    try {
-      const saved = sessionStorage.getItem('lumad_recent_pw_reset_email');
-      if (saved) recentPasswordResetEmailRef.current = saved;
-    } catch {
-      // Ignore sessionStorage errors
-    }
-  }
+  const [roleResolutionError, setRoleResolutionError] = useState<string | null>(null);
+  const [retryingRoleCheck, setRetryingRoleCheck] = useState(false);
 
   const [emailVerified, setEmailVerified] = useState(false);
   const [accountSuspended, setAccountSuspended] = useState(false);
@@ -309,7 +292,6 @@ export default function App() {
   const [sseNotifications, setSseNotifications] = useState<AppNotification[]>([]);
   const [notificationsSyncNotice, setNotificationsSyncNotice] = useState<string | null>(null);
   const [locallyReadIds, setLocallyReadIds] = useState<Set<string>>(() => new Set());
-  const [locallyUnreadIds, setLocallyUnreadIds] = useState<Set<string>>(() => new Set());
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditLogsLoading, setAuditLogsLoading] = useState(false);
   const [auditSyncError, setAuditSyncError] = useState<string | null>(null);
@@ -347,117 +329,152 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    const unsubAuth = onAuthStateChanged(auth, async (user) => {
-      let role: AdminRole = 'learner';
-      let suspended = false;
-      let nextFirstLogin: { mustChangePassword: boolean; tempPasswordExpiresAt?: string } = {
-        mustChangePassword: false,
-      };
-      if (user) {
-        try {
-          const [resolvedRole, isSusp, firstLogin] = await Promise.race([
-            Promise.all([
-              resolveAdminRole(user),
-              isCurrentUserSuspended(user.uid),
-              fetchFirstLoginState(user.uid),
-            ]),
-            new Promise<
-              [AdminRole, boolean, { mustChangePassword: boolean; tempPasswordExpiresAt?: string }]
-            >((resolve) =>
-              setTimeout(() => {
-                const verifiedBootstrap =
-                  user.emailVerified === true &&
-                  Boolean(user.email) &&
-                  user.email!.toLowerCase() === 'marvinkentumando@gmail.com';
-                resolve([verifiedBootstrap ? 'admin' : 'learner', false, { mustChangePassword: false }]);
-              }, 5000)
-            ),
-          ]);
-          role = resolvedRole;
-          suspended = isSusp;
-          nextFirstLogin = firstLogin;
-        } catch {
-          const verifiedBootstrap =
-            user.emailVerified === true &&
-            Boolean(user.email) &&
-            user.email!.toLowerCase() === 'marvinkentumando@gmail.com';
-          role = verifiedBootstrap ? 'admin' : 'learner';
-        }
+    try {
+      const saved = sessionStorage.getItem('lumad_recent_pw_reset_email');
+      if (saved) recentPasswordResetEmailRef.current = saved;
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }, []);
 
-        if (nextFirstLogin.mustChangePassword) {
-          const sameTabResetMatches = Boolean(
-            recentPasswordResetEmailRef.current &&
-              user.email?.toLowerCase() === recentPasswordResetEmailRef.current
-          );
-          if (sameTabResetMatches) {
-            recentPasswordResetEmailRef.current = null;
-            try {
-              sessionStorage.removeItem('lumad_recent_pw_reset_email');
-            } catch {
-              // Ignore sessionStorage errors
-            }
-            try {
-              const { persistedByServer } = await completeFirstLoginServer({
-                fromPasswordReset: true,
-              });
-              if (!persistedByServer) {
-                await clearMustChangePassword(user.uid);
-              }
-            } catch {
+  const resolveUserSessionState = useCallback(async (user: User) => {
+    let role: AdminRole = 'learner';
+    let suspended = false;
+    let nextFirstLogin: { mustChangePassword: boolean; tempPasswordExpiresAt?: string } = {
+      mustChangePassword: false,
+    };
+    let resolutionErr: string | null = null;
+
+    if (recentPasswordResetEmailRef.current === null) {
+      try {
+        const saved = sessionStorage.getItem('lumad_recent_pw_reset_email');
+        if (saved) recentPasswordResetEmailRef.current = saved;
+      } catch {
+        // Ignore sessionStorage errors
+      }
+    }
+
+    try {
+      const [resolvedRole, isSusp, firstLogin] = await Promise.race([
+        Promise.all([
+          resolveAdminRole(user),
+          isCurrentUserSuspended(user.uid),
+          fetchFirstLoginState(user.uid),
+        ]),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('ROLE_CHECK_TIMEOUT')), 12_000)
+        ),
+      ]);
+      role = resolvedRole;
+      suspended = isSusp;
+      nextFirstLogin = firstLogin;
+    } catch {
+      const verifiedBootstrap =
+        user.emailVerified === true &&
+        Boolean(user.email) &&
+        user.email!.toLowerCase() === 'marvinkentumando@gmail.com';
+      if (verifiedBootstrap) {
+        role = 'admin';
+      } else {
+        resolutionErr =
+          'We could not verify your portal permissions due to a slow or interrupted network connection.';
+      }
+    }
+
+    if (!resolutionErr && nextFirstLogin.mustChangePassword) {
+      const sameTabResetMatches = Boolean(
+        recentPasswordResetEmailRef.current &&
+          user.email?.toLowerCase() === recentPasswordResetEmailRef.current
+      );
+      if (sameTabResetMatches) {
+        recentPasswordResetEmailRef.current = null;
+        try {
+          sessionStorage.removeItem('lumad_recent_pw_reset_email');
+        } catch {
+          // Ignore sessionStorage errors
+        }
+        try {
+          const { persistedByServer } = await completeFirstLoginServer({
+            fromPasswordReset: true,
+          });
+          if (!persistedByServer) {
+            await clearMustChangePassword(user.uid);
+          }
+        } catch {
+          await clearMustChangePassword(user.uid).catch(() => {});
+        }
+        nextFirstLogin = { mustChangePassword: false };
+      } else {
+        try {
+          const syncRes = await completeFirstLoginServer({ syncIfReset: true });
+          if (syncRes.syncedFromReset) {
+            if (!syncRes.persistedByServer) {
               await clearMustChangePassword(user.uid).catch(() => {});
             }
             nextFirstLogin = { mustChangePassword: false };
-          } else {
-            try {
-              const syncRes = await completeFirstLoginServer({ syncIfReset: true });
-              if (syncRes.syncedFromReset) {
-                if (!syncRes.persistedByServer) {
-                  await clearMustChangePassword(user.uid).catch(() => {});
-                }
-                nextFirstLogin = { mustChangePassword: false };
-              }
-            } catch {
-              // Non-blocking fallback: keep forced change gate active
-            }
           }
-        }
-
-        if (!suspended) {
-          void Promise.all([
-            role === 'learner' ? ensureUserDocument(user) : Promise.resolve(),
-            role === 'admin' ? ensureAdminBootstrap(user) : Promise.resolve(),
-          ]);
-
-          try {
-            const loggedUid = sessionStorage.getItem('lumad_session_logged_uid');
-            if (loggedUid !== user.uid) {
-              sessionStorage.setItem('lumad_session_logged_uid', user.uid);
-              void recordAuditLog({
-                action: 'login',
-                collection: 'auth_sessions',
-                targetId: user.uid,
-                summary: `Signed in (${user.email ?? user.uid}) as ${role}`,
-                actorRole: role,
-                actorName: user.displayName ?? undefined,
-                status: 'success',
-                details: {
-                  emailVerified: user.emailVerified,
-                  providers: user.providerData.map((p) => p.providerId),
-                },
-              }).catch(() => {});
-            }
-          } catch {
-            // Ignore sessionStorage errors
-          }
+        } catch {
+          // Non-blocking fallback: keep forced change gate active
         }
       }
+    }
+
+    if (!suspended && !resolutionErr) {
+      void Promise.all([
+        role === 'learner' ? ensureUserDocument(user) : Promise.resolve(),
+        role === 'admin' ? ensureAdminBootstrap(user) : Promise.resolve(),
+      ]);
+
+      try {
+        const loggedUid = sessionStorage.getItem('lumad_session_logged_uid');
+        if (loggedUid !== user.uid) {
+          sessionStorage.setItem('lumad_session_logged_uid', user.uid);
+          void recordAuditLog({
+            action: 'login',
+            collection: 'auth_sessions',
+            targetId: user.uid,
+            summary: `Signed in (${user.email ?? user.uid}) as ${role}`,
+            actorRole: role,
+            actorName: user.displayName ?? undefined,
+            status: 'success',
+            details: {
+              emailVerified: user.emailVerified,
+              providers: user.providerData.map((p) => p.providerId),
+            },
+          }).catch(() => {});
+        }
+      } catch {
+        // Ignore sessionStorage errors
+      }
+    }
+
+    return { role, suspended, nextFirstLogin, resolutionErr };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        if (cancelled) return;
+        setCurrentUser(null);
+        setEmailVerified(false);
+        setAccountSuspended(false);
+        setRoleResolutionError(null);
+        setFirstLoginState(null);
+        setAdminRole('learner');
+        setPreviewRole(null);
+        setAuthReady(true);
+        return;
+      }
+
+      const resolved = await resolveUserSessionState(user);
       if (cancelled) return;
       setCurrentUser(user);
-      setEmailVerified(Boolean(user?.emailVerified));
-      setAccountSuspended(suspended);
-      setFirstLoginState(user ? nextFirstLogin : null);
-      setAdminRole(suspended ? 'learner' : role);
+      setEmailVerified(Boolean(user.emailVerified));
+      setAccountSuspended(resolved.suspended);
+      setRoleResolutionError(resolved.resolutionErr);
+      setFirstLoginState(resolved.nextFirstLogin);
+      setAdminRole(resolved.suspended ? 'learner' : resolved.role);
       setPreviewRole(null);
       setAuthReady(true);
     });
@@ -465,29 +482,36 @@ export default function App() {
       cancelled = true;
       unsubAuth();
     };
-  }, []);
+  }, [resolveUserSessionState]);
+
+  const handleRetryRoleResolution = async () => {
+    if (!auth.currentUser) return;
+    setRetryingRoleCheck(true);
+    try {
+      clearAdminRoleCache(auth.currentUser.uid);
+      const resolved = await resolveUserSessionState(auth.currentUser);
+      setEmailVerified(Boolean(auth.currentUser.emailVerified));
+      setAccountSuspended(resolved.suspended);
+      setRoleResolutionError(resolved.resolutionErr);
+      setFirstLoginState(resolved.nextFirstLogin);
+      setAdminRole(resolved.suspended ? 'learner' : resolved.role);
+    } finally {
+      setRetryingRoleCheck(false);
+    }
+  };
 
   useEffect(() => {
     const uid = currentUser?.uid;
     if (!uid) {
       setLocallyReadIds(new Set());
-      setLocallyUnreadIds(new Set());
       return;
     }
     try {
       const readRaw = localStorage.getItem(`lumad_notif_read_${uid}`);
-      const unreadRaw = localStorage.getItem(`lumad_notif_unread_${uid}`);
-      setLocallyReadIds(
-        new Set(Array.isArray(JSON.parse(readRaw || '[]')) ? (JSON.parse(readRaw || '[]') as string[]) : [])
-      );
-      setLocallyUnreadIds(
-        new Set(
-          Array.isArray(JSON.parse(unreadRaw || '[]')) ? (JSON.parse(unreadRaw || '[]') as string[]) : []
-        )
-      );
+      const parsed = JSON.parse(readRaw || '[]');
+      setLocallyReadIds(new Set(Array.isArray(parsed) ? (parsed as string[]) : []));
     } catch {
       setLocallyReadIds(new Set());
-      setLocallyUnreadIds(new Set());
     }
   }, [currentUser?.uid]);
 
@@ -502,6 +526,7 @@ export default function App() {
     if (
       !currentUser ||
       adminRole === 'learner' ||
+      Boolean(roleResolutionError) ||
       accountSuspended ||
       firstLoginState?.mustChangePassword ||
       requiresEmailVerificationGate
@@ -793,73 +818,44 @@ export default function App() {
         return true;
       })
       .map((item) => {
-        if (locallyUnreadIds.has(item.id)) {
-          return { ...item, readBy: item.readBy.filter((id) => id !== currentUser.uid) };
-        }
         if (locallyReadIds.has(item.id) && !item.readBy.includes(currentUser.uid)) {
           return { ...item, readBy: [...item.readBy, currentUser.uid] };
         }
         return item;
       });
-  }, [notifications, sseNotifications, locallyReadIds, locallyUnreadIds, currentUser, activeRole]);
+  }, [notifications, sseNotifications, locallyReadIds, currentUser, activeRole]);
 
-  const persistLocalNotificationSets = useCallback(
-    (uid: string, readSet: Set<string>, unreadSet: Set<string>) => {
-      try {
-        localStorage.setItem(`lumad_notif_read_${uid}`, JSON.stringify(Array.from(readSet).slice(-200)));
-        localStorage.setItem(
-          `lumad_notif_unread_${uid}`,
-          JSON.stringify(Array.from(unreadSet).slice(-200))
-        );
-      } catch {
-        // Ignore localStorage quota/privacy errors
-      }
-    },
-    []
+  const firestoreNotificationIds = useMemo(
+    () => new Set(notifications.map((n) => n.id)),
+    [notifications]
   );
+
+  const persistLocalReadSet = useCallback((uid: string, readSet: Set<string>) => {
+    try {
+      localStorage.setItem(`lumad_notif_read_${uid}`, JSON.stringify(Array.from(readSet).slice(-200)));
+    } catch {
+      // Ignore localStorage quota/privacy errors
+    }
+  }, []);
 
   const handleMarkNotificationRead = useCallback(
     (notificationId: string) => {
       const uid = currentUser?.uid;
       if (!uid) return;
-      const nextUnread = new Set(locallyUnreadIds);
-      nextUnread.delete(notificationId);
       const nextRead = new Set(locallyReadIds);
       nextRead.add(notificationId);
-      setLocallyUnreadIds(nextUnread);
       setLocallyReadIds(nextRead);
-      persistLocalNotificationSets(uid, nextRead, nextUnread);
+      persistLocalReadSet(uid, nextRead);
       if (
-        !notificationId.startsWith('local_') &&
-        !notificationId.startsWith('sse_') &&
-        !notificationId.startsWith('cron_')
+        firestoreNotificationIds.has(notificationId) ||
+        (!notificationId.startsWith('local_') &&
+          !notificationId.startsWith('sse_') &&
+          !notificationId.startsWith('cron_'))
       ) {
         void markNotificationRead(notificationId, uid).catch(() => {});
       }
     },
-    [currentUser?.uid, locallyReadIds, locallyUnreadIds, persistLocalNotificationSets]
-  );
-
-  const handleMarkNotificationUnread = useCallback(
-    (notificationId: string) => {
-      const uid = currentUser?.uid;
-      if (!uid) return;
-      const nextRead = new Set(locallyReadIds);
-      nextRead.delete(notificationId);
-      const nextUnread = new Set(locallyUnreadIds);
-      nextUnread.add(notificationId);
-      setLocallyReadIds(nextRead);
-      setLocallyUnreadIds(nextUnread);
-      persistLocalNotificationSets(uid, nextRead, nextUnread);
-      if (
-        !notificationId.startsWith('local_') &&
-        !notificationId.startsWith('sse_') &&
-        !notificationId.startsWith('cron_')
-      ) {
-        void markNotificationUnread(notificationId, uid).catch(() => {});
-      }
-    },
-    [currentUser?.uid, locallyReadIds, locallyUnreadIds, persistLocalNotificationSets]
+    [currentUser?.uid, firestoreNotificationIds, locallyReadIds, persistLocalReadSet]
   );
 
   const handleMarkAllNotificationsRead = useCallback(() => {
@@ -869,22 +865,27 @@ export default function App() {
       .filter((n) => !n.readBy.includes(uid))
       .map((n) => n.id);
     if (unreadIds.length === 0) return;
-    const nextUnread = new Set(locallyUnreadIds);
     const nextRead = new Set(locallyReadIds);
     for (const id of unreadIds) {
-      nextUnread.delete(id);
       nextRead.add(id);
     }
-    setLocallyUnreadIds(nextUnread);
     setLocallyReadIds(nextRead);
-    persistLocalNotificationSets(uid, nextRead, nextUnread);
+    persistLocalReadSet(uid, nextRead);
     const remoteIds = unreadIds.filter(
-      (id) => !id.startsWith('local_') && !id.startsWith('sse_') && !id.startsWith('cron_')
+      (id) =>
+        firestoreNotificationIds.has(id) ||
+        (!id.startsWith('local_') && !id.startsWith('sse_') && !id.startsWith('cron_'))
     );
     if (remoteIds.length > 0) {
       void markAllNotificationsRead(remoteIds, uid).catch(() => {});
     }
-  }, [currentUser?.uid, mergedNotifications, locallyReadIds, locallyUnreadIds, persistLocalNotificationSets]);
+  }, [
+    currentUser?.uid,
+    firestoreNotificationIds,
+    mergedNotifications,
+    locallyReadIds,
+    persistLocalReadSet,
+  ]);
 
   const handleSaveSettings = async (
     next: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel' | 'apifyEnabled'>
@@ -1298,13 +1299,13 @@ export default function App() {
     setPreviewRole(null);
     setAccountModalOpen(false);
     setAccountSuspended(false);
+    setRoleResolutionError(null);
     setFirstLoginState(null);
     setAppSettings(DEFAULT_APP_SETTINGS);
     setNotifications([]);
     setSseNotifications([]);
     setNotificationsSyncNotice(null);
     setLocallyReadIds(new Set());
-    setLocallyUnreadIds(new Set());
     setAuditLogs([]);
     setAuditSyncError(null);
     setEmailVerified(false);
@@ -1357,7 +1358,6 @@ export default function App() {
           record.lessonId ??
           record.activityId ??
           record.wordId ??
-          record.achievementId ??
           record.userId ??
           record.classId ??
           ''
@@ -1892,33 +1892,6 @@ export default function App() {
     }
   };
 
-  const handleSeedStarterAchievements = async () => {
-    try {
-      const { added } = await seedStarterAchievements(createSeedDatabase().achievements);
-      if (added > 0) {
-        logAdminEvent({
-          action: 'seed_reset',
-          collection: 'achievements',
-          summary: `Seeded ${added} starter achievement badge(s)`,
-          notificationTitle: 'Starter achievements added',
-          notificationMessage: `Added ${added} starter achievement badge${added === 1 ? '' : 's'}.`,
-          category: 'curriculum',
-          targetSection: 'achievements',
-          details: { added },
-        });
-      }
-      showToast(
-        added > 0
-          ? `Added ${added} starter achievement badge${added === 1 ? '' : 's'}.`
-          : 'All starter achievement badges already exist.'
-      );
-    } catch (err) {
-      const parsed = parseErrorMessage(err);
-      setError(parsed.message);
-      throw new Error(parsed.message);
-    }
-  };
-
   const meta = SECTION_META[activeSection];
   const sectionTitle =
     activeRole === 'educator' && activeSection === 'classrooms'
@@ -1962,8 +1935,7 @@ export default function App() {
     db.learning_units.length === 0 &&
     db.lessons.length === 0 &&
     db.learning_activities.length === 0 &&
-    db.vocabulary.length === 0 &&
-    db.achievements.length === 0;
+    db.vocabulary.length === 0;
 
   if (pendingAuthAction) {
     return (
@@ -2039,6 +2011,42 @@ export default function App() {
         onRequestPasswordReset={handlePasswordReset}
         onSignOut={handleSignOut}
       />
+    );
+  }
+
+  if (currentUser && roleResolutionError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-cream-bg p-4">
+        <div className="brand-modal w-full max-w-md p-8 text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-[20px] border border-gold-300 bg-gold-100 text-gold-800">
+            <ShieldAlert className="h-7 w-7" aria-hidden="true" />
+          </div>
+          <h1 className="mt-5 font-display text-2xl font-bold text-cream-text">
+            Connection Interrupted
+          </h1>
+          <p className="mt-2 text-xs font-semibold text-cream-text2 truncate" title={currentUser.email ?? ''}>
+            {currentUser.email}
+          </p>
+          <p className="mt-4 text-sm leading-relaxed text-cream-text2">{roleResolutionError}</p>
+          <div className="mt-6 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => void handleRetryRoleResolution()}
+              disabled={retryingRoleCheck}
+              className="brand-btn-primary w-full py-2.5 text-sm font-bold disabled:opacity-50"
+            >
+              {retryingRoleCheck ? 'Verifying Permissions...' : 'Retry Verification'}
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="brand-btn-secondary w-full py-2.5 text-sm font-bold"
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -2171,6 +2179,20 @@ export default function App() {
     );
   }
 
+  if (!authReady && !permissionBlocked) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-cream-bg p-6">
+        <div className="flex flex-col items-center gap-4 text-center">
+          <div className="h-10 w-10 animate-spin rounded-full border-4 border-forest-200 border-t-forest-700" />
+          <div>
+            <p className="font-display text-lg font-bold text-cream-text">Lumad Lingua</p>
+            <p className="mt-0.5 text-xs font-medium text-cream-text2">Verifying session...</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if ((authReady || permissionBlocked) && !currentUser) {
     return (
       <SignInView
@@ -2230,12 +2252,7 @@ export default function App() {
             </button>
 
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs font-semibold text-cream-text2">
-                <span>Lumad Lingua</span>
-                <span aria-hidden="true">/</span>
-                <span className="font-bold text-forest-500">{sectionTitle}</span>
-              </div>
-              <h1 className="mt-0.5 font-display text-xl font-bold text-cream-text truncate">
+              <h1 className="font-display text-xl font-bold text-cream-text truncate">
                 {sectionTitle}
               </h1>
             </div>
@@ -2247,22 +2264,9 @@ export default function App() {
               currentUserId={currentUser?.uid ?? null}
               syncNotice={notificationsSyncNotice}
               onMarkRead={handleMarkNotificationRead}
-              onMarkUnread={handleMarkNotificationUnread}
               onMarkAllRead={handleMarkAllNotificationsRead}
               onNavigate={(section) => handleNavigate(section)}
             />
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={loading}
-              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-xs disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 text-forest-500 ${loading ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>Sync</span>
-            </button>
           </div>
         </header>
 
@@ -2611,40 +2615,8 @@ export default function App() {
                   />
                 )}
 
-                {activeSection === 'achievements' && activeRole === 'admin' && (
-                  <AchievementsView
-                    achievements={db.achievements}
-                    users={db.users}
-                    onCreate={(ach: Achievement) =>
-                      handleCreate('achievements', ach, 'Achievement badge')
-                    }
-                    onUpdate={(id, patch) =>
-                      handleUpdate('achievements', id, patch, 'Achievement badge')
-                    }
-                    onDelete={(id) => handleDelete('achievements', id, 'Achievement badge')}
-                    onSeedStarterBadges={handleSeedStarterAchievements}
-                  />
-                )}
-
                 {activeSection === 'system_settings' && activeRole === 'admin' && (
-                  <SettingsView
-                    settings={appSettings}
-                    onSave={handleSaveSettings}
-                    onCronTriggered={(cronNotifs) => {
-                      if (cronNotifs.length > 0) {
-                        setSseNotifications((prev) => {
-                          const byId = new Map(prev.map((n) => [n.id, n]));
-                          for (const item of cronNotifs) byId.set(item.id, item);
-                          return Array.from(byId.values())
-                            .sort(
-                              (a, b) =>
-                                new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-                            )
-                            .slice(0, 40);
-                        });
-                      }
-                    }}
-                  />
+                  <SettingsView settings={appSettings} onSave={handleSaveSettings} />
                 )}
 
                 {activeSection === 'sentiment_dashboard' && activeRole === 'admin' && (

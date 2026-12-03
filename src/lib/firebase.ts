@@ -2,8 +2,6 @@ import { initializeApp } from 'firebase/app';
 import { getAnalytics, isSupported, type Analytics } from 'firebase/analytics';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
-  doc,
-  getDocFromServer,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
@@ -60,20 +58,4 @@ if (typeof window !== 'undefined') {
     .catch(() => {
       analytics = null;
     });
-}
-
-export async function testFirestoreConnection(): Promise<boolean> {
-  try {
-    const ref = doc(db, 'system_config', 'app_settings');
-    await Promise.race([
-      getDocFromServer(ref),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
-    ]);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firestore connection check: client is currently offline.');
-    }
-    return false;
-  }
 }

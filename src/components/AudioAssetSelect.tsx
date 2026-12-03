@@ -28,7 +28,20 @@ export function AudioAssetSelect({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+  const [playError, setPlayError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+      audioRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    setPlayError(null);
+  }, [value]);
 
   const loadSupabaseAudio = async (forceRefresh = false) => {
     setLoading(true);
@@ -89,22 +102,35 @@ export function AudioAssetSelect({
   }, [catalog, search]);
 
   const handleTestPlay = () => {
+    setPlayError(null);
+    audioRef.current?.pause();
     const resolved = resolveSupabaseAudioUrl(value);
-    if (!resolved) return;
+    if (!resolved) {
+      setPlayError('Unable to resolve audio asset URL.');
+      return;
+    }
     try {
       const audio = new Audio(resolved);
+      audioRef.current = audio;
       setIsPlaying(true);
-      audio.onended = () => setIsPlaying(false);
+      audio.onended = () => {
+        if (audioRef.current === audio) setIsPlaying(false);
+      };
       audio.onerror = () => {
-        setIsPlaying(false);
-        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-          const utt = new SpeechSynthesisUtterance(value);
-          window.speechSynthesis.speak(utt);
+        if (audioRef.current === audio) {
+          setIsPlaying(false);
+          setPlayError('Unable to preview audio file.');
         }
       };
-      void audio.play().catch(() => setIsPlaying(false));
+      void audio.play().catch(() => {
+        if (audioRef.current === audio) {
+          setIsPlaying(false);
+          setPlayError('Unable to preview audio file.');
+        }
+      });
     } catch {
       setIsPlaying(false);
+      setPlayError('Unable to preview audio file.');
     }
   };
 
@@ -152,6 +178,12 @@ export function AudioAssetSelect({
           </button>
         )}
       </div>
+
+      {playError && (
+        <p className="text-[11px] font-semibold text-semantic-red-dark" role="alert">
+          {playError}
+        </p>
+      )}
 
       <div className="rounded-[16px] border border-cream-border bg-cream-surface p-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">

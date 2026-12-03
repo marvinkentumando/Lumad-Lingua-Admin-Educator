@@ -86,6 +86,11 @@ interface RateLimitOptions {
   maxScraperStarts?: number;
 }
 
+function resolveRateLimitKey(req: express.Request): string {
+  // Rely on Express req.ip (configured with trust proxy = 1) instead of trusting client-supplied X-Forwarded-For left-most hops.
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
 function createApifyRateLimiter(options: RateLimitOptions = {}): express.RequestHandler {
   const windowMs = options.windowMs ?? 60_000;
   const maxRequests = options.maxRequests ?? 120;
@@ -99,10 +104,7 @@ function createApifyRateLimiter(options: RateLimitOptions = {}): express.Request
         if (entry.resetAt <= now) buckets.delete(k);
       }
     }
-    const key =
-      (req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : '') ||
-      req.ip ||
-      'unknown';
+    const key = resolveRateLimitKey(req);
 
     let bucket = buckets.get(key);
     if (!bucket || bucket.resetAt <= now) {
@@ -473,6 +475,7 @@ function createDefaultEmailSender(): EmailSenderFn | null {
 }
 
 let cachedSaToken: { token: string; expiresAtMs: number } | null = null;
+let inflightSaTokenPromise: Promise<string | null> | null = null;
 
 function parseServiceAccount(): { client_email: string; private_key: string } | null {
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
@@ -500,43 +503,53 @@ async function getServiceAccountAccessToken(): Promise<string | null> {
   if (cachedSaToken && Date.now() < cachedSaToken.expiresAtMs - 60_000) {
     return cachedSaToken.token;
   }
+  if (inflightSaTokenPromise) {
+    return inflightSaTokenPromise;
+  }
+
   const sa = parseServiceAccount();
   if (!sa) return null;
 
-  const nowSec = Math.floor(Date.now() / 1000);
-  const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
-  const claimB64 = Buffer.from(
-    JSON.stringify({
-      iss: sa.client_email,
-      scope:
-        'https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/datastore',
-      aud: 'https://oauth2.googleapis.com/token',
-      iat: nowSec,
-      exp: nowSec + 3600,
-    })
-  ).toString('base64url');
+  inflightSaTokenPromise = (async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const claimB64 = Buffer.from(
+      JSON.stringify({
+        iss: sa.client_email,
+        scope:
+          'https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/datastore',
+        aud: 'https://oauth2.googleapis.com/token',
+        iat: nowSec,
+        exp: nowSec + 3600,
+      })
+    ).toString('base64url');
 
-  const signer = crypto.createSign('RSA-SHA256');
-  signer.update(`${headerB64}.${claimB64}`);
-  const sigB64 = signer.sign(sa.private_key, 'base64url');
-  const assertion = `${headerB64}.${claimB64}.${sigB64}`;
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(`${headerB64}.${claimB64}`);
+    const sigB64 = signer.sign(sa.private_key, 'base64url');
+    const assertion = `${headerB64}.${claimB64}.${sigB64}`;
 
-  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
-    }),
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }),
+    });
+    if (!tokenRes.ok) return null;
+    const json = (await tokenRes.json()) as { access_token?: string; expires_in?: number };
+    if (!json.access_token) return null;
+    cachedSaToken = {
+      token: json.access_token,
+      expiresAtMs: Date.now() + (Number(json.expires_in) || 3600) * 1000,
+    };
+    return cachedSaToken.token;
+  })().finally(() => {
+    inflightSaTokenPromise = null;
   });
-  if (!tokenRes.ok) return null;
-  const json = (await tokenRes.json()) as { access_token?: string; expires_in?: number };
-  if (!json.access_token) return null;
-  cachedSaToken = {
-    token: json.access_token,
-    expiresAtMs: Date.now() + (Number(json.expires_in) || 3600) * 1000,
-  };
-  return cachedSaToken.token;
+
+  return inflightSaTokenPromise;
 }
 
 async function generateBrandedFirebaseOobLink(
@@ -596,10 +609,7 @@ function createSimpleRateLimiter(windowMs: number, maxRequests: number): express
         if (v.resetAt <= now) buckets.delete(k);
       }
     }
-    const key =
-      (req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : '') ||
-      req.ip ||
-      'unknown';
+    const key = resolveRateLimitKey(req);
     let b = buckets.get(key);
     if (!b || b.resetAt <= now) {
       b = { count: 0, resetAt: now + windowMs };
@@ -972,6 +982,7 @@ export function createApiApp(
   options: { rateLimit?: RateLimitOptions; sendEmail?: EmailSenderFn } = {}
 ): express.Express {
   const app = express();
+  app.set('trust proxy', 1);
   app.use((req, _res, next) => {
     const maybeParsed = req as express.Request & { _body?: boolean; readableEnded?: boolean };
     if (maybeParsed.readableEnded && maybeParsed.body !== undefined) {
@@ -1003,6 +1014,10 @@ export function createApiApp(
   }
 
   function broadcastSseNotification(notification: AppNotification): void {
+    const existingIdx = sseHistory.findIndex((item) => item.id === notification.id);
+    if (existingIdx !== -1) {
+      sseHistory.splice(existingIdx, 1);
+    }
     sseHistory.unshift(notification);
     if (sseHistory.length > 30) {
       sseHistory.length = 30;
@@ -1025,8 +1040,9 @@ export function createApiApp(
     const created: AppNotification[] = [];
 
     const pushIfNew = async (dedupKey: string, item: Omit<AppNotification, 'id' | 'createdAt' | 'readBy'>) => {
-      if (triggerSource === 'scheduler' && emittedCronKeys.has(dedupKey)) return;
-      emittedCronKeys.add(dedupKey);
+      const safeDocId = dedupKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+      if (triggerSource === 'scheduler' && emittedCronKeys.has(safeDocId)) return;
+      emittedCronKeys.add(safeDocId);
       if (emittedCronKeys.size > 200) {
         const first = emittedCronKeys.values().next().value;
         if (first) emittedCronKeys.delete(first);
@@ -1034,13 +1050,13 @@ export function createApiApp(
 
       const notif: AppNotification = {
         ...item,
-        id: `cron_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+        id: safeDocId,
         source: 'cron',
         readBy: [],
         createdAt: now.toISOString(),
       };
 
-      // Persist to Firestore notifications first when Service Account is configured so SSE & Firestore share one ID
+      // Persist to Firestore with deterministic documentId so serverless cold starts & restarts cannot duplicate daily alerts
       try {
         const saToken = await getServiceAccountAccessToken();
         if (saToken) {
@@ -1061,7 +1077,7 @@ export function createApiApp(
             };
           }
           const postRes = await fetch(
-            `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/notifications`,
+            `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/notifications?documentId=${encodeURIComponent(safeDocId)}`,
             {
               method: 'POST',
               headers: {
@@ -1071,6 +1087,9 @@ export function createApiApp(
               body: JSON.stringify({ fields }),
             }
           );
+          if (postRes.status === 409) {
+            return;
+          }
           if (postRes.ok) {
             const createdDoc = (await postRes.json().catch(() => ({}))) as { name?: string };
             const firestoreId = createdDoc.name?.split('/').pop()?.trim();
@@ -1109,23 +1128,28 @@ export function createApiApp(
       });
     }
 
-    await pushIfNew(`cron_daily_digest_${dayKey}`, {
-      title: 'Daily Cohort & Curriculum Digest',
-      message: 'Scheduled review reminder: check Analytics & Mastery for learners needing support and review new sentiment logs.',
-      category: 'curriculum',
-      targetSection: 'analytics_dashboard',
-      recipientRoles: ['admin', 'educator'],
-    });
-
-    // If Service Account is configured, check expiring temporary passwords in admins collection
+    // If Service Account is configured, check expiring temporary passwords across admins collection pages
     try {
       const saToken = await getServiceAccountAccessToken();
       if (saToken) {
-        const adminsRes = await fetch(
-          `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/admins?pageSize=100`,
-          { headers: { Authorization: `Bearer ${saToken}` } }
-        );
-        if (adminsRes.ok) {
+        let nextPageToken: string | undefined;
+        let pageCount = 0;
+        const MAX_ADMIN_PAGES = 20;
+
+        do {
+          const url = new URL(
+            `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/admins`
+          );
+          url.searchParams.set('pageSize', '100');
+          if (nextPageToken) {
+            url.searchParams.set('pageToken', nextPageToken);
+          }
+
+          const adminsRes = await fetch(url.toString(), {
+            headers: { Authorization: `Bearer ${saToken}` },
+          });
+          if (!adminsRes.ok) break;
+
           const payload = (await adminsRes.json()) as {
             documents?: Array<{
               fields?: {
@@ -1134,7 +1158,9 @@ export function createApiApp(
                 tempPasswordExpiresAt?: { stringValue?: string };
               };
             }>;
+            nextPageToken?: string;
           };
+
           for (const docItem of payload.documents ?? []) {
             const f = docItem.fields;
             if (f?.mustChangePassword?.booleanValue && f.tempPasswordExpiresAt?.stringValue) {
@@ -1151,7 +1177,10 @@ export function createApiApp(
               }
             }
           }
-        }
+
+          nextPageToken = payload.nextPageToken;
+          pageCount += 1;
+        } while (nextPageToken && pageCount < MAX_ADMIN_PAGES);
       }
     } catch {
       // Non-blocking check
@@ -1181,7 +1210,12 @@ export function createApiApp(
     const visibleSnapshot = sseHistory.filter((n) =>
       isNotificationForRecipient(n, authCtx.role, authCtx.uid)
     );
-    res.write(`event: snapshot\ndata: ${JSON.stringify({ type: 'snapshot', notifications: visibleSnapshot })}\n\n`);
+    try {
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ type: 'snapshot', notifications: visibleSnapshot })}\n\n`);
+    } catch {
+      sseClients.delete(clientEntry);
+      return;
+    }
 
     const keepAlive = setInterval(() => {
       try {
@@ -2246,7 +2280,8 @@ export function createApiApp(
           }
         });
 
-        const entries = Array.from(datasetTokenMap.entries());
+        const MAX_ALL_DATASETS = 60;
+        const entries = Array.from(datasetTokenMap.entries()).slice(0, MAX_ALL_DATASETS);
         if (entries.length === 0) {
           if (streamMode) {
             res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -2265,24 +2300,29 @@ export function createApiApp(
         }
 
         const dedup = new IncrementalPostDeduplicator(25000);
+        let clientClosed = false;
         if (streamMode) {
           res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+          req.on('close', () => {
+            clientClosed = true;
+          });
         }
 
         await runWithConcurrencyLimit(entries, 3, async ([id, tok]) => {
-          if (dedup.isFull) return;
+          if (dedup.isFull || clientClosed) return;
           try {
             await streamApifyDatasetItems(
               id,
               tok,
               (batch) => {
+                if (clientClosed || res.writableEnded || res.destroyed) return false;
                 const accepted = dedup.addBatch(batch);
                 if (streamMode && accepted.length > 0 && !res.writableEnded) {
                   for (const post of accepted) {
                     res.write(`${JSON.stringify(post)}\n`);
                   }
                 }
-                return !dedup.isFull;
+                return !dedup.isFull && !clientClosed;
               },
               25000
             );
@@ -2480,8 +2520,17 @@ export function createApiApp(
     if (usePageScraper) {
       try {
         const parsed = new URL(pageUrl);
-        if (!['http:', 'https:'].includes(parsed.protocol)) {
-          res.status(400).json({ error: 'Facebook Page URL must use http or https.' });
+        const hostname = parsed.hostname.toLowerCase();
+        const isFacebookHost =
+          hostname === 'facebook.com' ||
+          hostname.endsWith('.facebook.com') ||
+          hostname === 'fb.com' ||
+          hostname.endsWith('.fb.com') ||
+          hostname === 'fb.watch';
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || !isFacebookHost) {
+          res.status(400).json({
+            error: 'Please enter a valid public Facebook Page URL (facebook.com, fb.com, or fb.watch).',
+          });
           return;
         }
       } catch {
@@ -2616,8 +2665,11 @@ export function createApiApp(
         const datasetId = run?.defaultDatasetId ?? '';
 
         let posts: ApifyNormalizedPost[] | undefined;
+        let postsTruncated = false;
         if (status === 'SUCCEEDED' && datasetId) {
-          posts = await fetchAllApifyDatasetItems(datasetId, tok);
+          const RUN_POLL_POST_CAP = 5000;
+          posts = await fetchAllApifyDatasetItems(datasetId, tok, RUN_POLL_POST_CAP);
+          postsTruncated = posts.length >= RUN_POLL_POST_CAP;
         }
 
         res.json({
@@ -2628,7 +2680,7 @@ export function createApiApp(
           startedAt: run?.startedAt,
           finishedAt: run?.finishedAt,
           statusMessage: run?.statusMessage,
-          ...(posts !== undefined ? { posts } : {}),
+          ...(posts !== undefined ? { posts, postsTruncated } : {}),
         });
         return;
       }

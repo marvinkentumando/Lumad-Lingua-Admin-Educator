@@ -43,6 +43,7 @@ export function UnitsView({
   const [deletingUnit, setDeletingUnit] = useState<LearningUnit | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [formState, setFormState] = useState<LearningUnit>({
     unitId: '',
@@ -69,6 +70,21 @@ export function UnitsView({
         );
       });
   }, [units, search, statusFilter]);
+
+  const unitCountsById = useMemo(() => {
+    const actByLesson = new Map<string, number>();
+    for (const act of activities) {
+      actByLesson.set(act.lessonId, (actByLesson.get(act.lessonId) ?? 0) + 1);
+    }
+    const counts = new Map<string, { lessons: number; activities: number }>();
+    for (const lesson of lessons) {
+      const entry = counts.get(lesson.unitId) ?? { lessons: 0, activities: 0 };
+      entry.lessons += 1;
+      entry.activities += actByLesson.get(lesson.lessonId) ?? 0;
+      counts.set(lesson.unitId, entry);
+    }
+    return counts;
+  }, [lessons, activities]);
 
   const openCreate = () => {
     const nextNum =
@@ -134,18 +150,19 @@ export function UnitsView({
   const handleConfirmDelete = async () => {
     if (!deletingUnit) return;
     setSaving(true);
+    setDeleteError(null);
     try {
       await onDelete(deletingUnit.unitId);
       setDeletingUnit(null);
-    } catch {
-      // Error surfaced via parent alert banner
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete learning unit.');
     } finally {
       setSaving(false);
     }
   };
 
   const linkedLessonsForDelete = deletingUnit
-    ? lessons.filter((l) => l.unitId === deletingUnit.unitId).length
+    ? unitCountsById.get(deletingUnit.unitId)?.lessons ?? 0
     : 0;
 
   return (
@@ -190,7 +207,10 @@ export function UnitsView({
             {onDeleteAll && units.length > 0 && (
               <button
                 type="button"
-                onClick={() => setDeleteAllOpen(true)}
+                onClick={() => {
+                  setDeleteError(null);
+                  setDeleteAllOpen(true);
+                }}
                 className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-semantic-red-dark hover:bg-semantic-red/10"
                 title="Delete all learning units"
               >
@@ -241,9 +261,9 @@ export function UnitsView({
         <div className="brand-card overflow-hidden">
           <div className="divide-y divide-cream-border/70">
             {sortedUnits.map((unit) => {
-              const unitLessons = lessons.filter((l) => l.unitId === unit.unitId);
-              const lessonIds = new Set(unitLessons.map((l) => l.lessonId));
-              const unitActivities = activities.filter((a) => lessonIds.has(a.lessonId));
+              const counts = unitCountsById.get(unit.unitId) ?? { lessons: 0, activities: 0 };
+              const unitLessons = { length: counts.lessons };
+              const unitActivities = { length: counts.activities };
 
               return (
                 <div
@@ -468,8 +488,12 @@ export function UnitsView({
         }
         confirmLabel="Delete Unit"
         isLoading={saving}
+        error={deleteError}
         onConfirm={handleConfirmDelete}
-        onCancel={() => setDeletingUnit(null)}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeletingUnit(null);
+        }}
       />
 
       <ConfirmDialog
@@ -478,19 +502,24 @@ export function UnitsView({
         description={`Permanently delete all ${units.length} learning unit(s)? This will also cascade delete all associated lessons and exercises.`}
         confirmLabel="Delete All Units"
         isLoading={saving}
+        error={deleteError}
         onConfirm={async () => {
           if (!onDeleteAll) return;
           setSaving(true);
+          setDeleteError(null);
           try {
             await onDeleteAll();
             setDeleteAllOpen(false);
-          } catch {
-            // Error surfaced via parent alert banner
+          } catch (err) {
+            setDeleteError(err instanceof Error ? err.message : 'Unable to delete all learning units.');
           } finally {
             setSaving(false);
           }
         }}
-        onCancel={() => setDeleteAllOpen(false)}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeleteAllOpen(false);
+        }}
       />
 
       {onImportUnits && (

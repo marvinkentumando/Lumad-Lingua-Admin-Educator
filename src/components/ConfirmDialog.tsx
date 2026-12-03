@@ -7,6 +7,7 @@ interface ConfirmDialogProps {
   description: string;
   confirmLabel?: string;
   isLoading?: boolean;
+  error?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -17,6 +18,7 @@ export function ConfirmDialog({
   description,
   confirmLabel = 'Delete',
   isLoading = false,
+  error = null,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -63,6 +65,15 @@ export function ConfirmDialog({
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {error && (
+          <p
+            className="mt-4 rounded-[14px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-xs font-medium text-semantic-red-dark"
+            role="alert"
+          >
+            {error}
+          </p>
+        )}
 
         <div className="mt-6 flex items-center justify-end gap-3 border-t border-cream-border/70 pt-4">
           <button

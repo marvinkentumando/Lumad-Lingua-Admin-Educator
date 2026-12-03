@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { ArrowRight, BookOpen, Code, Layers, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
+import { ArrowRight, BookOpen, Layers, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
 import type {
   LearningActivity,
   LearningUnit,
@@ -14,7 +14,6 @@ import { LessonStudyModal } from './LessonStudyModal';
 import { LessonFlashcardsModal } from './LessonFlashcardsModal';
 import { FlashcardsCsvImportModal } from './FlashcardsCsvImportModal';
 import { LessonsCsvImportModal } from './LessonsCsvImportModal';
-import { ExportUnitsLessonsModal } from './ExportUnitsLessonsModal';
 
 interface LessonsViewProps {
   lessons: Lesson[];
@@ -61,13 +60,13 @@ export function LessonsView({
   const [unitFilter, setUnitFilter] = useState<string>(initialUnitFilter);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [importFlashcardsOpen, setImportFlashcardsOpen] = useState(false);
-  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [editingLesson, setEditingLesson] = useState<Lesson | null>(null);
   const [deletingLesson, setDeletingLesson] = useState<Lesson | null>(null);
   const [studyLessonId, setStudyLessonId] = useState<string | null>(null);
   const [flashcardsLessonId, setFlashcardsLessonId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const studyLesson = useMemo(
     () => (studyLessonId ? lessons.find((l) => l.lessonId === studyLessonId) ?? null : null),
@@ -89,6 +88,13 @@ export function LessonsView({
     [units]
   );
   const unitMap = useMemo(() => new Map(units.map((u) => [u.unitId, u])), [units]);
+  const activityCountByLessonId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const act of activities) {
+      counts.set(act.lessonId, (counts.get(act.lessonId) ?? 0) + 1);
+    }
+    return counts;
+  }, [activities]);
 
   const [formState, setFormState] = useState<Lesson>({
     lessonId: '',
@@ -181,16 +187,19 @@ export function LessonsView({
   const handleConfirmDelete = async () => {
     if (!deletingLesson) return;
     setSaving(true);
+    setDeleteError(null);
     try {
       await onDelete(deletingLesson.lessonId);
       setDeletingLesson(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete lesson.');
     } finally {
       setSaving(false);
     }
   };
 
   const linkedActivityCount = deletingLesson
-    ? activities.filter((a) => a.lessonId === deletingLesson.lessonId).length
+    ? activityCountByLessonId.get(deletingLesson.lessonId) ?? 0
     : 0;
 
   return (
@@ -232,7 +241,10 @@ export function LessonsView({
             {onDeleteAll && lessons.length > 0 && (
               <button
                 type="button"
-                onClick={() => setDeleteAllOpen(true)}
+                onClick={() => {
+                  setDeleteError(null);
+                  setDeleteAllOpen(true);
+                }}
                 className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-semantic-red-dark hover:bg-semantic-red/10"
                 title="Delete all lessons"
               >
@@ -240,15 +252,6 @@ export function LessonsView({
                 <span>Delete All Lessons ({lessons.length})</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setExportModalOpen(true)}
-              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
-              title="Export current units & lessons as Flutter Dart code"
-            >
-              <Code className="h-4 w-4 text-gold-700" aria-hidden="true" />
-              <span>Export Flutter Code</span>
-            </button>
             {onImportFlashcards && (
               <button
                 type="button"
@@ -319,7 +322,7 @@ export function LessonsView({
               ) : (
                 filteredLessons.map((lesson) => {
                   const unit = unitMap.get(lesson.unitId);
-                  const actCount = activities.filter((a) => a.lessonId === lesson.lessonId).length;
+                  const actCount = activityCountByLessonId.get(lesson.lessonId) ?? 0;
 
                   return (
                     <tr key={lesson.lessonId} className="transition-colors hover:bg-gold-50">
@@ -615,33 +618,30 @@ export function LessonsView({
         />
       )}
 
-      <ExportUnitsLessonsModal
-        open={exportModalOpen}
-        units={units}
-        lessons={lessons}
-        onClose={() => setExportModalOpen(false)}
-        onNotify={onNotify}
-      />
-
       <ConfirmDialog
         open={deleteAllOpen}
         title="Delete All Lessons"
         description={`Permanently delete all ${lessons.length} lesson(s)? This will also cascade delete all associated exercises.`}
         confirmLabel="Delete All Lessons"
         isLoading={saving}
+        error={deleteError}
         onConfirm={async () => {
           if (!onDeleteAll) return;
           setSaving(true);
+          setDeleteError(null);
           try {
             await onDeleteAll();
             setDeleteAllOpen(false);
-          } catch {
-            // Error surfaced via parent alert banner
+          } catch (err) {
+            setDeleteError(err instanceof Error ? err.message : 'Unable to delete all lessons.');
           } finally {
             setSaving(false);
           }
         }}
-        onCancel={() => setDeleteAllOpen(false)}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeleteAllOpen(false);
+        }}
       />
 
       {onImportLessons && (

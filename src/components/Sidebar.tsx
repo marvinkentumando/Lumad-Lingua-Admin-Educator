@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import {
-  Award,
   BookA,
   BookOpen,
   ChevronLeft,
@@ -102,7 +101,7 @@ export function Sidebar({
             ],
           },
           {
-            label: 'Language & Rewards',
+            label: 'Language & Audio',
             items: [
               {
                 id: 'vocabulary',
@@ -114,12 +113,6 @@ export function Sidebar({
                 id: 'audio_recordings',
                 label: 'Audio Recordings',
                 icon: Mic,
-              },
-              {
-                id: 'achievements',
-                label: 'Achievements',
-                icon: Award,
-                count: db.achievements.length,
               },
             ],
           },

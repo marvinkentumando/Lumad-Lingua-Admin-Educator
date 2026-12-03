@@ -87,13 +87,6 @@ export async function readCachedVocabularyWithMeta(
   });
 }
 
-export async function readCachedVocabulary(
-  maxAgeMs = DEFAULT_TTL_MS
-): Promise<VocabularyEntry[] | null> {
-  const result = await readCachedVocabularyWithMeta(maxAgeMs);
-  return result ? result.entries : null;
-}
-
 export async function writeCachedVocabulary(
   entries: VocabularyEntry[],
   vocabVersion?: string

@@ -86,11 +86,17 @@ export function LessonFlashcardsModal({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [dictLimit, setDictLimit] = useState(60);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const fallbackTimerRef = useRef<number | null>(null);
   const initializedLessonIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
+      if (fallbackTimerRef.current !== null) {
+        window.clearTimeout(fallbackTimerRef.current);
+        fallbackTimerRef.current = null;
+      }
       audioRef.current?.pause();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -101,6 +107,15 @@ export function LessonFlashcardsModal({
   useEffect(() => {
     if (!open || !lesson) {
       initializedLessonIdRef.current = null;
+      if (fallbackTimerRef.current !== null) {
+        window.clearTimeout(fallbackTimerRef.current);
+        fallbackTimerRef.current = null;
+      }
+      audioRef.current?.pause();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      setPlayingId(null);
       return;
     }
     if (initializedLessonIdRef.current === lesson.lessonId) {
@@ -116,6 +131,7 @@ export function LessonFlashcardsModal({
     setDraft(createEmptyCard());
     setRightTab('editor');
     setDictSearch('');
+    setDictLimit(60);
     setImportCsvText('');
     setImportFileName(null);
     setImportStatus(null);
@@ -180,6 +196,10 @@ export function LessonFlashcardsModal({
   if (!open || !lesson) return null;
 
   const playCardAudio = (audioPath?: string, fallbackText?: string, key?: string) => {
+    if (fallbackTimerRef.current !== null) {
+      window.clearTimeout(fallbackTimerRef.current);
+      fallbackTimerRef.current = null;
+    }
     audioRef.current?.pause();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -196,7 +216,10 @@ export function LessonFlashcardsModal({
         utterance.onerror = () => setPlayingId(null);
         window.speechSynthesis.speak(utterance);
       } else {
-        setTimeout(() => setPlayingId(null), 600);
+        fallbackTimerRef.current = window.setTimeout(() => {
+          fallbackTimerRef.current = null;
+          setPlayingId(null);
+        }, 600);
       }
     };
 
@@ -862,7 +885,10 @@ export function LessonFlashcardsModal({
                       <input
                         type="search"
                         value={dictSearch}
-                        onChange={(e) => setDictSearch(e.target.value)}
+                        onChange={(e) => {
+                          setDictSearch(e.target.value);
+                          setDictLimit(60);
+                        }}
                         placeholder="Search Mansaka or English dictionary..."
                         className="brand-input w-full py-1.5 pl-9 pr-3 text-xs"
                         aria-label="Search dictionary entries to add as flashcards"
@@ -875,49 +901,62 @@ export function LessonFlashcardsModal({
                           No matching dictionary entries found.
                         </p>
                       ) : (
-                        filteredDictionary.map((entry) => {
-                          const alreadyAdded =
-                            linkedVocabIds.has(entry.wordId) ||
-                            normalizedMansakaSet.has(entry.mansakaWord.trim().toLowerCase());
-                          return (
-                            <div
-                              key={entry.wordId}
-                              className="flex items-center justify-between gap-2 rounded-[14px] border border-cream-border bg-cream-surface px-3 py-2"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="font-display text-sm font-bold text-cream-text truncate">
-                                  {entry.mansakaWord}
+                        <>
+                          {filteredDictionary.slice(0, dictLimit).map((entry) => {
+                            const alreadyAdded =
+                              linkedVocabIds.has(entry.wordId) ||
+                              normalizedMansakaSet.has(entry.mansakaWord.trim().toLowerCase());
+                            return (
+                              <div
+                                key={entry.wordId}
+                                className="flex items-center justify-between gap-2 rounded-[14px] border border-cream-border bg-cream-surface px-3 py-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-display text-sm font-bold text-cream-text truncate">
+                                    {entry.mansakaWord}
+                                  </div>
+                                  <div className="text-xs text-cream-text2 truncate">
+                                    {entry.englishTranslation}
+                                    {entry.partOfSpeech ? ` · ${entry.partOfSpeech}` : ''}
+                                  </div>
                                 </div>
-                                <div className="text-xs text-cream-text2 truncate">
-                                  {entry.englishTranslation}
-                                  {entry.partOfSpeech ? ` · ${entry.partOfSpeech}` : ''}
-                                </div>
+                                <button
+                                  type="button"
+                                  disabled={alreadyAdded}
+                                  onClick={() => handleAddFromDictionary(entry)}
+                                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[12px] px-3 py-1.5 text-xs font-bold transition-colors ${
+                                    alreadyAdded
+                                      ? 'bg-forest-50 text-forest-500 opacity-75'
+                                      : 'brand-btn-secondary text-forest-500'
+                                  }`}
+                                >
+                                  {alreadyAdded ? (
+                                    <>
+                                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>Added</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>Add</span>
+                                    </>
+                                  )}
+                                </button>
                               </div>
+                            );
+                          })}
+                          {filteredDictionary.length > dictLimit && (
+                            <div className="pt-2 text-center">
                               <button
                                 type="button"
-                                disabled={alreadyAdded}
-                                onClick={() => handleAddFromDictionary(entry)}
-                                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[12px] px-3 py-1.5 text-xs font-bold transition-colors ${
-                                  alreadyAdded
-                                    ? 'bg-forest-50 text-forest-500 opacity-75'
-                                    : 'brand-btn-secondary text-forest-500'
-                                }`}
+                                onClick={() => setDictLimit((prev) => prev + 60)}
+                                className="brand-btn-secondary px-3 py-1.5 text-xs font-bold text-forest-700"
                               >
-                                {alreadyAdded ? (
-                                  <>
-                                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                                    <span>Added</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                                    <span>Add</span>
-                                  </>
-                                )}
+                                Show 60 more ({filteredDictionary.length - dictLimit} remaining)
                               </button>
                             </div>
-                          );
-                        })
+                          )}
+                        </>
                       )}
                     </div>
                   </div>

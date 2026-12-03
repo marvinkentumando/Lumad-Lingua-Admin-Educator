@@ -15,7 +15,6 @@ interface NotificationCenterProps {
   currentUserId?: string | null;
   syncNotice?: string | null;
   onMarkRead: (notificationId: string) => void;
-  onMarkUnread?: (notificationId: string) => void;
   onMarkAllRead: () => void;
   onNavigate?: (section: NavSection) => void;
 }

@@ -71,14 +71,38 @@ export function LessonStudyModal({
   const [pronunciationScore, setPronunciationScore] = useState<number | null>(null);
   const [pronunciationMode, setPronunciationMode] = useState<'mic' | 'preview' | null>(null);
 
-  // Audio playback state
+  // Audio playback & pronunciation cancellation refs
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
   const [playingAudioMode, setPlayingAudioMode] = useState<'native' | 'tts' | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const isMountedRef = useRef(true);
+  const rafRef = useRef<number | null>(null);
+  const activeStreamRef = useRef<MediaStream | null>(null);
+  const activeAudioCtxRef = useRef<AudioContext | null>(null);
+  const pronounceSessionRef = useRef(0);
 
-  // Clean audio on unmount or tab switch
+  const stopActivePronunciation = () => {
+    pronounceSessionRef.current += 1;
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (activeStreamRef.current) {
+      activeStreamRef.current.getTracks().forEach((track) => track.stop());
+      activeStreamRef.current = null;
+    }
+    if (activeAudioCtxRef.current && activeAudioCtxRef.current.state !== 'closed') {
+      void activeAudioCtxRef.current.close().catch(() => {});
+      activeAudioCtxRef.current = null;
+    }
+  };
+
+  // Clean audio and pronunciation sessions on unmount
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      stopActivePronunciation();
       audioRef.current?.pause();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -86,25 +110,35 @@ export function LessonStudyModal({
     };
   }, []);
 
-  // Reset internal state when lesson changes
+  // Reset internal state when lesson changes or modal closes
   useEffect(() => {
-    if (open) {
-      setActiveTab('overview');
-      setCurrentCardIndex(0);
-      setIsFlipped(false);
-      setReviewedCards(new Set());
-      setCurrentActivityIndex(0);
-      setSelectedOption(null);
-      setSelectedTokens([]);
-      setPracticeChecked(false);
-      setPracticeCorrect(null);
-      setPracticeScore(0);
-      setEarnedXp(0);
-      setPronunciationScore(null);
-      setPronunciationMode(null);
+    if (!open) {
+      stopActivePronunciation();
+      audioRef.current?.pause();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      setIsPronouncing(false);
       setPlayingAudioId(null);
       setPlayingAudioMode(null);
+      return;
     }
+    setActiveTab('overview');
+    setCurrentCardIndex(0);
+    setIsFlipped(false);
+    setReviewedCards(new Set());
+    setCurrentActivityIndex(0);
+    setSelectedOption(null);
+    setSelectedTokens([]);
+    setPracticeChecked(false);
+    setPracticeCorrect(null);
+    setPracticeScore(0);
+    setEarnedXp(0);
+    setIsPronouncing(false);
+    setPronunciationScore(null);
+    setPronunciationMode(null);
+    setPlayingAudioId(null);
+    setPlayingAudioMode(null);
   }, [open, lesson?.lessonId]);
 
   // Filter activities for this lesson
@@ -241,6 +275,10 @@ export function LessonStudyModal({
   };
 
   const handleTestPronunciation = async () => {
+    stopActivePronunciation();
+    const sessionId = pronounceSessionRef.current;
+    const isStale = () => !isMountedRef.current || pronounceSessionRef.current !== sessionId;
+
     setIsPronouncing(true);
     setPronunciationScore(null);
     setPronunciationMode(null);
@@ -255,11 +293,17 @@ export function LessonStudyModal({
         typeof navigator.mediaDevices.getUserMedia === 'function'
       ) {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (isStale()) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        activeStreamRef.current = stream;
         const AudioCtx =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (AudioCtx) {
           audioContext = new AudioCtx();
+          activeAudioCtxRef.current = audioContext;
           const source = audioContext.createMediaStreamSource(stream);
           const analyser = audioContext.createAnalyser();
           analyser.fftSize = 1024;
@@ -271,6 +315,11 @@ export function LessonStudyModal({
           await new Promise<void>((resolve) => {
             const startedAt = Date.now();
             const sample = () => {
+              if (isStale()) {
+                rafRef.current = null;
+                resolve();
+                return;
+              }
               analyser.getByteTimeDomainData(data);
               let sumSq = 0;
               for (let i = 0; i < data.length; i += 1) {
@@ -280,13 +329,16 @@ export function LessonStudyModal({
               const rms = Math.sqrt(sumSq / data.length);
               if (rms > peakRms) peakRms = rms;
               if (Date.now() - startedAt >= 1200) {
+                rafRef.current = null;
                 resolve();
               } else {
-                requestAnimationFrame(sample);
+                rafRef.current = window.requestAnimationFrame(sample);
               }
             };
-            requestAnimationFrame(sample);
+            rafRef.current = window.requestAnimationFrame(sample);
           });
+
+          if (isStale()) return;
 
           const score =
             peakRms >= 0.025
@@ -299,20 +351,34 @@ export function LessonStudyModal({
       }
 
       await new Promise((resolve) => setTimeout(resolve, 750));
+      if (isStale()) return;
       setPronunciationMode('preview');
       setPronunciationScore(90);
     } catch {
       await new Promise((resolve) => setTimeout(resolve, 650));
+      if (isStale()) return;
       setPronunciationMode('preview');
       setPronunciationScore(90);
     } finally {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
       if (stream) {
         stream.getTracks().forEach((track) => track.stop());
+      }
+      if (activeStreamRef.current === stream) {
+        activeStreamRef.current = null;
       }
       if (audioContext && audioContext.state !== 'closed') {
         void audioContext.close().catch(() => {});
       }
-      setIsPronouncing(false);
+      if (activeAudioCtxRef.current === audioContext) {
+        activeAudioCtxRef.current = null;
+      }
+      if (!isStale()) {
+        setIsPronouncing(false);
+      }
     }
   };
 

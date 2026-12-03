@@ -1,7 +1,6 @@
 import type { User } from 'firebase/auth';
 import {
   addDoc,
-  arrayRemove,
   arrayUnion,
   collection,
   deleteDoc,
@@ -19,7 +18,6 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import type {
-  Achievement,
   ActivityType,
   AdminRecord,
   AdminRole,
@@ -617,16 +615,6 @@ function mapVocabularyDoc(id: string, data: DocumentData): VocabularyEntry {
   };
 }
 
-function mapAchievementDoc(id: string, data: DocumentData): Achievement {
-  return {
-    achievementId: id,
-    title: normalizeString(data.title),
-    description: normalizeString(data.description),
-    iconName: normalizeString(data.iconName, '🏆'),
-    xpRequirement: normalizeNumber(data.xpRequirement, 0),
-  };
-}
-
 function mapUserProgressDoc(id: string, data: DocumentData): UserProgress {
   const rawStars = data.lessonStars;
   const lessonStars: Record<string, number> = {};
@@ -666,7 +654,6 @@ const ID_FIELD_MAP: Record<CollectionName, string> = {
   lessons: 'lessonId',
   learning_activities: 'activityId',
   vocabulary: 'wordId',
-  achievements: 'achievementId',
   user_progress: 'userId',
   classrooms: 'classId',
 };
@@ -765,22 +752,27 @@ export function subscribeToLumadDatabase(
     lessons: [],
     learning_activities: [],
     vocabulary: [],
-    achievements: [],
     user_progress: [],
     classrooms: [],
   };
 
-  const requiredCount = 8;
+  const coreCollections: CollectionName[] = [
+    'learning_units',
+    'lessons',
+    'learning_activities',
+    'users',
+    'user_progress',
+    'classrooms',
+  ];
   const loaded = new Set<CollectionName>();
   const emitIfReady = () => {
-    if (loaded.size === requiredCount) {
+    if (coreCollections.every((col) => loaded.has(col))) {
       onUpdate({
         users: [...state.users],
         learning_units: [...state.learning_units],
         lessons: [...state.lessons],
         learning_activities: [...state.learning_activities],
         vocabulary: [...state.vocabulary],
-        achievements: [...state.achievements],
         user_progress: [...state.user_progress],
         classrooms: [...state.classrooms],
       });
@@ -824,15 +816,6 @@ export function subscribeToLumadDatabase(
         emitIfReady();
       },
       (err) => handleErr('learning_activities', err)
-    ),
-    onSnapshot(
-      collection(db, 'achievements'),
-      (snap) => {
-        state.achievements = snap.docs.map((d) => mapAchievementDoc(d.id, d.data()));
-        loaded.add('achievements');
-        emitIfReady();
-      },
-      (err) => handleErr('achievements', err)
     ),
     onSnapshot(
       collection(db, 'users'),
@@ -970,7 +953,6 @@ export async function fetchLumadSnapshot(
       lessonsSnap,
       activitiesSnap,
       vocabulary,
-      achSnap,
       usersSnap,
       progressSnap,
       classroomsSnap,
@@ -979,7 +961,6 @@ export async function fetchLumadSnapshot(
       getDocs(collection(db, 'lessons')),
       getDocs(collection(db, 'learning_activities')),
       fetchVocabularyEntries(Boolean(options?.forceVocabulary)),
-      getDocs(collection(db, 'achievements')),
       getDocs(collection(db, 'users')),
       getDocs(collection(db, 'user_progress')),
       getDocs(collection(db, 'classrooms')).catch(() => null),
@@ -991,7 +972,6 @@ export async function fetchLumadSnapshot(
       lessons: lessonsSnap.docs.map((d) => mapLessonDoc(d.id, d.data())),
       learning_activities: activitiesSnap.docs.map((d) => mapActivityDoc(d.id, d.data())),
       vocabulary,
-      achievements: achSnap.docs.map((d) => mapAchievementDoc(d.id, d.data())),
       user_progress: progressSnap.docs.map((d) => mapUserProgressDoc(d.id, d.data())),
       classrooms: classroomsSnap
         ? classroomsSnap.docs.map((d) => mapClassroomDoc(d.id, d.data()))
@@ -1251,33 +1231,26 @@ export async function importDatasetToFirestore(
       'lessons',
       'learning_activities',
       'vocabulary',
-      'achievements',
       'users',
       'user_progress',
       'classrooms',
     ];
 
-    const ops: { type: 'set' | 'delete'; col: CollectionName; id: string; data?: Record<string, unknown> }[] = [];
-
-    if (replaceExisting) {
-      for (const colName of collections) {
-        const snap = await getDocs(collection(db, colName)).catch(() => null);
-        if (!snap) continue;
-        for (const d of snap.docs) {
-          ops.push({ type: 'delete', col: colName, id: d.id });
-        }
-      }
-    }
+    const setOps: { type: 'set'; col: CollectionName; id: string; data: Record<string, unknown> }[] = [];
+    const incomingIdsByCol = new Map<CollectionName, Set<string>>();
 
     for (const colName of collections) {
       const idField = ID_FIELD_MAP[colName];
       const rawList = data[colName];
+      const idSet = new Set<string>();
+      incomingIdsByCol.set(colName, idSet);
       if (!Array.isArray(rawList)) continue;
       const list = rawList as unknown as Record<string, unknown>[];
       for (const item of list) {
         const id = String(item[idField] ?? '').trim();
         if (!id) continue;
-        ops.push({
+        idSet.add(id);
+        setOps.push({
           type: 'set',
           col: colName,
           id,
@@ -1286,20 +1259,42 @@ export async function importDatasetToFirestore(
       }
     }
 
-    const CHUNK_SIZE = 450;
-    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-      const chunk = ops.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
-      for (const op of chunk) {
-        const ref = doc(db, op.col, op.id);
-        if (op.type === 'delete') {
-          batch.delete(ref);
-        } else if (op.data) {
-          batch.set(ref, op.data);
+    const deleteOps: { type: 'delete'; col: CollectionName; id: string }[] = [];
+    if (replaceExisting) {
+      for (const colName of collections) {
+        const incomingIds = incomingIdsByCol.get(colName) ?? new Set<string>();
+        const snap = await getDocs(collection(db, colName)).catch(() => null);
+        if (!snap) continue;
+        for (const d of snap.docs) {
+          if (!incomingIds.has(d.id)) {
+            deleteOps.push({ type: 'delete', col: colName, id: d.id });
+          }
         }
       }
-      await batch.commit();
     }
+
+    const CHUNK_SIZE = 450;
+    const commitOps = async (
+      opsList: Array<{ type: 'set' | 'delete'; col: CollectionName; id: string; data?: Record<string, unknown> }>
+    ) => {
+      for (let i = 0; i < opsList.length; i += CHUNK_SIZE) {
+        const chunk = opsList.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          const ref = doc(db, op.col, op.id);
+          if (op.type === 'delete') {
+            batch.delete(ref);
+          } else if (op.data) {
+            batch.set(ref, op.data);
+          }
+        }
+        await batch.commit();
+      }
+    };
+
+    // Write incoming records before deleting stale documents so partial failures never wipe the database empty.
+    await commitOps(setOps);
+    await commitOps(deleteOps);
     await bumpVocabularyVersionMarker();
     void clearCachedVocabulary();
   } catch (error) {
@@ -1309,41 +1304,6 @@ export async function importDatasetToFirestore(
 
 export async function seedMissingFirestoreData(seed: LumadDatabase): Promise<void> {
   await importDatasetToFirestore(seed, 'admin', true);
-}
-
-export async function seedStarterAchievements(
-  starterBadges: Achievement[]
-): Promise<{ added: number; skipped: number }> {
-  try {
-    const snap = await getDocs(collection(db, 'achievements'));
-    const existingIds = new Set(snap.docs.map((d) => d.id));
-
-    let added = 0;
-    let skipped = 0;
-    const batch = writeBatch(db);
-
-    for (const badge of starterBadges) {
-      const id = badge.achievementId.trim();
-      if (!id || existingIds.has(id)) {
-        skipped += 1;
-        continue;
-      }
-      batch.set(
-        doc(db, 'achievements', id),
-        stripIdField(badge as unknown as Record<string, unknown>, 'achievementId', 'achievements')
-      );
-      existingIds.add(id);
-      added += 1;
-    }
-
-    if (added > 0) {
-      await batch.commit();
-    }
-
-    return { added, skipped };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'achievements/seed_starter');
-  }
 }
 
 export interface BulkVocabularyImportResult {
@@ -2718,17 +2678,6 @@ export async function markNotificationRead(notificationId: string, uid: string):
   try {
     await updateDoc(doc(db, 'notifications', notificationId), {
       readBy: arrayUnion(uid),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);
-  }
-}
-
-export async function markNotificationUnread(notificationId: string, uid: string): Promise<void> {
-  if (!notificationId || !uid) return;
-  try {
-    await updateDoc(doc(db, 'notifications', notificationId), {
-      readBy: arrayRemove(uid),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);

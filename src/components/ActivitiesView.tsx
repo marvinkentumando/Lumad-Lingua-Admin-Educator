@@ -386,12 +386,17 @@ export function ActivitiesView({
     }
   };
 
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
   const handleConfirmDelete = async () => {
     if (!deletingActivity) return;
     setSaving(true);
+    setDeleteError(null);
     try {
       await onDelete(deletingActivity.activityId);
       setDeletingActivity(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete activity.');
     } finally {
       setSaving(false);
     }
@@ -1028,10 +1033,14 @@ export function ActivitiesView({
                   <button
                     type="button"
                     onClick={() =>
-                      setFormState((prev) => ({
-                        ...prev,
-                        options: [...prev.correctArrangement].sort(() => Math.random() - 0.5),
-                      }))
+                      setFormState((prev) => {
+                        const shuffled = [...prev.correctArrangement];
+                        for (let i = shuffled.length - 1; i > 0; i -= 1) {
+                          const j = Math.floor(Math.random() * (i + 1));
+                          [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+                        }
+                        return { ...prev, options: shuffled };
+                      })
                     }
                     className="whitespace-nowrap text-xs font-bold text-forest-500 hover:text-forest-400"
                   >
@@ -1128,8 +1137,12 @@ export function ActivitiesView({
         }
         confirmLabel="Delete Activity"
         isLoading={saving}
+        error={deleteError}
         onConfirm={handleConfirmDelete}
-        onCancel={() => setDeletingActivity(null)}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeletingActivity(null);
+        }}
       />
 
       {deleteAllOpen && onDeleteAll && (

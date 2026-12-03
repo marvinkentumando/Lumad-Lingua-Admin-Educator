@@ -91,6 +91,15 @@ function makePostLogSignature(author: string, message: string): string {
   return `${author.trim().toLowerCase()}::${normalizedMsg}`;
 }
 
+function cloneSentimentDataset(dataset: SentimentDataset): SentimentDataset {
+  return {
+    ...dataset,
+    keywordsPositive: [...dataset.keywordsPositive],
+    keywordsNegative: [...dataset.keywordsNegative],
+    keywordsNeutral: [...dataset.keywordsNeutral],
+  };
+}
+
 function parseKeywordTokens(
   rawText: string,
   targetCategory?: 'positive' | 'negative' | 'neutral'
@@ -370,7 +379,7 @@ export function SentimentDashboardView({
   const [validatingToken, setValidatingToken] = useState(false);
 
   // Model Evaluation & Analytics state
-  const [evalModel, setEvalModel] = useState<SentimentAnalysisModel>('ensemble');
+  const [evalModel, setEvalModel] = useState<SentimentAnalysisModel>(sentimentModel);
   const [evalDialectFilter, setEvalDialectFilter] = useState<'all' | 'Mansaka' | 'Mixed Mansaka'>('all');
   const [evalOutcomeFilter, setEvalOutcomeFilter] = useState<'all' | 'correct' | 'incorrect'>('all');
   const [evalSearchQuery, setEvalSearchQuery] = useState('');
@@ -392,6 +401,11 @@ export function SentimentDashboardView({
   const pollTimerRef = useRef<number | null>(null);
   const successTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const apifyLoadedRef = useRef(false);
+
+  useEffect(() => {
+    setEvalModel(sentimentModel);
+  }, [sentimentModel]);
 
   const showTempSuccess = (msg: string, durationMs = 4000) => {
     if (successTimerRef.current !== null) {
@@ -439,13 +453,15 @@ export function SentimentDashboardView({
   }, [filteredBenchmarkItems, activeClassifierDataset, evalModel]);
 
   const allModelEvaluations = useMemo(() => {
+    if (activeTab !== 'metrics') return [];
     const models: SentimentAnalysisModel[] = ['ensemble', 'naive_bayes', 'svm', 'logistic_regression'];
     return models.map((m) =>
       calculateModelEvaluation(filteredBenchmarkItems, activeClassifierDataset, m)
     );
-  }, [filteredBenchmarkItems, activeClassifierDataset]);
+  }, [activeTab, filteredBenchmarkItems, activeClassifierDataset]);
 
   const comparisonChartData = useMemo(() => {
+    if (allModelEvaluations.length === 0) return [];
     const ens = allModelEvaluations.find((e) => e.model === 'ensemble');
     const nb = allModelEvaluations.find((e) => e.model === 'naive_bayes');
     const svm = allModelEvaluations.find((e) => e.model === 'svm');
@@ -491,6 +507,7 @@ export function SentimentDashboardView({
   }, [allModelEvaluations]);
 
   const displayedPredictions = useMemo(() => {
+    if (activeTab !== 'metrics') return [];
     const q = evalSearchQuery.trim().toLowerCase();
     return activeModelEval.predictions.filter((p) => {
       if (evalOutcomeFilter === 'correct' && !p.isCorrect) return false;
@@ -503,9 +520,10 @@ export function SentimentDashboardView({
         p.item.dialect.toLowerCase().includes(q)
       );
     });
-  }, [activeModelEval.predictions, evalOutcomeFilter, evalSearchQuery]);
+  }, [activeTab, activeModelEval.predictions, evalOutcomeFilter, evalSearchQuery]);
 
   const classifiedFacebookPosts = useMemo(() => {
+    if (activeTab !== 'community_feed') return [];
     return facebookPosts.map((post) => {
       const langCheck = classifyLanguage(post.message, activeClassifierDataset);
       const category: 'Mansaka' | 'Mixed Mansaka' | 'Not Mansaka' = langCheck.isAccepted
@@ -515,7 +533,7 @@ export function SentimentDashboardView({
         : 'Not Mansaka';
       return { post, langCheck, category };
     });
-  }, [facebookPosts, activeClassifierDataset]);
+  }, [activeTab, facebookPosts, activeClassifierDataset]);
 
   const feedCategoryCounts = useMemo(() => {
     let mansaka = 0;
@@ -776,11 +794,14 @@ export function SentimentDashboardView({
       setActiveRunId(startRes.runId);
       setActiveRunStatus(startRes.status);
 
+      let consecutivePollFailures = 0;
+
       const pollLoop = async (runId: string) => {
         pollTimerRef.current = null;
         try {
           const statusRes = await pollApifyRun(runId);
           if (!isMountedRef.current) return;
+          consecutivePollFailures = 0;
           setActiveRunStatus(statusRes.status);
 
           if (statusRes.status === 'READY' || statusRes.status === 'RUNNING') {
@@ -802,12 +823,10 @@ export function SentimentDashboardView({
               setApifyDatasets(dsRes.datasets);
               setApifyRuns(dsRes.runs);
             }
-            setSuccessMessage(
-              `Apify actor completed with ${posts.length} post${posts.length === 1 ? '' : 's'}.`
+            showTempSuccess(
+              `Apify actor completed with ${posts.length} post${posts.length === 1 ? '' : 's'}.`,
+              5000
             );
-            setTimeout(() => {
-              if (isMountedRef.current) setSuccessMessage(null);
-            }, 5000);
           } else if (statusRes.status === 'ABORTED') {
             setApifyStatusMsg('Apify actor run was aborted.');
           } else {
@@ -817,6 +836,13 @@ export function SentimentDashboardView({
           }
         } catch (pollErr) {
           if (!isMountedRef.current) return;
+          consecutivePollFailures += 1;
+          if (consecutivePollFailures < 3) {
+            pollTimerRef.current = window.setTimeout(() => {
+              void pollLoop(runId);
+            }, 2500 * consecutivePollFailures);
+            return;
+          }
           setError(pollErr instanceof Error ? pollErr.message : 'Failed while checking Apify run status.');
         } finally {
           if (isMountedRef.current && pollTimerRef.current === null) {
@@ -840,7 +866,19 @@ export function SentimentDashboardView({
   };
 
   useEffect(() => {
-    if (apifyEnabled) {
+    if (!apifyEnabled) {
+      apifyLoadedRef.current = false;
+      setFacebookPosts([]);
+      setApifyDatasets([]);
+      setApifyRuns([]);
+      setApifyStatusMsg(null);
+      setApifyConfigured(false);
+      setApifyConfigChecked(false);
+      return;
+    }
+
+    if (activeTab === 'community_feed' && !apifyLoadedRef.current) {
+      apifyLoadedRef.current = true;
       fetchApifyConfigStatus()
         .then((cfg) => {
           if (!isMountedRef.current) return;
@@ -851,15 +889,8 @@ export function SentimentDashboardView({
           // Handled by loadCachedApifyFeed error banner if backend is unreachable
         });
       void loadCachedApifyFeed(apifyMode, selectedApifyDataset);
-    } else {
-      setFacebookPosts([]);
-      setApifyDatasets([]);
-      setApifyRuns([]);
-      setApifyStatusMsg(null);
-      setApifyConfigured(false);
-      setApifyConfigChecked(false);
     }
-  }, [apifyEnabled]);
+  }, [apifyEnabled, activeTab]);
 
   const loggedPostSignatures = useMemo(() => {
     const set = new Set<string>();
@@ -1017,7 +1048,7 @@ export function SentimentDashboardView({
         if (res.length > 0) {
           const active = res.find((d) => d.datasetId === selectedDatasetId) ?? res[0];
           setSelectedDatasetId(active.datasetId);
-          setEditingDataset(JSON.parse(JSON.stringify(active)));
+          setEditingDataset(cloneSentimentDataset(active));
         }
       })
       .catch((err) => {
@@ -1033,7 +1064,7 @@ export function SentimentDashboardView({
   useEffect(() => {
     const found = datasets.find((d) => d.datasetId === selectedDatasetId);
     if (found) {
-      setEditingDataset(JSON.parse(JSON.stringify(found)));
+      setEditingDataset(cloneSentimentDataset(found));
     }
   }, [selectedDatasetId, datasets]);
 

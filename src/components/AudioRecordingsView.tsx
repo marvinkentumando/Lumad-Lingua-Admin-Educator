@@ -140,6 +140,7 @@ export function AudioRecordingsView({
 
   const [playingPath, setPlayingPath] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const isMountedRef = useRef(true);
 
   // Upload drawer state
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -190,9 +191,12 @@ export function AudioRecordingsView({
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     void loadAll(false);
     return () => {
+      isMountedRef.current = false;
       audioRef.current?.pause();
+      audioRef.current = null;
     };
   }, [loadAll]);
 
@@ -307,6 +311,17 @@ export function AudioRecordingsView({
     [metadataMap, wordLinksByPath]
   );
 
+  const speakerInfoByPath = useMemo(() => {
+    const map = new Map<
+      string,
+      { speakerName: string; dialect: string; durationSeconds?: number; notes: string }
+    >();
+    for (const item of combinedRecordings) {
+      map.set(item.assetPath, getEffectiveSpeakerInfo(item.assetPath));
+    }
+    return map;
+  }, [combinedRecordings, getEffectiveSpeakerInfo]);
+
   const summary = useMemo(() => {
     let activeCount = 0;
     let archivedCount = 0;
@@ -323,8 +338,8 @@ export function AudioRecordingsView({
       const actLinks = activityLinksByPath.get(item.assetPath)?.length ?? 0;
       if (wordLinks > 0 || actLinks > 0) linkedCount += 1;
 
-      const info = getEffectiveSpeakerInfo(item.assetPath);
-      if (info.speakerName || info.dialect) withSpeakerCount += 1;
+      const info = speakerInfoByPath.get(item.assetPath);
+      if (info && (info.speakerName || info.dialect)) withSpeakerCount += 1;
     }
 
     return {
@@ -335,7 +350,7 @@ export function AudioRecordingsView({
       withSpeakerCount,
       totalBytes,
     };
-  }, [combinedRecordings, wordLinksByPath, activityLinksByPath, getEffectiveSpeakerInfo]);
+  }, [combinedRecordings, wordLinksByPath, activityLinksByPath, speakerInfoByPath]);
 
   const filteredRecordings = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -345,7 +360,12 @@ export function AudioRecordingsView({
 
       const wordLinks = wordLinksByPath.get(item.assetPath) ?? [];
       const actLinks = activityLinksByPath.get(item.assetPath) ?? [];
-      const info = getEffectiveSpeakerInfo(item.assetPath);
+      const info = speakerInfoByPath.get(item.assetPath) ?? {
+        speakerName: '',
+        dialect: '',
+        durationSeconds: undefined,
+        notes: '',
+      };
 
       if (assignmentFilter === 'linked' && wordLinks.length === 0 && actLinks.length === 0) {
         return false;
@@ -388,7 +408,7 @@ export function AudioRecordingsView({
     search,
     wordLinksByPath,
     activityLinksByPath,
-    getEffectiveSpeakerInfo,
+    speakerInfoByPath,
   ]);
 
   const groupedFolders = useMemo(() => {
@@ -484,10 +504,12 @@ export function AudioRecordingsView({
     audioRef.current = audio;
     setPlayingPath(item.assetPath);
     audio.onloadedmetadata = () => {
+      if (!isMountedRef.current || audioRef.current !== audio) return;
+      const currentInfo = speakerInfoByPath.get(item.assetPath) ?? getEffectiveSpeakerInfo(item.assetPath);
       if (
         Number.isFinite(audio.duration) &&
         audio.duration > 0 &&
-        getEffectiveSpeakerInfo(item.assetPath).durationSeconds === undefined
+        currentInfo.durationSeconds === undefined
       ) {
         const rounded = Math.round(audio.duration * 10) / 10;
         const existing = metadataMap[item.assetPath];
@@ -500,17 +522,27 @@ export function AudioRecordingsView({
           isArchived: item.isArchived,
           createdAt: existing?.createdAt,
         }).then(({ record }) => {
-          setMetadataMap((prev) => ({ ...prev, [item.assetPath]: record }));
+          if (isMountedRef.current) {
+            setMetadataMap((prev) => ({ ...prev, [item.assetPath]: record }));
+          }
         });
       }
     };
-    audio.onended = () => setPlayingPath(null);
+    audio.onended = () => {
+      if (isMountedRef.current && audioRef.current === audio) {
+        setPlayingPath(null);
+      }
+    };
     audio.onerror = () => {
-      setPlayingPath(null);
-      setActionError(`Unable to play audio file "${item.fileName}".`);
+      if (isMountedRef.current && audioRef.current === audio) {
+        setPlayingPath(null);
+        setActionError(`Unable to play audio file "${item.fileName}".`);
+      }
     };
     void audio.play().catch(() => {
-      setPlayingPath(null);
+      if (isMountedRef.current && audioRef.current === audio) {
+        setPlayingPath(null);
+      }
     });
   };
 
@@ -1268,7 +1300,8 @@ export function AudioRecordingsView({
         const renderRecordingRow = (item: SupabaseAudioObject) => {
           const isPlaying = playingPath === item.assetPath;
           const isBusy = busyPath === item.assetPath;
-          const info = getEffectiveSpeakerInfo(item.assetPath);
+          const info =
+            speakerInfoByPath.get(item.assetPath) ?? getEffectiveSpeakerInfo(item.assetPath);
           const wordLinks = wordLinksByPath.get(item.assetPath) ?? [];
           const actLinks = activityLinksByPath.get(item.assetPath) ?? [];
 

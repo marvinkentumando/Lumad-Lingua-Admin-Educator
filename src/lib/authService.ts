@@ -123,29 +123,6 @@ export async function requestBrandedEmailVerification(options?: {
   };
 }
 
-export async function triggerCronNotifications(): Promise<{
-  triggered: number;
-  notifications: AppNotification[];
-}> {
-  const idToken = await getBearerToken();
-  const res = await fetch('/api/cron/notifications', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${idToken}` },
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    triggered?: number;
-    notifications?: AppNotification[];
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(data.error || `Failed to run scheduled notification check (${res.status}).`);
-  }
-  return {
-    triggered: Number(data.triggered ?? 0),
-    notifications: Array.isArray(data.notifications) ? data.notifications : [],
-  };
-}
-
 export async function completeFirstLoginServer(options?: {
   verifyOnly?: boolean;
   fromPasswordReset?: boolean;
@@ -209,11 +186,15 @@ export function subscribeNotificationStream(
   const controller = new AbortController();
   let stopped = false;
   let retryTimer: number | null = null;
+  let consecutiveFailures = 0;
+  let consecutiveAuthRejects = 0;
+  let forceTokenRefresh = false;
 
   const connect = async () => {
     if (stopped || !auth.currentUser) return;
     try {
-      const idToken = await auth.currentUser.getIdToken();
+      const idToken = await auth.currentUser.getIdToken(forceTokenRefresh);
+      forceTokenRefresh = false;
       const res = await fetch('/api/notifications/stream', {
         headers: {
           Authorization: `Bearer ${idToken}`,
@@ -224,9 +205,18 @@ export function subscribeNotificationStream(
 
       if (!res.ok || !res.body) {
         onStatusChange?.(false);
-        return;
+        if (res.status === 401 || res.status === 403) {
+          consecutiveAuthRejects += 1;
+          forceTokenRefresh = res.status === 401;
+          if (consecutiveAuthRejects >= 5) {
+            return;
+          }
+        }
+        throw new Error(`Notification stream unavailable (${res.status})`);
       }
 
+      consecutiveFailures = 0;
+      consecutiveAuthRejects = 0;
       onStatusChange?.(true);
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -261,12 +251,14 @@ export function subscribeNotificationStream(
       }
     } catch {
       onStatusChange?.(false);
+      consecutiveFailures += 1;
     }
 
-    if (!stopped) {
+    if (!stopped && auth.currentUser) {
+      const backoffMs = Math.min(60_000, 5_000 * Math.pow(2, Math.min(4, Math.max(0, consecutiveFailures - 1))));
       retryTimer = window.setTimeout(() => {
         void connect();
-      }, 10_000);
+      }, backoffMs);
     }
   };
 

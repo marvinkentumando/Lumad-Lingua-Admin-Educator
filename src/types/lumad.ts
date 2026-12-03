@@ -114,14 +114,6 @@ export interface AudioRecordingMetadata {
   updatedAt?: string;
 }
 
-export interface Achievement {
-  achievementId: string;
-  title: string;
-  description: string;
-  iconName: string;
-  xpRequirement: number;
-}
-
 export interface UserProgress {
   userId: string;
   lessonStars: Record<string, number>;
@@ -149,7 +141,6 @@ export interface LumadDatabase {
   lessons: Lesson[];
   learning_activities: LearningActivity[];
   vocabulary: VocabularyEntry[];
-  achievements: Achievement[];
   user_progress: UserProgress[];
   classrooms: Classroom[];
 }
@@ -193,7 +184,6 @@ export type NavSection =
   | 'learning_activities'
   | 'vocabulary'
   | 'audio_recordings'
-  | 'achievements'
   | 'classrooms'
   | 'system_settings'
   | 'sentiment_dashboard'
