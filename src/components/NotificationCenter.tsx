@@ -3,8 +3,6 @@ import {
   Bell,
   BookOpen,
   CheckCheck,
-  Mail,
-  MailOpen,
   ShieldCheck,
   SlidersHorizontal,
   Smile,
@@ -57,7 +55,6 @@ export function NotificationCenter({
   currentUserId,
   syncNotice,
   onMarkRead,
-  onMarkUnread,
   onMarkAllRead,
   onNavigate,
 }: NotificationCenterProps) {
@@ -229,37 +226,14 @@ export function NotificationCenter({
                       </div>
                     </button>
 
-                    <div className="flex shrink-0 flex-col items-end gap-1.5 pt-0.5">
-                      {isUnread && (
+                    {isUnread && (
+                      <div className="flex shrink-0 flex-col items-end pt-1.5">
                         <span
                           className="h-2 w-2 rounded-full bg-terracotta"
                           aria-label="Unread"
                         />
-                      )}
-                      {isUnread ? (
-                        <button
-                          type="button"
-                          onClick={() => onMarkRead(item.id)}
-                          title="Mark as read"
-                          aria-label={`Mark "${item.title}" as read`}
-                          className="rounded-[8px] p-1 text-cream-text3 hover:bg-forest-500/10 hover:text-forest-700"
-                        >
-                          <MailOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      ) : (
-                        onMarkUnread && (
-                          <button
-                            type="button"
-                            onClick={() => onMarkUnread(item.id)}
-                            title="Mark as unread"
-                            aria-label={`Mark "${item.title}" as unread`}
-                            className="rounded-[8px] p-1 text-cream-text3 hover:bg-gold-500/15 hover:text-gold-800"
-                          >
-                            <Mail className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        )
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 );
               })
