@@ -60,6 +60,67 @@ export function validateStrongPassword(password: string): string | null {
   return null;
 }
 
+type ActionValidationOutcome =
+  | { status: 'success'; verifiedEmail?: string }
+  | { status: 'ready'; targetEmail: string };
+
+const INFLIGHT_OR_DONE_ACTIONS = new Map<string, Promise<ActionValidationOutcome>>();
+
+function runAuthActionOnce(action: PendingAuthAction): Promise<ActionValidationOutcome> {
+  const key = `${action.mode}:${action.oobCode}`;
+  const existing = INFLIGHT_OR_DONE_ACTIONS.get(key);
+  if (existing) {
+    return existing;
+  }
+
+  const runPromise = (async (): Promise<ActionValidationOutcome> => {
+    const withTimeout = <T,>(promise: Promise<T>): Promise<T> =>
+      Promise.race([
+        promise,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                new Error(
+                  'Validation timed out. Please check your internet connection and request a new link.'
+                )
+              ),
+            15000
+          )
+        ),
+      ]);
+
+    if (action.mode === 'verifyEmail' || action.mode === 'recoverEmail') {
+      await withTimeout(applyActionCode(auth, action.oobCode));
+      let verifiedEmail: string | undefined;
+      if (auth.currentUser) {
+        await auth.currentUser.reload().catch(() => {});
+        await auth.currentUser.getIdToken(true).catch(() => {});
+        verifiedEmail = auth.currentUser.email ?? undefined;
+      }
+      return { status: 'success', verifiedEmail };
+    }
+
+    const email = await withTimeout(verifyPasswordResetCode(auth, action.oobCode));
+    return { status: 'ready', targetEmail: email };
+  })();
+
+  // Allow retry if a transient timeout/network error happened; keep single-use outcomes cached
+  const tracked = runPromise.catch((err) => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    if (!code.startsWith('auth/')) {
+      INFLIGHT_OR_DONE_ACTIONS.delete(key);
+    }
+    throw err;
+  });
+
+  INFLIGHT_OR_DONE_ACTIONS.set(key, tracked);
+  return tracked;
+}
+
 export function AuthActionView({
   action,
   onVerified,
@@ -74,51 +135,41 @@ export function AuthActionView({
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const processedKeyRef = useRef<string | null>(null);
+  const onVerifiedRef = useRef(onVerified);
+  onVerifiedRef.current = onVerified;
+  const notifiedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const key = `${action.mode}:${action.oobCode}`;
-    if (processedKeyRef.current === key) return;
-    processedKeyRef.current = key;
-
     let cancelled = false;
+    const key = `${action.mode}:${action.oobCode}`;
 
-    const run = async () => {
-      setStatus('loading');
-      setErrorMessage(null);
-      try {
-        if (action.mode === 'verifyEmail' || action.mode === 'recoverEmail') {
-          await applyActionCode(auth, action.oobCode);
-          let verifiedEmail: string | undefined;
-          if (auth.currentUser) {
-            await auth.currentUser.reload();
-            await auth.currentUser.getIdToken(true);
-            verifiedEmail = auth.currentUser.email ?? undefined;
-          }
-          if (cancelled) return;
+    setStatus('loading');
+    setErrorMessage(null);
+
+    runAuthActionOnce(action)
+      .then((outcome) => {
+        if (cancelled) return;
+        if (outcome.status === 'success') {
           setStatus('success');
-          onVerified?.(verifiedEmail);
+          if (notifiedKeyRef.current !== key) {
+            notifiedKeyRef.current = key;
+            onVerifiedRef.current?.(outcome.verifiedEmail);
+          }
           return;
         }
-
-        if (action.mode === 'resetPassword') {
-          const email = await verifyPasswordResetCode(auth, action.oobCode);
-          if (cancelled) return;
-          setTargetEmail(email);
-          setStatus('ready');
-        }
-      } catch (err) {
+        setTargetEmail(outcome.targetEmail);
+        setStatus('ready');
+      })
+      .catch((err) => {
         if (cancelled) return;
         setErrorMessage(formatActionError(err));
         setStatus('error');
-      }
-    };
+      });
 
-    void run();
     return () => {
       cancelled = true;
     };
-  }, [action.mode, action.oobCode, onVerified]);
+  }, [action.mode, action.oobCode]);
 
   const handleResetSubmit = async (e: FormEvent) => {
     e.preventDefault();
