@@ -13,6 +13,8 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
+  Timestamp,
   updateDoc,
   writeBatch,
   type DocumentData,
@@ -2788,11 +2790,41 @@ export function subscribeToAuditLogs(
   );
 }
 
-export async function fetchAuditLogs(): Promise<AuditLogEntry[]> {
+export async function fetchAuditLogs(pageSize = 100): Promise<AuditLogEntry[]> {
   try {
-    const q = query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(100));
+    const q = query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(pageSize));
     const snap = await getDocs(q);
     return snap.docs.map((d) => mapAuditLogDoc(d.id, d.data()));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'audit_logs');
+  }
+}
+
+export async function fetchAuditLogsPage(options?: {
+  pageSize?: number;
+  cursorIso?: string;
+}): Promise<{ entries: AuditLogEntry[]; hasMore: boolean; nextCursorIso?: string }> {
+  const pageSize = Math.max(1, Math.min(250, options?.pageSize ?? 100));
+  try {
+    const baseConstraints = [orderBy('createdAt', 'desc') as ReturnType<typeof orderBy>];
+    const q = options?.cursorIso
+      ? query(
+          collection(db, 'audit_logs'),
+          ...baseConstraints,
+          startAfter(Timestamp.fromDate(new Date(options.cursorIso))),
+          limit(pageSize + 1)
+        )
+      : query(collection(db, 'audit_logs'), ...baseConstraints, limit(pageSize + 1));
+
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const entries = docs.map((d) => mapAuditLogDoc(d.id, d.data()));
+    return {
+      entries,
+      hasMore,
+      nextCursorIso: entries.length > 0 ? entries[entries.length - 1].createdAt : undefined,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'audit_logs');
   }

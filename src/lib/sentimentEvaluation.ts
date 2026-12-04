@@ -59,6 +59,18 @@ function escapeRegExp(str: string): string {
 
 const KEYWORD_PATTERN_CACHE = new Map<string, RegExp | null>();
 
+interface CompiledKeywordIndex {
+  length: number;
+  first: string | undefined;
+  last: string | undefined;
+  singleWordWeights: Map<string, number>;
+  complexOrPhraseTerms: string[];
+}
+
+const KEYWORD_INDEX_CACHE = new WeakMap<readonly string[], CompiledKeywordIndex>();
+const SIMPLE_WORD_RE = /^[\p{L}\p{N}_]+$/u;
+const TEXT_TOKEN_RE = /[\p{L}\p{N}_]+/gu;
+
 function getKeywordPattern(keyword: string): RegExp | null {
   const key = keyword.toLowerCase();
   const cached = KEYWORD_PATTERN_CACHE.get(key);
@@ -75,13 +87,84 @@ function getKeywordPattern(keyword: string): RegExp | null {
   return compiled;
 }
 
-export function countKeywordMatches(text: string, keywords: string[] | undefined): number {
-  if (!keywords || keywords.length === 0 || !text.trim()) return 0;
-  let score = 0;
-  const lower = text.toLowerCase();
+function getCompiledKeywordIndex(keywords: readonly string[]): CompiledKeywordIndex {
+  const first = keywords[0];
+  const last = keywords.length > 0 ? keywords[keywords.length - 1] : undefined;
+  const cached = KEYWORD_INDEX_CACHE.get(keywords);
+  if (
+    cached &&
+    cached.length === keywords.length &&
+    cached.first === first &&
+    cached.last === last
+  ) {
+    return cached;
+  }
+
+  const singleWordWeights = new Map<string, number>();
+  const complexOrPhraseTerms: string[] = [];
+
   for (const rawKw of keywords) {
     const kw = rawKw.trim();
     if (!kw) continue;
+    const lowerKw = kw.toLowerCase();
+    if (SIMPLE_WORD_RE.test(lowerKw)) {
+      singleWordWeights.set(lowerKw, (singleWordWeights.get(lowerKw) ?? 0) + 1);
+    } else {
+      complexOrPhraseTerms.push(kw);
+    }
+  }
+
+  const built: CompiledKeywordIndex = {
+    length: keywords.length,
+    first,
+    last,
+    singleWordWeights,
+    complexOrPhraseTerms,
+  };
+  KEYWORD_INDEX_CACHE.set(keywords, built);
+  return built;
+}
+
+function buildTextTokenFrequency(text: string): Map<string, number> {
+  const freq = new Map<string, number>();
+  const matches = text.toLowerCase().match(TEXT_TOKEN_RE);
+  if (!matches) return freq;
+  for (const token of matches) {
+    freq.set(token, (freq.get(token) ?? 0) + 1);
+  }
+  return freq;
+}
+
+function countKeywordMatchesWithTokens(
+  text: string,
+  lowerText: string,
+  tokenFreq: Map<string, number>,
+  keywords: string[] | undefined
+): number {
+  if (!keywords || keywords.length === 0 || !text.trim()) return 0;
+  const index = getCompiledKeywordIndex(keywords);
+  let score = 0;
+
+  if (index.singleWordWeights.size > 0 && tokenFreq.size > 0) {
+    // Iterate whichever map is smaller so both large lexicons and long texts stay fast
+    if (tokenFreq.size <= index.singleWordWeights.size) {
+      for (const [token, count] of tokenFreq) {
+        const weight = index.singleWordWeights.get(token);
+        if (weight !== undefined) {
+          score += count * weight;
+        }
+      }
+    } else {
+      for (const [word, weight] of index.singleWordWeights) {
+        const count = tokenFreq.get(word);
+        if (count !== undefined) {
+          score += count * weight;
+        }
+      }
+    }
+  }
+
+  for (const kw of index.complexOrPhraseTerms) {
     const pattern = getKeywordPattern(kw);
     if (pattern) {
       pattern.lastIndex = 0;
@@ -89,11 +172,19 @@ export function countKeywordMatches(text: string, keywords: string[] | undefined
       if (matches && matches.length > 0) {
         score += kw.includes(' ') ? matches.length * 1.5 : matches.length;
       }
-    } else if (lower.includes(kw.toLowerCase())) {
+    } else if (lowerText.includes(kw.toLowerCase())) {
       score += 1;
     }
   }
+
   return score;
+}
+
+export function countKeywordMatches(text: string, keywords: string[] | undefined): number {
+  if (!keywords || keywords.length === 0 || !text.trim()) return 0;
+  const lowerText = text.toLowerCase();
+  const tokenFreq = buildTextTokenFrequency(lowerText);
+  return countKeywordMatchesWithTokens(text, lowerText, tokenFreq, keywords);
 }
 
 const NEGATION_TOKENS = new Set([
@@ -122,13 +213,44 @@ const INTENSIFIER_TOKENS = new Set([
   'sobra',
 ]);
 
+interface NormalizedKeywordSetEntry {
+  length: number;
+  first: string | undefined;
+  last: string | undefined;
+  singleWords: Set<string>;
+  phrases: string[];
+}
+
+const EMPTY_KEYWORD_SET: NormalizedKeywordSetEntry = {
+  length: 0,
+  first: undefined,
+  last: undefined,
+  singleWords: new Set<string>(),
+  phrases: [],
+};
+
+const NORMALIZED_KEYWORD_SET_CACHE = new WeakMap<readonly string[], NormalizedKeywordSetEntry>();
+
 function normalizeKeywordSet(keywords: string[] | undefined): {
   singleWords: Set<string>;
   phrases: string[];
 } {
+  if (!keywords || keywords.length === 0) return EMPTY_KEYWORD_SET;
+  const first = keywords[0];
+  const last = keywords[keywords.length - 1];
+  const cached = NORMALIZED_KEYWORD_SET_CACHE.get(keywords);
+  if (
+    cached &&
+    cached.length === keywords.length &&
+    cached.first === first &&
+    cached.last === last
+  ) {
+    return cached;
+  }
+
   const singleWords = new Set<string>();
   const phrases: string[] = [];
-  for (const raw of keywords ?? []) {
+  for (const raw of keywords) {
     const kw = raw.trim().toLowerCase();
     if (!kw) continue;
     if (kw.includes(' ')) {
@@ -137,7 +259,15 @@ function normalizeKeywordSet(keywords: string[] | undefined): {
       singleWords.add(kw);
     }
   }
-  return { singleWords, phrases };
+  const entry: NormalizedKeywordSetEntry = {
+    length: keywords.length,
+    first,
+    last,
+    singleWords,
+    phrases,
+  };
+  NORMALIZED_KEYWORD_SET_CACHE.set(keywords, entry);
+  return entry;
 }
 
 function extractContextualSentimentFeatures(
@@ -229,9 +359,28 @@ export function classifySentimentText(
   dataset: SentimentDataset | undefined,
   model: SentimentAnalysisModel
 ): { detected: SentimentType; confidence: number } {
-  const posScore = countKeywordMatches(text, dataset?.keywordsPositive);
-  const negScore = countKeywordMatches(text, dataset?.keywordsNegative);
-  const neuScore = countKeywordMatches(text, dataset?.keywordsNeutral);
+  const hasText = Boolean(text.trim());
+  const lowerText = hasText ? text.toLowerCase() : '';
+  const tokenFreq = hasText ? buildTextTokenFrequency(lowerText) : new Map<string, number>();
+
+  const posScore = countKeywordMatchesWithTokens(
+    text,
+    lowerText,
+    tokenFreq,
+    dataset?.keywordsPositive
+  );
+  const negScore = countKeywordMatchesWithTokens(
+    text,
+    lowerText,
+    tokenFreq,
+    dataset?.keywordsNegative
+  );
+  const neuScore = countKeywordMatchesWithTokens(
+    text,
+    lowerText,
+    tokenFreq,
+    dataset?.keywordsNeutral
+  );
 
   if (model === 'naive_bayes') {
     // Multinomial log-likelihood with Laplace smoothing (alpha = 1)

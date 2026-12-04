@@ -190,14 +190,20 @@ export async function fetchSupabaseAudioInventory(
       const allObjects: SupabaseAudioObject[] = [];
       const visitedPrefixes = new Set<string>();
       const queue: string[] = [''];
+      let queueHead = 0;
       const MAX_DIRS = 1200;
       const BATCH_SIZE = 15;
 
       // Breadth-first scan from bucket root so every folder (dataset/, custom top-level, nested, archived/) is discovered
-      while (queue.length > 0 && visitedPrefixes.size < MAX_DIRS) {
+      while (queueHead < queue.length && visitedPrefixes.size < MAX_DIRS) {
         const batch: string[] = [];
-        while (queue.length > 0 && batch.length < BATCH_SIZE && visitedPrefixes.size + batch.length < MAX_DIRS) {
-          const nextPrefix = queue.shift()!;
+        while (
+          queueHead < queue.length &&
+          batch.length < BATCH_SIZE &&
+          visitedPrefixes.size + batch.length < MAX_DIRS
+        ) {
+          const nextPrefix = queue[queueHead];
+          queueHead += 1;
           if (!visitedPrefixes.has(nextPrefix)) {
             visitedPrefixes.add(nextPrefix);
             batch.push(nextPrefix);

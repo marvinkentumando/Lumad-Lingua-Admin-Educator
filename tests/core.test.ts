@@ -24,6 +24,7 @@ import { resolveSupabaseAudioUrl } from '../src/lib/supabaseStorage.ts';
 import {
   calculateModelEvaluation,
   classifySentimentText,
+  countKeywordMatches,
   DEFAULT_MANSAKA_BENCHMARKS,
   formatAlgorithmName,
   matchesAlgorithm,
@@ -744,6 +745,17 @@ test('getRecentAuditLogs returns up to 5 newest audit log events sorted descendi
     ['log_7', 'log_6', 'log_5', 'log_4', 'log_3']
   );
   assert.deepEqual(getRecentAuditLogs([], 5), []);
+});
+
+test('countKeywordMatches scores single words, multi-word phrases, hyphenated terms, and word boundaries accurately', () => {
+  const keywords = ['maayo', 'madayaw', 'matin-aw', 'way labot'];
+  // Single word matches respect boundaries ('maayong' should not match 'maayo')
+  assert.equal(countKeywordMatches('Maayo, maayo gayed! Maayong allaw.', keywords), 2);
+  // Multi-word phrases receive 1.5x weight and hyphenated compounds match cleanly
+  assert.equal(countKeywordMatches('Matin-aw yang tubig, way labot sa samok.', keywords), 2.5);
+  // Empty text or missing keywords returns 0
+  assert.equal(countKeywordMatches('   ', keywords), 0);
+  assert.equal(countKeywordMatches('Maayo allaw', undefined), 0);
 });
 
 
