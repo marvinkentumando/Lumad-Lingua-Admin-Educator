@@ -649,6 +649,10 @@ function mapClassroomDoc(id: string, data: DocumentData): Classroom {
     classId: id,
     name: normalizeString(data.name, 'Untitled Classroom'),
     schoolOrCenter: normalizeString(data.schoolOrCenter),
+    schoolYear:
+      typeof data.schoolYear === 'string' && data.schoolYear.trim()
+        ? data.schoolYear.trim()
+        : undefined,
     joinCode: normalizeString(data.joinCode),
     educatorEmail: normalizeString(data.educatorEmail),
     educatorUid: typeof data.educatorUid === 'string' ? data.educatorUid : undefined,

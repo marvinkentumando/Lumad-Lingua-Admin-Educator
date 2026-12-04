@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Calendar,
   Check,
   Copy,
   Download,
@@ -44,6 +45,25 @@ function generateJoinCode(name: string): string {
   return `${prefix || 'LUMAD'}-${rand}`;
 }
 
+function getDefaultSchoolYear(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth(); // 0-indexed; June (5) onward starts upcoming SY
+  const startYear = month >= 5 ? year : year - 1;
+  return `${startYear}-${startYear + 1}`;
+}
+
+function getSuggestedSchoolYears(): string[] {
+  const now = new Date();
+  const base = now.getFullYear() - 1;
+  return [
+    `${base}-${base + 1}`,
+    `${base + 1}-${base + 2}`,
+    `${base + 2}-${base + 3}`,
+    `${base + 3}-${base + 4}`,
+  ];
+}
+
 export function EducatorClassroomsView({
   classrooms,
   users,
@@ -60,6 +80,7 @@ export function EducatorClassroomsView({
   onNotify,
 }: EducatorClassroomsViewProps) {
   const [search, setSearch] = useState('');
+  const [schoolYearFilter, setSchoolYearFilter] = useState<string>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [rosterClassId, setRosterClassId] = useState<string | null>(null);
   const [editingClass, setEditingClass] = useState<Classroom | null>(null);
@@ -89,6 +110,7 @@ export function EducatorClassroomsView({
     classId: '',
     name: '',
     schoolOrCenter: '',
+    schoolYear: '',
     joinCode: '',
     educatorEmail: currentUserEmail ?? '',
     educatorUid: currentUserUid ?? undefined,
@@ -107,19 +129,41 @@ export function EducatorClassroomsView({
     });
   }, [classrooms, restrictToOwned, currentUserUid, currentUserEmail]);
 
+  const availableSchoolYears = useMemo(() => {
+    const years = new Set<string>();
+    for (const c of ownedClassrooms) {
+      const sy = (c.schoolYear ?? '').trim();
+      if (sy) years.add(sy);
+    }
+    return Array.from(years).sort((a, b) => b.localeCompare(a));
+  }, [ownedClassrooms]);
+
+  const hasUnassignedSchoolYear = useMemo(
+    () => ownedClassrooms.some((c) => !(c.schoolYear ?? '').trim()),
+    [ownedClassrooms]
+  );
+
+  const suggestedSchoolYears = useMemo(() => getSuggestedSchoolYears(), []);
+
   const filteredClassrooms = useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...ownedClassrooms]
       .sort((a, b) => a.name.localeCompare(b.name))
       .filter((c) => {
+        const sy = (c.schoolYear ?? '').trim();
+        if (schoolYearFilter === '__unassigned__' && sy) return false;
+        if (schoolYearFilter !== 'all' && schoolYearFilter !== '__unassigned__' && sy !== schoolYearFilter) {
+          return false;
+        }
         if (!q) return true;
         return (
           c.name.toLowerCase().includes(q) ||
           c.schoolOrCenter.toLowerCase().includes(q) ||
+          sy.toLowerCase().includes(q) ||
           c.joinCode.toLowerCase().includes(q)
         );
       });
-  }, [ownedClassrooms, search]);
+  }, [ownedClassrooms, schoolYearFilter, search]);
 
   const activeRosterClass = useMemo(
     () => ownedClassrooms.find((c) => c.classId === rosterClassId) ?? null,
@@ -134,6 +178,7 @@ export function EducatorClassroomsView({
       classId: `class_${Date.now().toString(36)}`,
       name: '',
       schoolOrCenter: '',
+      schoolYear: getDefaultSchoolYear(),
       joinCode: generateJoinCode('MANSAKA'),
       educatorEmail: currentUserEmail ?? '',
       educatorUid: currentUserUid ?? undefined,
@@ -150,6 +195,7 @@ export function EducatorClassroomsView({
     setStudentSearch('');
     setFormState({
       ...classroom,
+      schoolYear: classroom.schoolYear ?? '',
       studentIds: [...classroom.studentIds],
       assignedUnitIds: [...classroom.assignedUnitIds],
       notes: classroom.notes ?? '',
@@ -204,6 +250,7 @@ export function EducatorClassroomsView({
         classId: formState.classId.trim(),
         name: formState.name.trim(),
         schoolOrCenter: formState.schoolOrCenter.trim() || 'Community Learning Center',
+        schoolYear: (formState.schoolYear ?? '').trim(),
         joinCode: (formState.joinCode.trim() || generateJoinCode(formState.name)).toUpperCase(),
         educatorEmail: formState.educatorEmail.trim() || currentUserEmail || '',
         ...(formState.educatorUid ? { educatorUid: formState.educatorUid } : {}),
@@ -288,13 +335,15 @@ export function EducatorClassroomsView({
       .filter((u): u is LearnerUser => Boolean(u));
 
     const lines = [
-      'Student Name,Level,Total XP,Streak Days,Lessons Completed,Total Lessons,Overall Mastery %,Status',
+      'Classroom,School Year,Student Name,Level,Total XP,Streak Days,Lessons Completed,Total Lessons,Overall Mastery %,Status',
       ...enrolled.map((student) => {
         const prog = progressMap.get(student.userId);
         const mastery = prog?.overallMasteryPercentage ?? 0;
         const completed = prog?.totalLessonsCompleted ?? 0;
         const needsSupport = mastery < 50 || student.streakDays === 0;
         return toCsvRow([
+          classroom.name,
+          classroom.schoolYear ?? '',
           student.name,
           student.level,
           student.totalXp,
@@ -340,20 +389,41 @@ export function EducatorClassroomsView({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="relative w-full sm:flex-1 sm:max-w-sm sm:min-w-[220px]">
-          <Search
-            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search classes by name, school, or code..."
-            className="brand-input w-full py-2 pl-10 pr-3 text-sm"
-            aria-label="Search classrooms"
-          />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-1 flex-wrap items-center gap-3 min-w-[220px]">
+          <div className="relative w-full sm:flex-1 sm:max-w-sm sm:min-w-[220px]">
+            <Search
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search classes by name, school, SY, or code..."
+              className="brand-input w-full py-2 pl-10 pr-3 text-sm"
+              aria-label="Search classrooms"
+            />
+          </div>
+
+          {availableSchoolYears.length > 0 && (
+            <select
+              value={schoolYearFilter}
+              onChange={(e) => setSchoolYearFilter(e.target.value)}
+              aria-label="Filter classrooms by school year"
+              className="brand-input w-full px-3.5 py-2 text-sm font-medium sm:w-auto"
+            >
+              <option value="all">All School Years</option>
+              {availableSchoolYears.map((sy) => (
+                <option key={sy} value={sy}>
+                  SY {sy}
+                </option>
+              ))}
+              {hasUnassignedSchoolYear && (
+                <option value="__unassigned__">No School Year</option>
+              )}
+            </select>
+          )}
         </div>
 
         <button
@@ -369,17 +439,28 @@ export function EducatorClassroomsView({
       {filteredClassrooms.length === 0 ? (
         <div className="brand-card px-6 py-12 text-center">
           <p className="text-sm text-cream-text2">
-            {classrooms.length === 0
+            {ownedClassrooms.length === 0
               ? 'No classrooms or learning cohorts created yet.'
-              : 'No classrooms match your search.'}
+              : 'No classrooms match your search or selected school year.'}
           </p>
-          {classrooms.length === 0 && (
+          {ownedClassrooms.length === 0 ? (
             <button
               type="button"
               onClick={openCreate}
               className="brand-btn-primary mt-4 px-4 py-2 text-sm"
             >
               Create First Classroom
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setSchoolYearFilter('all');
+              }}
+              className="brand-btn-secondary mt-4 px-4 py-2 text-xs"
+            >
+              Clear Filters
             </button>
           )}
         </div>
@@ -415,8 +496,16 @@ export function EducatorClassroomsView({
                         <h3 className="font-display text-lg font-semibold text-cream-text truncate">
                           {classroom.name}
                         </h3>
-                        <p className="text-xs text-cream-text2 truncate">
-                          {classroom.schoolOrCenter || 'Community Learning Center'}
+                        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-cream-text2">
+                          <span className="truncate">
+                            {classroom.schoolOrCenter || 'Community Learning Center'}
+                          </span>
+                          {classroom.schoolYear && (
+                            <span className="inline-flex shrink-0 items-center gap-1 font-mono font-semibold text-forest-700">
+                              <Calendar className="h-3 w-3 text-forest-500" aria-hidden="true" />
+                              <span>SY {classroom.schoolYear}</span>
+                            </span>
+                          )}
                         </p>
                       </div>
                     </div>
@@ -521,7 +610,7 @@ export function EducatorClassroomsView({
         title={activeRosterClass ? activeRosterClass.name : 'Class Roster'}
         subtitle={
           activeRosterClass
-            ? `${activeRosterClass.schoolOrCenter} · Code: ${activeRosterClass.joinCode}`
+            ? `${activeRosterClass.schoolOrCenter}${activeRosterClass.schoolYear ? ` · SY ${activeRosterClass.schoolYear}` : ''} · Code: ${activeRosterClass.joinCode}`
             : undefined
         }
         copyId={activeRosterClass?.joinCode}
@@ -839,19 +928,41 @@ export function EducatorClassroomsView({
             </div>
 
             <div>
-              <label htmlFor="class-educator" className="block text-xs font-bold text-cream-text">
-                Lead Educator Email
+              <label htmlFor="class-school-year" className="block text-xs font-bold text-cream-text">
+                School Year
               </label>
               <input
-                id="class-educator"
-                type="email"
-                value={formState.educatorEmail}
+                id="class-school-year"
+                type="text"
+                list="classroom-school-year-options"
+                value={formState.schoolYear ?? ''}
                 onChange={(e) =>
-                  setFormState((prev) => ({ ...prev, educatorEmail: e.target.value }))
+                  setFormState((prev) => ({ ...prev, schoolYear: e.target.value }))
                 }
-                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
+                placeholder={`e.g., ${getDefaultSchoolYear()}`}
+                className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
               />
+              <datalist id="classroom-school-year-options">
+                {suggestedSchoolYears.map((sy) => (
+                  <option key={sy} value={sy} />
+                ))}
+              </datalist>
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="class-educator" className="block text-xs font-bold text-cream-text">
+              Lead Educator Email
+            </label>
+            <input
+              id="class-educator"
+              type="email"
+              value={formState.educatorEmail}
+              onChange={(e) =>
+                setFormState((prev) => ({ ...prev, educatorEmail: e.target.value }))
+              }
+              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
+            />
           </div>
 
           <div>

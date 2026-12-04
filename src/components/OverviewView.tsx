@@ -279,9 +279,17 @@ export function OverviewView({
                       className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 transition-colors hover:bg-gold-50"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 text-xs text-cream-text2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-cream-text2">
                           <GraduationCap className="h-3.5 w-3.5 text-forest-500" aria-hidden="true" />
                           <span>{classroom.schoolOrCenter || 'Community Learning Center'}</span>
+                          {classroom.schoolYear && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono font-semibold text-forest-700">
+                                SY {classroom.schoolYear}
+                              </span>
+                            </>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span className="font-mono font-bold text-gold-800">
                             {classroom.joinCode}

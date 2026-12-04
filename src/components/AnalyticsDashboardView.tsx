@@ -288,7 +288,8 @@ export function AnalyticsDashboardView({
               <option value="all">All Classrooms &amp; Learners ({db.users.length})</option>
               {db.classrooms.map((c) => (
                 <option key={c.classId} value={c.classId}>
-                  {c.name} ({c.studentIds.length})
+                  {c.name}
+                  {c.schoolYear ? ` · SY ${c.schoolYear}` : ''} ({c.studentIds.length})
                 </option>
               ))}
             </select>

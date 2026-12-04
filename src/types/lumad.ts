@@ -126,6 +126,7 @@ export interface Classroom {
   classId: string;
   name: string;
   schoolOrCenter: string;
+  schoolYear?: string;
   joinCode: string;
   educatorEmail: string;
   educatorUid?: string;
