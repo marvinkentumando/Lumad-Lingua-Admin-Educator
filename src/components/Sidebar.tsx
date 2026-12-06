@@ -273,15 +273,6 @@ export function Sidebar({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setCollapsed(!collapsed)}
-            className="hidden lg:flex rounded-[12px] p-1.5 text-forest-100 hover:bg-forest-500 hover:text-gold-50 transition-colors"
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          >
-            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
             onClick={onCloseMobile}
             className="rounded-[12px] p-1.5 text-forest-100 hover:bg-forest-500 hover:text-gold-50 lg:hidden"
             aria-label="Close navigation menu"
@@ -459,6 +450,8 @@ export function Sidebar({
   return (
     <>
       <aside
+        onMouseEnter={() => setCollapsed(false)}
+        onMouseLeave={() => setCollapsed(true)}
         className={`hidden shrink-0 lg:block lg:sticky lg:top-0 lg:h-screen transition-all duration-300 ${
           collapsed ? 'lg:w-20' : 'lg:w-64'
         }`}
