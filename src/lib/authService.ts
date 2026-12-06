@@ -181,7 +181,7 @@ export async function deleteAuthUserServer(uid: string): Promise<{
 
 export function subscribeNotificationStream(
   onNotifications: (items: AppNotification[]) => void,
-  onStatusChange?: (connected: boolean) => void
+  onStatusChange?: (connected: boolean, reason?: string) => void
 ): () => void {
   const controller = new AbortController();
   let stopped = false;
@@ -209,6 +209,7 @@ export function subscribeNotificationStream(
           consecutiveAuthRejects += 1;
           forceTokenRefresh = res.status === 401;
           if (consecutiveAuthRejects >= 5) {
+            onStatusChange?.(false, 'session_expired');
             return;
           }
         }
