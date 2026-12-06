@@ -29,6 +29,10 @@ test('API health endpoint and unauthenticated /api/apify guard', async () => {
   await withTestServer(async (baseUrl) => {
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(healthRes.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+    assert.equal(healthRes.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
+    assert.equal(healthRes.headers.get('x-powered-by'), null);
     const healthJson = (await healthRes.json()) as { status: string; service: string };
     assert.equal(healthJson.status, 'ok');
     assert.equal(healthJson.service, 'lumad-lingua-admin');
@@ -768,4 +772,138 @@ test('verifyStaffSession blocks mustChangePassword and unverified password staff
     globalThis.fetch = originalFetch;
   }
 });
+
+test('POST /api/admin/users initializes and rolls back learner user_progress, and verifyStaffSession honors explicit demotions on bootstrap emails', async () => {
+  const originalFetch = globalThis.fetch;
+  const createdPaths: string[] = [];
+  const deletedPaths: string[] = [];
+  let adminDocRoleOverride: 'learner' | 'educator' | 'admin' = 'admin';
+  let shouldEmailFail = false;
+
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith('http://127.0.0.1:')) {
+      return originalFetch(input, init);
+    }
+
+    if (url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup')) {
+      return new Response(
+        JSON.stringify({
+          users: [{ localId: 'uid_bootstrap_1', email: 'marvinkentumando@gmail.com', emailVerified: true }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/documents/admins/uid_bootstrap_1')) {
+      return new Response(
+        JSON.stringify({
+          name: 'admins/uid_bootstrap_1',
+          fields: {
+            role: { stringValue: adminDocRoleOverride },
+            status: { stringValue: 'active' },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:signUp')) {
+      return new Response(
+        JSON.stringify({ localId: 'uid_new_learner', idToken: 'temp_learner_tok' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:delete')) {
+      return new Response('{}', { status: 200 });
+    }
+
+    if (url.includes('/documents/admins/uid_new_learner')) {
+      if (init?.method === 'DELETE') {
+        deletedPaths.push('admins/uid_new_learner');
+        return new Response('{}', { status: 200 });
+      }
+      createdPaths.push('admins/uid_new_learner');
+      return new Response('{}', { status: 200 });
+    }
+
+    if (url.includes('/documents/users/uid_new_learner')) {
+      if (init?.method === 'DELETE') {
+        deletedPaths.push('users/uid_new_learner');
+        return new Response('{}', { status: 200 });
+      }
+      createdPaths.push('users/uid_new_learner');
+      return new Response('{}', { status: 200 });
+    }
+
+    if (url.includes('/documents/user_progress/uid_new_learner')) {
+      if (init?.method === 'DELETE') {
+        deletedPaths.push('user_progress/uid_new_learner');
+        return new Response('{}', { status: 200 });
+      }
+      createdPaths.push('user_progress/uid_new_learner');
+      return new Response('{}', { status: 200 });
+    }
+
+    throw new Error(`Unexpected external fetch in demotion & learner progress test: ${url}`);
+  };
+
+  try {
+    await withTestServer(
+      async (baseUrl) => {
+        // 1. Bootstrap email demoted to 'learner' or 'educator' cannot access admin-only endpoints
+        adminDocRoleOverride = 'learner';
+        const learnerBlocked = await fetch(`${baseUrl}/api/apify/config`, {
+          headers: { Authorization: 'Bearer fake_tok' },
+        });
+        assert.equal(learnerBlocked.status, 401);
+
+        adminDocRoleOverride = 'educator';
+        const educatorBlocked = await fetch(`${baseUrl}/api/apify/config`, {
+          headers: { Authorization: 'Bearer fake_tok' },
+        });
+        assert.equal(educatorBlocked.status, 401);
+
+        // 2. Provisioning a learner creates admins, users, AND user_progress docs
+        adminDocRoleOverride = 'admin';
+        const createRes = await fetch(`${baseUrl}/api/admin/users`, {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer fake_tok',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ name: 'Learner One', email: 'learner1@example.com', role: 'learner' }),
+        });
+        assert.equal(createRes.status, 201);
+        assert.ok(createdPaths.includes('admins/uid_new_learner'));
+        assert.ok(createdPaths.includes('users/uid_new_learner'));
+        assert.ok(createdPaths.includes('user_progress/uid_new_learner'));
+
+        // 3. Email failure rolls back user_progress alongside admins and users
+        shouldEmailFail = true;
+        const failRes = await fetch(`${baseUrl}/api/admin/users`, {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer fake_tok',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ name: 'Learner Two', email: 'learner2@example.com', role: 'learner' }),
+        });
+        assert.equal(failRes.status, 502);
+        assert.ok(deletedPaths.includes('admins/uid_new_learner'));
+        assert.ok(deletedPaths.includes('users/uid_new_learner'));
+        assert.ok(deletedPaths.includes('user_progress/uid_new_learner'));
+      },
+      {
+        sendEmail: async () => {
+          if (shouldEmailFail) throw new Error('SMTP refused');
+        },
+      }
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 

@@ -16,6 +16,7 @@ import {
   SlidersHorizontal,
   Smile,
   TrendingUp,
+  UserCheck,
   UserCog,
   Users,
   X,
@@ -35,6 +36,7 @@ interface SidebarProps {
   onCloseMobile: () => void;
   userEmail?: string | null;
   totalUsersCount?: number;
+  userRoles?: Record<string, AdminRole>;
   onSignIn: () => void;
   onSignOut: () => void;
 }
@@ -62,10 +64,24 @@ export function Sidebar({
   onCloseMobile,
   userEmail,
   totalUsersCount,
+  userRoles,
   onSignIn,
   onSignOut,
 }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
+
+  const activeEducatorClassrooms = db.classrooms.filter((c) => c.status !== 'archived');
+  const activeEducatorLearnerIds = new Set(
+    activeEducatorClassrooms
+      .flatMap((c) => c.studentIds)
+      .filter((id) => {
+        const r = userRoles?.[id];
+        return !r || r === 'learner';
+      })
+  );
+  const activeEducatorLearnersCount = db.users.filter((u) =>
+    activeEducatorLearnerIds.has(u.userId)
+  ).length;
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -175,7 +191,13 @@ export function Sidebar({
                 id: 'classrooms',
                 label: 'My Classrooms',
                 icon: GraduationCap,
-                count: db.classrooms.length,
+                count: activeEducatorClassrooms.length,
+              },
+              {
+                id: 'learners',
+                label: 'My Learners',
+                icon: UserCheck,
+                count: activeEducatorLearnersCount,
               },
             ],
           },

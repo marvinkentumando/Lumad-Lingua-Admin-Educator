@@ -44,6 +44,11 @@ import {
   buildVerificationEmail,
 } from '../src/lib/emailTemplates.ts';
 import { getRecentAuditLogs } from '../src/lib/auditHelpers.ts';
+import {
+  buildEducatorLearnerRows,
+  generateUniqueJoinCode,
+  lookupLearnerByIdentifier,
+} from '../src/lib/educatorLearnerHelpers.ts';
 import type { AuditLogEntry, LumadDatabase } from '../src/types/lumad.ts';
 
 test('classifyLanguage classifies pure Mansaka, Mixed Mansaka, and rejects non-Mansaka', () => {
@@ -758,6 +763,562 @@ test('countKeywordMatches scores single words, multi-word phrases, hyphenated te
   assert.equal(countKeywordMatches('Maayo allaw', undefined), 0);
 });
 
+test('lookupLearnerByIdentifier matches exact UID/email and blocks staff or suspended accounts', () => {
+  const users = [
+    {
+      userId: 'uid_learner_1',
+      name: 'Aira Mansaka',
+      email: 'Aira@Example.com',
+      totalXp: 150,
+      level: 2,
+      streakDays: 4,
+      currentUnitId: 'u1',
+      currentLessonId: 'l1',
+      status: 'active' as const,
+    },
+    {
+      userId: 'uid_admin_1',
+      name: 'Admin Staff',
+      email: 'admin@example.com',
+      totalXp: 0,
+      level: 1,
+      streakDays: 0,
+      currentUnitId: '',
+      currentLessonId: '',
+      status: 'active' as const,
+    },
+    {
+      userId: 'uid_suspended_1',
+      name: 'Suspended Student',
+      email: 'suspended@example.com',
+      totalXp: 50,
+      level: 1,
+      streakDays: 0,
+      currentUnitId: 'u1',
+      currentLessonId: 'l1',
+      status: 'suspended' as const,
+    },
+  ];
+  const roles = { uid_admin_1: 'admin' as const, uid_learner_1: 'learner' as const };
 
+  assert.equal(lookupLearnerByIdentifier(users, 'uid_learner_1', roles).user?.userId, 'uid_learner_1');
+  assert.equal(lookupLearnerByIdentifier(users, '  aira@example.com ', roles).user?.userId, 'uid_learner_1');
 
+  const staffLookup = lookupLearnerByIdentifier(users, 'admin@example.com', roles);
+  assert.equal(staffLookup.user, null);
+  assert.ok(staffLookup.reason?.includes('staff'));
 
+  const suspendedLookup = lookupLearnerByIdentifier(users, 'uid_suspended_1', roles);
+  assert.equal(suspendedLookup.user, null);
+  assert.ok(suspendedLookup.reason?.includes('suspended'));
+
+  const missingLookup = lookupLearnerByIdentifier(users, 'unknown@example.com', roles);
+  assert.equal(missingLookup.user, null);
+});
+
+test('buildEducatorLearnerRows aggregates enrolled classrooms, school years, and support flags', () => {
+  const rows = buildEducatorLearnerRows({
+    users: [
+      {
+        userId: 'u1',
+        name: 'Bong',
+        email: 'bong@example.com',
+        totalXp: 240,
+        level: 2,
+        streakDays: 0,
+        currentUnitId: 'unit_1',
+        currentLessonId: 'lesson_1',
+      },
+      {
+        userId: 'u2',
+        name: 'Aira',
+        email: 'aira@example.com',
+        totalXp: 600,
+        level: 4,
+        streakDays: 7,
+        currentUnitId: 'unit_1',
+        currentLessonId: 'lesson_2',
+      },
+      {
+        userId: 'u3',
+        name: 'Unenrolled',
+        email: 'other@example.com',
+        totalXp: 100,
+        level: 1,
+        streakDays: 2,
+        currentUnitId: 'unit_1',
+        currentLessonId: 'lesson_1',
+      },
+    ],
+    classrooms: [
+      {
+        classId: 'c1',
+        name: 'Grade 4 - Section A',
+        schoolOrCenter: 'Maragusan Center',
+        schoolYear: '2025-2026',
+        joinCode: 'G4A-1234',
+        educatorEmail: 'teacher@example.com',
+        studentIds: ['u1', 'u2'],
+        assignedUnitIds: ['unit_1'],
+      },
+      {
+        classId: 'c2',
+        name: 'After-School Club',
+        schoolOrCenter: 'Maragusan Center',
+        schoolYear: '2026-2027',
+        joinCode: 'CLUB-5678',
+        educatorEmail: 'teacher@example.com',
+        studentIds: ['u2'],
+        assignedUnitIds: ['unit_1'],
+      },
+    ],
+    progressList: [
+      {
+        userId: 'u1',
+        lessonStars: { lesson_1: 2 },
+        completedLessonIds: ['lesson_1'],
+        totalLessonsCompleted: 1,
+        overallMasteryPercentage: 75,
+      },
+      {
+        userId: 'u2',
+        lessonStars: { lesson_1: 3, lesson_2: 3 },
+        completedLessonIds: ['lesson_1', 'lesson_2'],
+        totalLessonsCompleted: 2,
+        overallMasteryPercentage: 92,
+      },
+    ],
+    lessonsCount: 10,
+    units: [
+      {
+        unitId: 'unit_1',
+        unitNumber: 1,
+        title: 'Greetings & Respect',
+        description: '',
+        category: 'Basics',
+        isUnlocked: true,
+      },
+    ],
+  });
+
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].user.name, 'Aira');
+  assert.deepEqual(rows[0].schoolYears, ['2026-2027', '2025-2026']);
+  assert.equal(rows[0].enrolledClassrooms.length, 2);
+  assert.equal(rows[0].needsSupport, false);
+
+  assert.equal(rows[1].user.name, 'Bong');
+  assert.equal(rows[1].needsSupport, true); // 0d streak
+  assert.equal(rows[1].currentUnitTitle, 'Greetings & Respect');
+
+  const filteredRows = buildEducatorLearnerRows({
+    users: [
+      {
+        userId: 'u1',
+        name: 'Bong',
+        email: 'bong@example.com',
+        totalXp: 240,
+        level: 2,
+        streakDays: 0,
+        currentUnitId: 'unit_1',
+        currentLessonId: 'lesson_1',
+      },
+      {
+        userId: 'u2',
+        name: 'Teacher Maria',
+        email: 'maria@example.com',
+        totalXp: 9999,
+        level: 10,
+        streakDays: 30,
+        currentUnitId: 'unit_1',
+        currentLessonId: 'lesson_2',
+      },
+    ],
+    classrooms: [
+      {
+        classId: 'c1',
+        name: 'Grade 4 - Section A',
+        schoolOrCenter: 'Maragusan Center',
+        joinCode: 'G4A-1234',
+        educatorEmail: 'teacher@example.com',
+        studentIds: ['u1', 'u2'],
+        assignedUnitIds: ['unit_1'],
+      },
+    ],
+    progressList: [],
+    lessonsCount: 10,
+    units: [],
+    userRoles: { u1: 'learner', u2: 'educator' },
+  });
+  assert.equal(filteredRows.length, 1);
+  assert.equal(filteredRows[0].user.userId, 'u1');
+});
+
+test('buildLearningAnalytics excludes admin and educator accounts from gamified and mastery metrics', () => {
+  const db: LumadDatabase = {
+    users: [
+      {
+        userId: 'u_learner',
+        name: 'Learner Aira',
+        email: 'aira@example.com',
+        totalXp: 300,
+        level: 2,
+        streakDays: 4,
+        currentUnitId: 'unit_1',
+        currentLessonId: 'lesson_1',
+      },
+      {
+        userId: 'u_educator',
+        name: 'Educator Maria',
+        email: 'maria@example.com',
+        totalXp: 5000,
+        level: 12,
+        streakDays: 40,
+        currentUnitId: 'unit_1',
+        currentLessonId: 'lesson_1',
+      },
+      {
+        userId: 'u_admin',
+        name: 'Admin Jose',
+        email: 'jose@example.com',
+        totalXp: 9000,
+        level: 20,
+        streakDays: 99,
+        currentUnitId: 'unit_1',
+        currentLessonId: 'lesson_1',
+      },
+    ],
+    learning_units: [
+      {
+        unitId: 'unit_1',
+        unitNumber: 1,
+        title: 'Greetings',
+        description: '',
+        category: 'Basics',
+        isUnlocked: true,
+      },
+    ],
+    lessons: [
+      {
+        lessonId: 'lesson_1',
+        unitId: 'unit_1',
+        title: 'Hello',
+        description: '',
+        lessonOrder: 1,
+        xpReward: 20,
+      },
+    ],
+    learning_activities: [],
+    vocabulary: [],
+    user_progress: [
+      {
+        userId: 'u_learner',
+        lessonStars: { lesson_1: 2 },
+        completedLessonIds: ['lesson_1'],
+        totalLessonsCompleted: 1,
+        overallMasteryPercentage: 60,
+      },
+      {
+        userId: 'u_educator',
+        lessonStars: { lesson_1: 3 },
+        completedLessonIds: ['lesson_1'],
+        totalLessonsCompleted: 1,
+        overallMasteryPercentage: 100,
+      },
+      {
+        userId: 'u_admin',
+        lessonStars: { lesson_1: 3 },
+        completedLessonIds: ['lesson_1'],
+        totalLessonsCompleted: 1,
+        overallMasteryPercentage: 100,
+      },
+    ],
+    classrooms: [
+      {
+        classId: 'c1',
+        name: 'Cohort 1',
+        schoolOrCenter: 'Tagum Center',
+        joinCode: 'COH-1',
+        educatorEmail: 'maria@example.com',
+        studentIds: ['u_learner', 'u_educator', 'u_admin'],
+        assignedUnitIds: ['unit_1'],
+      },
+    ],
+  };
+
+  const userRoles = {
+    u_learner: 'learner' as const,
+    u_educator: 'educator' as const,
+    u_admin: 'admin' as const,
+  };
+
+  const quizAttempts = [
+    {
+      attemptId: 'qa_1',
+      userId: 'u_learner',
+      lessonId: 'lesson_1',
+      scorePercentage: 70,
+      correctCount: 7,
+      totalQuestions: 10,
+      xpEarned: 20,
+      passed: true,
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      attemptId: 'qa_staff',
+      userId: 'u_educator',
+      lessonId: 'lesson_1',
+      scorePercentage: 100,
+      correctCount: 10,
+      totalQuestions: 10,
+      xpEarned: 20,
+      passed: true,
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+  ];
+
+  const pronunciationAttempts = [
+    {
+      attemptId: 'pa_1',
+      userId: 'u_learner',
+      lessonId: 'lesson_1',
+      targetMansaka: 'Madyaw',
+      accuracyScore: 72,
+      algorithm: 'dtw_hmm',
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      attemptId: 'pa_admin',
+      userId: 'u_admin',
+      lessonId: 'lesson_1',
+      targetMansaka: 'Madyaw',
+      accuracyScore: 99,
+      algorithm: 'dtw_hmm',
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+  ];
+
+  const globalAnalytics = buildLearningAnalytics(db, {
+    userRoles,
+    quizAttempts,
+    pronunciationAttempts,
+  });
+
+  assert.equal(globalAnalytics.scopedLearnerCount, 1);
+  assert.equal(globalAnalytics.progressRecordCount, 1);
+  assert.equal(globalAnalytics.avgMasteryPct, 60);
+  assert.equal(globalAnalytics.xpAnalytics.stats.sum, 300);
+  assert.equal(globalAnalytics.quizPerformance.stats.count, 1);
+  assert.equal(globalAnalytics.quizPerformance.stats.mean, 70);
+  assert.equal(globalAnalytics.pronunciationAnalytics.stats.count, 1);
+  assert.equal(globalAnalytics.pronunciationAnalytics.stats.mean, 72);
+  assert.deepEqual(
+    globalAnalytics.learnerRows.map((r) => r.userId),
+    ['u_learner']
+  );
+
+  const classAnalytics = buildLearningAnalytics(db, {
+    classroomId: 'c1',
+    userRoles,
+    quizAttempts,
+    pronunciationAttempts,
+  });
+  assert.equal(classAnalytics.scopedLearnerCount, 1);
+  assert.equal(classAnalytics.avgMasteryPct, 60);
+  assert.equal(classAnalytics.xpAnalytics.stats.sum, 300);
+});
+
+test('buildLearningAnalytics excludes unattributed telemetry attempts when scoped to a classroom', () => {
+  const db = {
+    users: [
+      {
+        userId: 'u1',
+        name: 'Learner 1',
+        email: 'l1@example.com',
+        totalXp: 100,
+        level: 2,
+        streakDays: 3,
+        currentUnitId: 'unit_1',
+        currentLessonId: 'lesson_1',
+      },
+    ],
+    learning_units: [
+      {
+        unitId: 'unit_1',
+        unitNumber: 1,
+        title: 'Greetings',
+        description: '',
+        category: 'Basics',
+        isUnlocked: true,
+      },
+    ],
+    lessons: [
+      {
+        lessonId: 'lesson_1',
+        unitId: 'unit_1',
+        title: 'Hello',
+        description: '',
+        lessonOrder: 1,
+        xpReward: 20,
+      },
+    ],
+    learning_activities: [],
+    vocabulary: [],
+    user_progress: [
+      {
+        userId: 'u1',
+        lessonStars: { lesson_1: 3 },
+        completedLessonIds: ['lesson_1'],
+        totalLessonsCompleted: 1,
+        overallMasteryPercentage: 100,
+      },
+    ],
+    classrooms: [
+      {
+        classId: 'c1',
+        name: 'Section A',
+        schoolOrCenter: 'Tagum',
+        joinCode: 'SEC-A1',
+        educatorEmail: 'ed@example.com',
+        studentIds: ['u1'],
+        assignedUnitIds: ['unit_1'],
+      },
+    ],
+  };
+
+  const quizAttempts = [
+    {
+      attemptId: 'qa_known',
+      userId: 'u1',
+      lessonId: 'lesson_1',
+      scorePercentage: 80,
+      correctCount: 4,
+      totalQuestions: 5,
+      xpEarned: 20,
+      passed: true,
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      attemptId: 'qa_anon',
+      userId: '',
+      lessonId: 'lesson_1',
+      scorePercentage: 10,
+      correctCount: 1,
+      totalQuestions: 10,
+      xpEarned: 0,
+      passed: false,
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+  ];
+
+  const pronunciationAttempts = [
+    {
+      attemptId: 'pa_known',
+      userId: 'u1',
+      lessonId: 'lesson_1',
+      targetMansaka: 'Madyaw',
+      accuracyScore: 88,
+      algorithm: 'dtw_hmm',
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      attemptId: 'pa_anon',
+      userId: '',
+      lessonId: 'lesson_1',
+      targetMansaka: 'Madyaw',
+      accuracyScore: 20,
+      algorithm: 'dtw_hmm',
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+  ];
+
+  const scoped = buildLearningAnalytics(db, {
+    classroomId: 'c1',
+    quizAttempts,
+    pronunciationAttempts,
+  });
+
+  assert.equal(scoped.quizPerformance.stats.count, 1);
+  assert.equal(scoped.quizPerformance.stats.mean, 80);
+  assert.equal(scoped.pronunciationAnalytics.stats.count, 1);
+  assert.equal(scoped.pronunciationAnalytics.stats.mean, 88);
+});
+
+test('buildEducatorLearnerRows skips archived classrooms by default and respects includeArchived', () => {
+  const users = [
+    {
+      userId: 'u_active',
+      name: 'Active Student',
+      email: 'active@example.com',
+      totalXp: 120,
+      level: 2,
+      streakDays: 2,
+      currentUnitId: 'u1',
+      currentLessonId: 'l1',
+    },
+    {
+      userId: 'u_archived',
+      name: 'Archived Only Student',
+      email: 'archived@example.com',
+      totalXp: 200,
+      level: 3,
+      streakDays: 4,
+      currentUnitId: 'u1',
+      currentLessonId: 'l1',
+    },
+  ];
+  const classrooms = [
+    {
+      classId: 'c_active',
+      name: 'Active Class',
+      schoolOrCenter: 'Tagum',
+      joinCode: 'ACT-1',
+      educatorEmail: 'ed@example.com',
+      studentIds: ['u_active'],
+      assignedUnitIds: ['u1'],
+      status: 'active' as const,
+    },
+    {
+      classId: 'c_archived',
+      name: 'Last Year Class',
+      schoolOrCenter: 'Tagum',
+      joinCode: 'ARC-1',
+      educatorEmail: 'ed@example.com',
+      studentIds: ['u_archived'],
+      assignedUnitIds: ['u1'],
+      status: 'archived' as const,
+    },
+  ];
+
+  const activeRows = buildEducatorLearnerRows({
+    users,
+    classrooms,
+    progressList: [],
+    lessonsCount: 1,
+    units: [],
+  });
+  assert.deepEqual(
+    activeRows.map((r) => r.user.userId),
+    ['u_active']
+  );
+
+  const allRows = buildEducatorLearnerRows({
+    users,
+    classrooms,
+    progressList: [],
+    lessonsCount: 1,
+    units: [],
+    includeArchived: true,
+  });
+  assert.deepEqual(
+    allRows.map((r) => r.user.userId).sort(),
+    ['u_active', 'u_archived']
+  );
+});
+
+test('generateUniqueJoinCode avoids collisions with existing join codes', () => {
+  const existing = ['MANSA-AAAA', 'MANSA-BBBB'];
+  const code = generateUniqueJoinCode('Mansaka Grade 4', existing);
+  assert.match(code, /^MANSA-[A-Z0-9]{4,}$/);
+  assert.equal(existing.includes(code), false);
+});

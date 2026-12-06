@@ -133,6 +133,7 @@ export interface Classroom {
   studentIds: string[];
   assignedUnitIds: string[];
   notes?: string;
+  status?: 'active' | 'archived';
   createdAt?: string;
 }
 
@@ -180,6 +181,7 @@ export type NavSection =
   | 'overview'
   | 'analytics_dashboard'
   | 'users'
+  | 'learners'
   | 'learning_units'
   | 'lessons'
   | 'learning_activities'
@@ -195,6 +197,7 @@ export type AdminRole = 'admin' | 'educator' | 'learner';
 export interface AdminRecord {
   userId: string;
   role: AdminRole;
+  name?: string;
   email: string;
   status?: 'active' | 'suspended';
   mustChangePassword?: boolean;

@@ -2050,7 +2050,7 @@ export function SentimentDashboardView({
               No timestamped logs available for trend visualization.
             </div>
           ) : (
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 270 }}>
               <LineChart data={trendData} margin={{ top: 10, right: 20, left: -20, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.4} />
                 <XAxis dataKey="date" stroke="#3D5A42" tick={{ fontSize: 11 }} />
@@ -2538,7 +2538,7 @@ export function SentimentDashboardView({
               </div>
 
               <div className="h-[270px] w-full pt-2">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 270 }}>
                   <BarChart data={comparisonChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e8e2d5" vertical={false} />
                     <XAxis

@@ -1,6 +1,7 @@
 import {
   ACTIVITY_TYPES,
   type ActivityType,
+  type AdminRole,
   type LearnerUser,
   type LearningUnit,
   type Lesson,
@@ -326,12 +327,18 @@ export function buildLearningAnalytics(
     quizAttempts?: QuizAttemptRecord[];
     pronunciationAttempts?: PronunciationAttemptRecord[];
     configuredAlgorithm?: PronunciationAlgorithm;
+    userRoles?: Record<string, AdminRole>;
   }
 ): LearningAnalyticsSummary {
   const classroomId = options?.classroomId ?? 'all';
   const unitId = options?.unitId ?? 'all';
   const configuredAlgorithm: PronunciationAlgorithm =
     options?.configuredAlgorithm ?? 'dtw_hmm';
+  const userRoles = options?.userRoles;
+  const isLearnerAccount = (uid: string): boolean => {
+    const role = userRoles?.[uid];
+    return !role || role === 'learner';
+  };
 
   const selectedClassroom =
     classroomId !== 'all'
@@ -346,7 +353,7 @@ export function buildLearningAnalytics(
     db.user_progress.map((p) => [p.userId, p])
   );
 
-  const scopedIds = classroomStudentSet
+  const rawScopedIds = classroomStudentSet
     ? Array.from(classroomStudentSet)
     : Array.from(
         new Set([
@@ -354,6 +361,7 @@ export function buildLearningAnalytics(
           ...db.user_progress.map((p) => p.userId),
         ])
       );
+  const scopedIds = rawScopedIds.filter(isLearnerAccount);
   const scopedIdSet = new Set(scopedIds);
 
   const scopedUsers = scopedIds
@@ -438,7 +446,10 @@ export function buildLearningAnalytics(
 
   // Scope raw quiz_attempts if available
   const scopedQuizAttempts = (options?.quizAttempts ?? []).filter((qa) => {
-    if (qa.userId && !scopedIdSet.has(qa.userId)) return false;
+    if (classroomStudentSet && !qa.userId) return false;
+    if (qa.userId && (!isLearnerAccount(qa.userId) || !scopedIdSet.has(qa.userId))) {
+      return false;
+    }
     if (unitId !== 'all' && qa.lessonId && !scopedLessonIdSet.has(qa.lessonId)) {
       return false;
     }
@@ -672,7 +683,10 @@ export function buildLearningAnalytics(
 
   // 4. Pronunciation Accuracy Descriptive Stats
   const scopedPronAttempts = (options?.pronunciationAttempts ?? []).filter((pa) => {
-    if (pa.userId && !scopedIdSet.has(pa.userId)) return false;
+    if (classroomStudentSet && !pa.userId) return false;
+    if (pa.userId && (!isLearnerAccount(pa.userId) || !scopedIdSet.has(pa.userId))) {
+      return false;
+    }
     if (unitId !== 'all' && pa.lessonId && !scopedLessonIdSet.has(pa.lessonId)) {
       return false;
     }

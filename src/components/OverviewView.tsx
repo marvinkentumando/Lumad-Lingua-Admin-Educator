@@ -40,11 +40,11 @@ export function OverviewView({
 
   const {
     learnerUsers,
+    activeClassrooms,
+    archivedClassroomsCount,
     unlockedUnits,
     avgMastery,
-    totalXpSum,
     sortedUnits,
-    topLearners,
     progressByUserId,
     unitTitleById,
     userById,
@@ -52,6 +52,7 @@ export function OverviewView({
     avgClassMastery,
     studentsNeedingSupport,
     unitCountsById,
+    classroomHealthRows,
   } = useMemo(() => {
     const learners = db.users.filter((u) => {
       const r = adminRoles?.[u.userId];
@@ -59,6 +60,9 @@ export function OverviewView({
     });
     const learnerIds = new Set(learners.map((u) => u.userId));
     const progressForLearners = db.user_progress.filter((p) => learnerIds.has(p.userId));
+
+    const activeClasses = db.classrooms.filter((c) => c.status !== 'archived');
+    const archivedCount = db.classrooms.length - activeClasses.length;
 
     const unlocked = db.learning_units.filter((u) => u.isUnlocked).length;
     const masteryAvg =
@@ -68,14 +72,12 @@ export function OverviewView({
               progressForLearners.length
           )
         : 0;
-    const xpSum = learners.reduce((sum, u) => sum + u.totalXp, 0);
 
     const unitsSorted = [...db.learning_units].sort((a, b) => a.unitNumber - b.unitNumber);
-    const learnersTop = [...learners].sort((a, b) => b.totalXp - a.totalXp).slice(0, 5);
 
     const progressMap = new Map(db.user_progress.map((p) => [p.userId, p]));
     const unitTitleMap = new Map(db.learning_units.map((u) => [u.unitId, u.title]));
-    const userMap = new Map(db.users.map((u) => [u.userId, u]));
+    const userMap = new Map(learners.map((u) => [u.userId, u]));
 
     const activityCountsByLesson = new Map<string, number>();
     for (const act of db.learning_activities) {
@@ -93,9 +95,16 @@ export function OverviewView({
       countsByUnit.set(lesson.unitId, entry);
     }
 
-    const enrolledIds = new Set(db.classrooms.flatMap((c) => c.studentIds));
+    const enrolledIds = new Set(
+      activeClasses
+        .flatMap((c) => c.studentIds)
+        .filter((id) => {
+          const r = adminRoles?.[id];
+          return !r || r === 'learner';
+        })
+    );
     const enrolled = learners.filter((u) => enrolledIds.has(u.userId));
-    const cohort = enrolled.length > 0 ? enrolled : learners;
+    const cohort = isAdmin ? (enrolled.length > 0 ? enrolled : learners) : enrolled;
 
     const classMasteryAvg =
       cohort.length > 0
@@ -105,7 +114,7 @@ export function OverviewView({
               0
             ) / cohort.length
           )
-        : masteryAvg;
+        : 0;
 
     const needingSupport = cohort
       .map((student) => {
@@ -117,13 +126,36 @@ export function OverviewView({
       .sort((a, b) => a.mastery - b.mastery)
       .slice(0, 6);
 
+    const healthRows = activeClasses
+      .map((classroom) => {
+        const classLearners = classroom.studentIds
+          .map((id) => userMap.get(id))
+          .filter((u): u is NonNullable<typeof u> => Boolean(u));
+        const classMastery =
+          classLearners.length > 0
+            ? Math.round(
+                classLearners.reduce(
+                  (sum, u) => sum + (progressMap.get(u.userId)?.overallMasteryPercentage ?? 0),
+                  0
+                ) / classLearners.length
+              )
+            : 0;
+        return {
+          classroom,
+          enrolledCount: classLearners.length,
+          avgMastery: classMastery,
+        };
+      })
+      .sort((a, b) => b.enrolledCount - a.enrolledCount)
+      .slice(0, 5);
+
     return {
       learnerUsers: learners,
+      activeClassrooms: activeClasses,
+      archivedClassroomsCount: archivedCount,
       unlockedUnits: unlocked,
       avgMastery: masteryAvg,
-      totalXpSum: xpSum,
       sortedUnits: unitsSorted,
-      topLearners: learnersTop,
       progressByUserId: progressMap,
       unitTitleById: unitTitleMap,
       userById: userMap,
@@ -131,8 +163,9 @@ export function OverviewView({
       avgClassMastery: classMasteryAvg,
       studentsNeedingSupport: needingSupport,
       unitCountsById: countsByUnit,
+      classroomHealthRows: healthRows,
     };
-  }, [db, adminRoles]);
+  }, [db, adminRoles, isAdmin]);
 
   const recentAuditLogs = useMemo(() => getRecentAuditLogs(auditLogs, 5), [auditLogs]);
 
@@ -146,10 +179,12 @@ export function OverviewView({
             </div>
             <div className="mt-2 flex items-baseline justify-between">
               <span className="font-display text-3xl font-bold text-cream-text tabular-nums">
-                {db.classrooms.length}
+                {activeClassrooms.length}
               </span>
               <span className="text-xs font-mono font-medium text-cream-text2 tabular-nums">
-                active cohorts
+                {archivedClassroomsCount > 0
+                  ? `${archivedClassroomsCount} archived`
+                  : 'active cohorts'}
               </span>
             </div>
             <button
@@ -176,10 +211,10 @@ export function OverviewView({
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('classrooms')}
+              onClick={() => onNavigate('learners')}
               className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-forest-500 hover:text-forest-400 whitespace-nowrap"
             >
-              <span>Open class rosters</span>
+              <span>Manage my learners</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
@@ -249,12 +284,12 @@ export function OverviewView({
               </button>
             </div>
             <div className="divide-y divide-cream-border/60">
-              {db.classrooms.length === 0 ? (
+              {activeClassrooms.length === 0 ? (
                 <div className="px-5 py-10 text-center text-sm text-cream-text2">
-                  No classrooms configured yet. Create a cohort in My Classrooms to enroll students.
+                  No active classrooms configured yet. Create or restore a cohort in My Classrooms to enroll students.
                 </div>
               ) : (
-                db.classrooms.map((classroom) => {
+                activeClassrooms.map((classroom) => {
                   const enrolled = classroom.studentIds
                     .map((id) => userById.get(id))
                     .filter((u): u is NonNullable<typeof u> => Boolean(u));
@@ -411,7 +446,7 @@ export function OverviewView({
               {learnerUsers.length}
             </span>
             <span className="text-xs font-mono font-medium text-cream-text2 tabular-nums">
-              {totalXpSum.toLocaleString()} total XP
+              {enrolledStudentIds.size} enrolled in classes
             </span>
           </div>
           <button
@@ -419,7 +454,7 @@ export function OverviewView({
             onClick={() => onNavigate('users')}
             className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-forest-500 hover:text-forest-400 whitespace-nowrap"
           >
-            <span>Manage learners</span>
+            <span>Manage accounts</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
@@ -477,7 +512,7 @@ export function OverviewView({
               {avgMastery}%
             </span>
             <span className="text-xs font-mono font-medium text-cream-text2 tabular-nums">
-              {db.classrooms.length} classrooms
+              {activeClassrooms.length} active classrooms
             </span>
           </div>
           <button
@@ -578,57 +613,50 @@ export function OverviewView({
           <div className="flex items-center justify-between border-b border-cream-border bg-cream-tint/45 px-5 py-4">
             <div>
               <h2 className="font-display text-lg font-semibold text-cream-text">
-                Learner Standings
+                Classroom Cohort Health
               </h2>
               <p className="mt-0.5 text-xs text-cream-text2">
-                Top learners by XP with mastery and active unit placement.
+                Active classrooms, lead educators, and cohort mastery overview.
               </p>
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('analytics_dashboard')}
+              onClick={() => onNavigate('classrooms')}
               className="whitespace-nowrap shrink-0 text-xs font-bold text-forest-500 hover:text-forest-400"
             >
-              Full analytics
+              All classrooms
             </button>
           </div>
           <div className="divide-y divide-cream-border/60">
-            {topLearners.length === 0 ? (
+            {classroomHealthRows.length === 0 ? (
               <div className="px-5 py-10 text-center text-sm text-cream-text2">
-                No learner accounts registered.
+                No active classrooms registered yet.
               </div>
             ) : (
-              topLearners.map((learner) => {
-                const prog = progressByUserId.get(learner.userId);
-                const mastery = prog ? prog.overallMasteryPercentage : 0;
-                const unitTitle = unitTitleById.get(learner.currentUnitId) ?? 'Unassigned';
-
-                return (
-                  <div
-                    key={learner.userId}
-                    className="flex items-center justify-between gap-4 px-5 py-3.5 transition-colors hover:bg-gold-50"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-sm text-cream-text truncate">
-                        {learner.name}
-                      </div>
-                      <div className="mt-0.5 text-xs text-cream-text2 truncate">
-                        Lvl <span className="font-mono tabular-nums">{learner.level}</span> ·{' '}
-                        <span className="font-mono tabular-nums">{learner.streakDays}d</span> streak ·{' '}
-                        {unitTitle}
-                      </div>
+              classroomHealthRows.map(({ classroom, enrolledCount, avgMastery: classMastery }) => (
+                <div
+                  key={classroom.classId}
+                  className="flex items-center justify-between gap-4 px-5 py-3.5 transition-colors hover:bg-gold-50"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-sm text-cream-text truncate">
+                      {classroom.name}
                     </div>
-                    <div className="text-right shrink-0">
-                      <div className="font-mono text-sm font-bold text-gold-800 tabular-nums">
-                        {learner.totalXp.toLocaleString()} XP
-                      </div>
-                      <div className="font-mono text-xs font-semibold text-semantic-green-dark tabular-nums">
-                        {mastery}% mastery
-                      </div>
+                    <div className="mt-0.5 text-xs text-cream-text2 truncate">
+                      Lead: {classroom.educatorEmail || 'Unassigned'}
+                      {classroom.schoolYear ? ` · SY ${classroom.schoolYear}` : ''}
                     </div>
                   </div>
-                );
-              })
+                  <div className="text-right shrink-0">
+                    <div className="font-mono text-xs font-bold text-cream-text tabular-nums">
+                      {enrolledCount} learner{enrolledCount === 1 ? '' : 's'}
+                    </div>
+                    <div className="font-mono text-xs font-semibold text-semantic-green-dark tabular-nums">
+                      {classMastery}% avg mastery
+                    </div>
+                  </div>
+                </div>
+              ))
             )}
           </div>
         </section>

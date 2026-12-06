@@ -1,6 +1,8 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   BookOpen,
   Calendar,
   Check,
@@ -9,40 +11,49 @@ import {
   GraduationCap,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
+  UserCog,
   UserMinus,
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { Classroom, LearnerUser, LearningUnit, Lesson, UserProgress } from '../types/lumad';
+import type {
+  AdminRole,
+  Classroom,
+  LearnerUser,
+  LearningUnit,
+  Lesson,
+  UserProgress,
+} from '../types/lumad';
 import { toCsvRow } from '../lib/csvExport';
+import {
+  generateUniqueJoinCode,
+  type LearnerLookupResult,
+} from '../lib/educatorLearnerHelpers';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
 interface EducatorClassroomsViewProps {
   classrooms: Classroom[];
   users: LearnerUser[];
+  userRoles?: Record<string, AdminRole>;
   units: LearningUnit[];
   lessons: Lesson[];
   progressList: UserProgress[];
   currentUserEmail?: string | null;
   currentUserUid?: string | null;
   restrictToOwned?: boolean;
+  adminGovernanceOnly?: boolean;
+  isAdminPreview?: boolean;
+  educatorAccounts?: Array<{ userId: string; email: string; role: 'admin' | 'educator' }>;
   onCreate: (classroom: Classroom) => Promise<void>;
   onUpdate: (classId: string, patch: Partial<Classroom>) => Promise<void>;
   onDelete: (classId: string) => Promise<void>;
+  onLookupLearner?: (identifier: string) => Promise<LearnerLookupResult>;
   onInspectProgress: (userId: string) => void;
   onNotify?: (message: string) => void;
-}
-
-function generateJoinCode(name: string): string {
-  const prefix = name
-    .replace(/[^a-zA-Z0-9]/g, '')
-    .toUpperCase()
-    .slice(0, 5);
-  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return `${prefix || 'LUMAD'}-${rand}`;
 }
 
 function getDefaultSchoolYear(): string {
@@ -64,27 +75,63 @@ function getSuggestedSchoolYears(): string[] {
   ];
 }
 
+function normalizeAndValidateSchoolYear(raw: string): { value: string; error?: string } {
+  const stripped = raw
+    .trim()
+    .replace(/^sy\s*/i, '')
+    .replace(/[–—/]/g, '-')
+    .replace(/\s*-\s*/g, '-');
+  if (!stripped) return { value: '' };
+  const match = /^(\d{4})-(\d{4})$/.exec(stripped);
+  if (!match) {
+    return {
+      value: stripped,
+      error: 'School Year must follow YYYY-YYYY format (e.g., 2025-2026).',
+    };
+  }
+  const startYear = Number(match[1]);
+  const endYear = Number(match[2]);
+  if (endYear !== startYear + 1 || startYear < 2000 || startYear > 2100) {
+    return {
+      value: stripped,
+      error: 'School Year end year must be one year after the start year (e.g., 2025-2026).',
+    };
+  }
+  return { value: `${startYear}-${endYear}` };
+}
+
 export function EducatorClassroomsView({
   classrooms,
   users,
+  userRoles,
   units,
   lessons,
   progressList,
   currentUserEmail,
   currentUserUid,
   restrictToOwned = false,
+  adminGovernanceOnly = false,
+  isAdminPreview = false,
+  educatorAccounts = [],
   onCreate,
   onUpdate,
   onDelete,
+  onLookupLearner,
   onInspectProgress,
   onNotify,
 }: EducatorClassroomsViewProps) {
   const [search, setSearch] = useState('');
   const [schoolYearFilter, setSchoolYearFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'archived' | 'all'>('active');
+  const [archivingClassId, setArchivingClassId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [rosterClassId, setRosterClassId] = useState<string | null>(null);
   const [editingClass, setEditingClass] = useState<Classroom | null>(null);
   const [deletingClass, setDeletingClass] = useState<Classroom | null>(null);
+  const [reassigningClass, setReassigningClass] = useState<Classroom | null>(null);
+  const [reassignEmail, setReassignEmail] = useState('');
+  const [reassignSaving, setReassignSaving] = useState(false);
+  const [reassignError, setReassignError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -95,7 +142,16 @@ export function EducatorClassroomsView({
   const [enrollCandidateId, setEnrollCandidateId] = useState('');
   const [manualStudentUid, setManualStudentUid] = useState('');
 
-  const userMap = useMemo(() => new Map(users.map((u) => [u.userId, u])), [users]);
+  const learnerUsers = useMemo(
+    () =>
+      users.filter((u) => {
+        const role = userRoles?.[u.userId];
+        return !role || role === 'learner';
+      }),
+    [users, userRoles]
+  );
+
+  const userMap = useMemo(() => new Map(learnerUsers.map((u) => [u.userId, u])), [learnerUsers]);
   const progressMap = useMemo(
     () => new Map(progressList.map((p) => [p.userId, p])),
     [progressList]
@@ -116,6 +172,7 @@ export function EducatorClassroomsView({
     educatorUid: currentUserUid ?? undefined,
     studentIds: [],
     assignedUnitIds: [],
+    status: 'active',
     notes: '',
   });
 
@@ -128,6 +185,21 @@ export function EducatorClassroomsView({
       return false;
     });
   }, [classrooms, restrictToOwned, currentUserUid, currentUserEmail]);
+
+  const hasArchivedClassrooms = useMemo(
+    () => ownedClassrooms.some((c) => c.status === 'archived'),
+    [ownedClassrooms]
+  );
+
+  const effectiveStatusFilter = hasArchivedClassrooms ? statusFilter : 'active';
+
+  const existingJoinCodes = useMemo(
+    () =>
+      classrooms
+        .filter((c) => c.classId !== editingClass?.classId)
+        .map((c) => c.joinCode),
+    [classrooms, editingClass]
+  );
 
   const availableSchoolYears = useMemo(() => {
     const years = new Set<string>();
@@ -150,6 +222,10 @@ export function EducatorClassroomsView({
     return [...ownedClassrooms]
       .sort((a, b) => a.name.localeCompare(b.name))
       .filter((c) => {
+        const clsStatus = c.status === 'archived' ? 'archived' : 'active';
+        if (effectiveStatusFilter !== 'all' && clsStatus !== effectiveStatusFilter) {
+          return false;
+        }
         const sy = (c.schoolYear ?? '').trim();
         if (schoolYearFilter === '__unassigned__' && sy) return false;
         if (schoolYearFilter !== 'all' && schoolYearFilter !== '__unassigned__' && sy !== schoolYearFilter) {
@@ -160,10 +236,11 @@ export function EducatorClassroomsView({
           c.name.toLowerCase().includes(q) ||
           c.schoolOrCenter.toLowerCase().includes(q) ||
           sy.toLowerCase().includes(q) ||
-          c.joinCode.toLowerCase().includes(q)
+          c.joinCode.toLowerCase().includes(q) ||
+          (adminGovernanceOnly && c.educatorEmail.toLowerCase().includes(q))
         );
       });
-  }, [ownedClassrooms, schoolYearFilter, search]);
+  }, [ownedClassrooms, effectiveStatusFilter, schoolYearFilter, search, adminGovernanceOnly]);
 
   const activeRosterClass = useMemo(
     () => ownedClassrooms.find((c) => c.classId === rosterClassId) ?? null,
@@ -174,16 +251,21 @@ export function EducatorClassroomsView({
     setEditingClass(null);
     setFormError(null);
     setStudentSearch('');
+    const defaultLead =
+      isAdminPreview && educatorAccounts.length > 0
+        ? educatorAccounts[0]
+        : { userId: currentUserUid ?? '', email: currentUserEmail ?? '' };
     setFormState({
       classId: `class_${Date.now().toString(36)}`,
       name: '',
       schoolOrCenter: '',
       schoolYear: getDefaultSchoolYear(),
-      joinCode: generateJoinCode('MANSAKA'),
-      educatorEmail: currentUserEmail ?? '',
-      educatorUid: currentUserUid ?? undefined,
+      joinCode: generateUniqueJoinCode('MANSAKA', classrooms.map((c) => c.joinCode)),
+      educatorEmail: defaultLead.email,
+      educatorUid: defaultLead.userId || undefined,
       studentIds: [],
       assignedUnitIds: sortedUnits.slice(0, 2).map((u) => u.unitId),
+      status: 'active',
       notes: '',
     });
     setDrawerOpen(true);
@@ -198,9 +280,51 @@ export function EducatorClassroomsView({
       schoolYear: classroom.schoolYear ?? '',
       studentIds: [...classroom.studentIds],
       assignedUnitIds: [...classroom.assignedUnitIds],
+      status: classroom.status === 'archived' ? 'archived' : 'active',
       notes: classroom.notes ?? '',
     });
     setDrawerOpen(true);
+  };
+
+  const openReassign = (classroom: Classroom) => {
+    setReassigningClass(classroom);
+    setReassignEmail(classroom.educatorEmail ?? '');
+    setReassignError(null);
+  };
+
+  const handleReassignSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!reassigningClass) return;
+    const cleanEmail = reassignEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setReassignError('Please enter a valid educator email address.');
+      return;
+    }
+    const lower = cleanEmail.toLowerCase();
+    const matchedEducator = educatorAccounts.find(
+      (acc) => acc.email.trim().toLowerCase() === lower
+    );
+    if (!matchedEducator) {
+      setReassignError(
+        'Select or enter a registered active Educator account. Unregistered or non-educator accounts cannot own classrooms.'
+      );
+      return;
+    }
+
+    setReassignSaving(true);
+    setReassignError(null);
+    try {
+      await onUpdate(reassigningClass.classId, {
+        educatorEmail: matchedEducator.email,
+        educatorUid: matchedEducator.userId,
+      });
+      onNotify?.(`Reassigned "${reassigningClass.name}" to ${matchedEducator.email}.`);
+      setReassigningClass(null);
+    } catch (err) {
+      setReassignError(err instanceof Error ? err.message : 'Unable to reassign lead educator.');
+    } finally {
+      setReassignSaving(false);
+    }
   };
 
   const handleCopyCode = async (classroom: Classroom) => {
@@ -243,6 +367,11 @@ export function EducatorClassroomsView({
       setFormError('Classroom ID and class name are required.');
       return;
     }
+    const syResult = normalizeAndValidateSchoolYear(formState.schoolYear ?? '');
+    if (syResult.error) {
+      setFormError(syResult.error);
+      return;
+    }
     setSaving(true);
     setFormError(null);
     try {
@@ -250,12 +379,20 @@ export function EducatorClassroomsView({
         classId: formState.classId.trim(),
         name: formState.name.trim(),
         schoolOrCenter: formState.schoolOrCenter.trim() || 'Community Learning Center',
-        schoolYear: (formState.schoolYear ?? '').trim(),
-        joinCode: (formState.joinCode.trim() || generateJoinCode(formState.name)).toUpperCase(),
+        schoolYear: syResult.value,
+        joinCode: (
+          formState.joinCode.trim() ||
+          generateUniqueJoinCode(formState.name, existingJoinCodes)
+        ).toUpperCase(),
         educatorEmail: formState.educatorEmail.trim() || currentUserEmail || '',
         ...(formState.educatorUid ? { educatorUid: formState.educatorUid } : {}),
         studentIds: formState.studentIds,
         assignedUnitIds: formState.assignedUnitIds,
+        status: editingClass
+          ? formState.status === 'archived'
+            ? 'archived'
+            : 'active'
+          : 'active',
         notes: (formState.notes ?? '').trim(),
       };
       if (editingClass) {
@@ -268,6 +405,26 @@ export function EducatorClassroomsView({
       setFormError(err instanceof Error ? err.message : 'Unable to save classroom.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleToggleArchive = async (classroom: Classroom) => {
+    const nextStatus: 'active' | 'archived' =
+      classroom.status === 'archived' ? 'active' : 'archived';
+    setArchivingClassId(classroom.classId);
+    try {
+      await onUpdate(classroom.classId, { status: nextStatus });
+      onNotify?.(
+        nextStatus === 'archived'
+          ? `Archived classroom "${classroom.name}".`
+          : `Restored classroom "${classroom.name}" to active cohorts.`
+      );
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error ? err.message : `Unable to update status for "${classroom.name}".`
+      );
+    } finally {
+      setArchivingClassId(null);
     }
   };
 
@@ -288,22 +445,46 @@ export function EducatorClassroomsView({
     }
   };
 
-  const handleEnrollInRoster = async (classroom: Classroom, studentId: string): Promise<boolean> => {
-    const cleanUid = studentId.trim();
-    if (!cleanUid) return false;
-    if (classroom.studentIds.includes(cleanUid)) {
-      setRosterError('That student is already enrolled in this classroom.');
-      return false;
-    }
-    if (!userMap.has(cleanUid)) {
-      setRosterError(`No learner profile found matching User ID "${cleanUid}". Verify the UID in Users first.`);
-      return false;
-    }
+  const handleEnrollInRoster = async (classroom: Classroom, identifier: string): Promise<boolean> => {
+    const clean = identifier.trim();
+    if (!clean) return false;
+
     setRosterSaving(true);
     setRosterError(null);
     try {
+      let resolvedUid = userMap.has(clean) ? clean : '';
+      if (!resolvedUid) {
+        const lower = clean.toLowerCase();
+        const localEmailMatch = users.find((u) => u.email.trim().toLowerCase() === lower);
+        if (localEmailMatch) {
+          resolvedUid = localEmailMatch.userId;
+        } else if (onLookupLearner) {
+          const lookup = await onLookupLearner(clean);
+          if (!lookup.user) {
+            setRosterError(
+              lookup.reason ??
+                `No learner profile found matching "${clean}". Check the exact email or User ID.`
+            );
+            return false;
+          }
+          resolvedUid = lookup.user.userId;
+        }
+      }
+
+      if (!resolvedUid) {
+        setRosterError(
+          `No learner profile found matching "${clean}". Verify the email address or User ID.`
+        );
+        return false;
+      }
+
+      if (classroom.studentIds.includes(resolvedUid)) {
+        setRosterError('That student is already enrolled in this classroom.');
+        return false;
+      }
+
       await onUpdate(classroom.classId, {
-        studentIds: [...classroom.studentIds, cleanUid],
+        studentIds: [...classroom.studentIds, resolvedUid],
       });
       setEnrollCandidateId('');
       return true;
@@ -371,21 +552,21 @@ export function EducatorClassroomsView({
 
   const filteredModalStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
-    return [...users]
+    return [...learnerUsers]
       .sort((a, b) => a.name.localeCompare(b.name))
       .filter((u) => {
         if (!q) return true;
         return u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
       });
-  }, [users, studentSearch]);
+  }, [learnerUsers, studentSearch]);
 
   const unenrolledRosterCandidates = useMemo(() => {
     if (!activeRosterClass) return [];
     const enrolledSet = new Set(activeRosterClass.studentIds);
-    return [...users]
+    return [...learnerUsers]
       .filter((u) => !enrolledSet.has(u.userId))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [activeRosterClass, users]);
+  }, [activeRosterClass, learnerUsers]);
 
   return (
     <div className="space-y-5">
@@ -424,39 +605,61 @@ export function EducatorClassroomsView({
               )}
             </select>
           )}
+
+          {hasArchivedClassrooms && (
+            <select
+              value={effectiveStatusFilter}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as 'active' | 'archived' | 'all')
+              }
+              aria-label="Filter classrooms by archive status"
+              className="brand-input w-full px-3.5 py-2 text-sm font-medium sm:w-auto"
+            >
+              <option value="active">Active Classrooms</option>
+              <option value="archived">Archived Classrooms</option>
+              <option value="all">All Classrooms</option>
+            </select>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
-        >
-          <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-          <span>New Classroom</span>
-        </button>
+        {!adminGovernanceOnly && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+          >
+            <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+            <span>New Classroom</span>
+          </button>
+        )}
       </div>
 
       {filteredClassrooms.length === 0 ? (
         <div className="brand-card px-6 py-12 text-center">
           <p className="text-sm text-cream-text2">
             {ownedClassrooms.length === 0
-              ? 'No classrooms or learning cohorts created yet.'
-              : 'No classrooms match your search or selected school year.'}
+              ? adminGovernanceOnly
+                ? 'No classrooms created yet. Educators create and manage classrooms from their teaching console (or via Educator Preview).'
+                : 'No classrooms or learning cohorts created yet.'
+              : 'No classrooms match your search or selected filters.'}
           </p>
           {ownedClassrooms.length === 0 ? (
-            <button
-              type="button"
-              onClick={openCreate}
-              className="brand-btn-primary mt-4 px-4 py-2 text-sm"
-            >
-              Create First Classroom
-            </button>
+            !adminGovernanceOnly ? (
+              <button
+                type="button"
+                onClick={openCreate}
+                className="brand-btn-primary mt-4 px-4 py-2 text-sm"
+              >
+                Create First Classroom
+              </button>
+            ) : null
           ) : (
             <button
               type="button"
               onClick={() => {
                 setSearch('');
                 setSchoolYearFilter('all');
+                setStatusFilter('active');
               }}
               className="brand-btn-secondary mt-4 px-4 py-2 text-xs"
             >
@@ -493,9 +696,16 @@ export function EducatorClassroomsView({
                         <GraduationCap className="h-5 w-5" aria-hidden="true" />
                       </div>
                       <div className="min-w-0">
-                        <h3 className="font-display text-lg font-semibold text-cream-text truncate">
-                          {classroom.name}
-                        </h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-display text-lg font-semibold text-cream-text truncate">
+                            {classroom.name}
+                          </h3>
+                          {classroom.status === 'archived' && (
+                            <span className="shrink-0 rounded-[10px] border border-cream-border bg-cream-tint px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-cream-text2">
+                              Archived
+                            </span>
+                          )}
+                        </div>
                         <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-cream-text2">
                           <span className="truncate">
                             {classroom.schoolOrCenter || 'Community Learning Center'}
@@ -507,23 +717,69 @@ export function EducatorClassroomsView({
                             </span>
                           )}
                         </p>
+                        {adminGovernanceOnly && (
+                          <p className="mt-0.5 text-[11px] font-medium text-cream-text2 truncate">
+                            Lead Educator:{' '}
+                            <span className="font-semibold text-cream-text">
+                              {classroom.educatorEmail || 'Unassigned'}
+                            </span>
+                          </p>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openEdit(classroom)}
-                        className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
-                        aria-label={`Edit ${classroom.name}`}
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
+                      {adminGovernanceOnly ? (
+                        <button
+                          type="button"
+                          onClick={() => openReassign(classroom)}
+                          className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
+                          aria-label={`Reassign lead educator for ${classroom.name}`}
+                          title="Reassign lead educator"
+                        >
+                          <UserCog className="h-4 w-4" />
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(classroom)}
+                            className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
+                            aria-label={`Edit ${classroom.name}`}
+                            title="Edit classroom"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={archivingClassId === classroom.classId}
+                            onClick={() => void handleToggleArchive(classroom)}
+                            className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-50"
+                            aria-label={
+                              classroom.status === 'archived'
+                                ? `Restore ${classroom.name}`
+                                : `Archive ${classroom.name}`
+                            }
+                            title={
+                              classroom.status === 'archived'
+                                ? 'Restore classroom'
+                                : 'Archive classroom'
+                            }
+                          >
+                            {classroom.status === 'archived' ? (
+                              <ArchiveRestore className="h-4 w-4 text-forest-600" />
+                            ) : (
+                              <Archive className="h-4 w-4" />
+                            )}
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => setDeletingClass(classroom)}
                         className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
                         aria-label={`Delete ${classroom.name}`}
+                        title="Delete classroom"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -691,76 +947,90 @@ export function EducatorClassroomsView({
                 </div>
               )}
 
-              <div>
-                <h3 className="font-display text-sm font-semibold text-cream-text">
-                  Enroll Student
-                </h3>
-                {unenrolledRosterCandidates.length > 0 && (
+              {adminGovernanceOnly ? (
+                <div className="rounded-[16px] border border-cream-border bg-cream-tint/45 px-4 py-3 text-xs text-cream-text2">
+                  Lead Educator:{' '}
+                  <span className="font-semibold text-cream-text">
+                    {activeRosterClass.educatorEmail || 'Unassigned'}
+                  </span>
+                  . Roster enrollment and class details are managed by the assigned educator (or via Educator Preview).
+                </div>
+              ) : activeRosterClass.status === 'archived' ? (
+                <div className="rounded-[16px] border border-gold-400/50 bg-gold-50 px-4 py-3 text-xs text-gold-900">
+                  This classroom is archived. Unarchive it before enrolling or removing learners.
+                </div>
+              ) : (
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-cream-text">
+                    Enroll Student
+                  </h3>
+                  {unenrolledRosterCandidates.length > 0 && (
+                    <div className="mt-2 flex items-center gap-2">
+                      <select
+                        value={enrollCandidateId}
+                        onChange={(e) => setEnrollCandidateId(e.target.value)}
+                        aria-label="Select student to enroll"
+                        className="brand-input flex-1 px-3 py-2 text-sm"
+                      >
+                        <option value="">Choose a learner to enroll...</option>
+                        {unenrolledRosterCandidates.map((u) => (
+                          <option key={u.userId} value={u.userId}>
+                            {u.name} (Lvl {u.level} · {u.totalXp.toLocaleString()} XP)
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!enrollCandidateId || rosterSaving}
+                        onClick={() => void handleEnrollInRoster(activeRosterClass, enrollCandidateId)}
+                        className="brand-btn-gold inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs disabled:opacity-50"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{rosterSaving ? 'Adding...' : 'Enroll'}</span>
+                      </button>
+                    </div>
+                  )}
                   <div className="mt-2 flex items-center gap-2">
-                    <select
-                      value={enrollCandidateId}
-                      onChange={(e) => setEnrollCandidateId(e.target.value)}
-                      aria-label="Select student to enroll"
-                      className="brand-input flex-1 px-3 py-2 text-sm"
-                    >
-                      <option value="">Choose a learner to enroll...</option>
-                      {unenrolledRosterCandidates.map((u) => (
-                        <option key={u.userId} value={u.userId}>
-                          {u.name} (Lvl {u.level} · {u.totalXp.toLocaleString()} XP)
-                        </option>
-                      ))}
-                    </select>
+                    <input
+                      type="text"
+                      value={manualStudentUid}
+                      disabled={rosterSaving}
+                      onChange={(e) => {
+                        setManualStudentUid(e.target.value);
+                        if (rosterError) setRosterError(null);
+                      }}
+                      placeholder="Enroll by Student Email or User ID (UID)..."
+                      aria-label="Enroll student by email or User ID"
+                      className="brand-input flex-1 px-3 py-2 text-xs disabled:opacity-50"
+                    />
                     <button
                       type="button"
-                      disabled={!enrollCandidateId || rosterSaving}
-                      onClick={() => void handleEnrollInRoster(activeRosterClass, enrollCandidateId)}
-                      className="brand-btn-gold inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs disabled:opacity-50"
+                      disabled={!manualStudentUid.trim() || rosterSaving}
+                      onClick={async () => {
+                        const cleanUid = manualStudentUid.trim();
+                        if (!cleanUid) return;
+                        const ok = await handleEnrollInRoster(activeRosterClass, cleanUid);
+                        if (ok) setManualStudentUid('');
+                      }}
+                      className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs disabled:opacity-50"
                     >
                       <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{rosterSaving ? 'Adding...' : 'Enroll'}</span>
                     </button>
                   </div>
-                )}
-                <div className="mt-2 flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={manualStudentUid}
-                    disabled={rosterSaving}
-                    onChange={(e) => {
-                      setManualStudentUid(e.target.value);
-                      if (rosterError) setRosterError(null);
-                    }}
-                    placeholder="Enroll by Student User ID (UID)..."
-                    aria-label="Enroll student by User ID"
-                    className="brand-input flex-1 px-3 py-2 font-mono text-xs disabled:opacity-50"
-                  />
-                  <button
-                    type="button"
-                    disabled={!manualStudentUid.trim() || rosterSaving}
-                    onClick={async () => {
-                      const cleanUid = manualStudentUid.trim();
-                      if (!cleanUid) return;
-                      const ok = await handleEnrollInRoster(activeRosterClass, cleanUid);
-                      if (ok) setManualStudentUid('');
-                    }}
-                    className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 text-xs disabled:opacity-50"
-                  >
-                    <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{rosterSaving ? 'Adding...' : 'Add UID'}</span>
-                  </button>
-                </div>
-                {rosterError && (
-                  <p
-                    className="mt-2 rounded-[12px] border border-semantic-red/30 bg-semantic-red/10 px-3 py-2 text-xs font-medium text-semantic-red-dark"
-                    role="alert"
-                  >
-                    {rosterError}
+                  {rosterError && (
+                    <p
+                      className="mt-2 rounded-[12px] border border-semantic-red/30 bg-semantic-red/10 px-3 py-2 text-xs font-medium text-semantic-red-dark"
+                      role="alert"
+                    >
+                      {rosterError}
+                    </p>
+                  )}
+                  <p className="mt-1.5 text-[11px] text-cream-text2">
+                    Share join code <span className="font-mono font-bold text-gold-800">{activeRosterClass.joinCode}</span> for learners to join from the mobile app, or enroll an existing student by exact Email or User ID.
                   </p>
-                )}
-                <p className="mt-1.5 text-[11px] text-cream-text2">
-                  Share join code <span className="font-mono font-bold text-gold-800">{activeRosterClass.joinCode}</span> for learners to join from the mobile app, or add an existing student by User ID.
-                </p>
-              </div>
+                </div>
+              )}
 
               <div>
                 <h3 className="font-display text-sm font-semibold text-cream-text">
@@ -830,18 +1100,20 @@ export function EducatorClassroomsView({
                             >
                               Stars
                             </button>
-                            <button
-                              type="button"
-                              disabled={rosterSaving}
-                              onClick={() =>
-                                void handleRemoveFromRoster(activeRosterClass, student.userId)
-                              }
-                              className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark disabled:opacity-50"
-                              aria-label={`Remove ${student.name} from class`}
-                              title="Remove from class"
-                            >
-                              <UserMinus className="h-4 w-4" />
-                            </button>
+                            {!adminGovernanceOnly && activeRosterClass.status !== 'archived' && (
+                              <button
+                                type="button"
+                                disabled={rosterSaving}
+                                onClick={() =>
+                                  void handleRemoveFromRoster(activeRosterClass, student.userId)
+                                }
+                                className="rounded-[12px] p-1.5 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark disabled:opacity-50"
+                                aria-label={`Remove ${student.name} from class`}
+                                title="Remove from class"
+                              >
+                                <UserMinus className="h-4 w-4" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -899,12 +1171,17 @@ export function EducatorClassroomsView({
                   onClick={() =>
                     setFormState((prev) => ({
                       ...prev,
-                      joinCode: generateJoinCode(prev.name || 'MANSAKA'),
+                      joinCode: generateUniqueJoinCode(
+                        prev.name || 'MANSAKA',
+                        existingJoinCodes
+                      ),
                     }))
                   }
-                  className="brand-btn-secondary whitespace-nowrap px-3 py-2 text-xs"
+                  title="Generate a unique join code"
+                  className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2 text-xs"
                 >
-                  Generate
+                  <RefreshCw className="h-3.5 w-3.5 text-forest-600" aria-hidden="true" />
+                  <span>{editingClass ? 'Regenerate' : 'Generate'}</span>
                 </button>
               </div>
             </div>
@@ -936,9 +1213,16 @@ export function EducatorClassroomsView({
                 type="text"
                 list="classroom-school-year-options"
                 value={formState.schoolYear ?? ''}
-                onChange={(e) =>
-                  setFormState((prev) => ({ ...prev, schoolYear: e.target.value }))
-                }
+                onChange={(e) => {
+                  setFormState((prev) => ({ ...prev, schoolYear: e.target.value }));
+                  if (formError) setFormError(null);
+                }}
+                onBlur={() => {
+                  const normalized = normalizeAndValidateSchoolYear(formState.schoolYear ?? '');
+                  if (!normalized.error) {
+                    setFormState((prev) => ({ ...prev, schoolYear: normalized.value }));
+                  }
+                }}
                 placeholder={`e.g., ${getDefaultSchoolYear()}`}
                 className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm"
               />
@@ -952,17 +1236,53 @@ export function EducatorClassroomsView({
 
           <div>
             <label htmlFor="class-educator" className="block text-xs font-bold text-cream-text">
-              Lead Educator Email
+              Lead Educator
             </label>
-            <input
-              id="class-educator"
-              type="email"
-              value={formState.educatorEmail}
-              onChange={(e) =>
-                setFormState((prev) => ({ ...prev, educatorEmail: e.target.value }))
-              }
-              className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
-            />
+            {isAdminPreview && educatorAccounts.length > 0 ? (
+              <select
+                id="class-educator"
+                value={formState.educatorEmail}
+                onChange={(e) => {
+                  const selectedEmail = e.target.value;
+                  const matched = educatorAccounts.find(
+                    (acc) => acc.email.toLowerCase() === selectedEmail.toLowerCase()
+                  );
+                  setFormState((prev) => ({
+                    ...prev,
+                    educatorEmail: matched?.email ?? selectedEmail,
+                    educatorUid: matched?.userId ?? prev.educatorUid,
+                  }));
+                }}
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
+              >
+                {formState.educatorEmail &&
+                  !educatorAccounts.some(
+                    (acc) => acc.email.toLowerCase() === formState.educatorEmail.toLowerCase()
+                  ) && (
+                    <option value={formState.educatorEmail}>
+                      {formState.educatorEmail} (Current Lead)
+                    </option>
+                  )}
+                {educatorAccounts.map((acc) => (
+                  <option key={acc.userId} value={acc.email}>
+                    {acc.email}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <>
+                <input
+                  id="class-educator"
+                  type="email"
+                  value={formState.educatorEmail}
+                  disabled
+                  className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
+                />
+                <p className="mt-1 text-[11px] text-cream-text2">
+                  Ownership stays synced to your Lead Educator account. Administrators can reassign ownership from the Classrooms table.
+                </p>
+              </>
+            )}
           </div>
 
           <div>
@@ -1081,6 +1401,114 @@ export function EducatorClassroomsView({
             </button>
           </div>
         </form>
+      </SlideOverDrawer>
+
+      {/* Admin Reassign Lead Educator Drawer */}
+      <SlideOverDrawer
+        open={Boolean(reassigningClass)}
+        title={reassigningClass ? `Reassign Lead Educator` : 'Reassign Lead Educator'}
+        subtitle={
+          reassigningClass
+            ? `${reassigningClass.name}${reassigningClass.schoolYear ? ` · SY ${reassigningClass.schoolYear}` : ''}`
+            : undefined
+        }
+        copyId={reassigningClass?.classId}
+        onClose={() => setReassigningClass(null)}
+      >
+        {reassigningClass && (
+          <form onSubmit={handleReassignSubmit} className="space-y-4">
+            <div className="rounded-[16px] border border-cream-border bg-cream-tint/45 p-3.5 text-xs leading-relaxed text-cream-text2">
+              Current Lead Educator:{' '}
+              <span className="font-semibold text-cream-text">
+                {reassigningClass.educatorEmail || 'Unassigned'}
+              </span>
+              . Reassigning transfers ownership of this classroom and its roster to the new educator.
+            </div>
+
+            {educatorAccounts.length > 0 && (
+              <div>
+                <label
+                  htmlFor="reassign-educator-select"
+                  className="block text-xs font-bold text-cream-text"
+                >
+                  Select Registered Educator
+                </label>
+                <select
+                  id="reassign-educator-select"
+                  value={
+                    educatorAccounts.some(
+                      (acc) => acc.email.toLowerCase() === reassignEmail.trim().toLowerCase()
+                    )
+                      ? reassignEmail.trim()
+                      : ''
+                  }
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setReassignEmail(e.target.value);
+                      if (reassignError) setReassignError(null);
+                    }
+                  }}
+                  className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
+                >
+                  <option value="">Choose an educator account...</option>
+                  {educatorAccounts.map((acc) => (
+                    <option key={acc.userId} value={acc.email}>
+                      {acc.email}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="reassign-educator-email"
+                className="block text-xs font-bold text-cream-text"
+              >
+                New Lead Educator Email
+              </label>
+              <input
+                id="reassign-educator-email"
+                type="email"
+                value={reassignEmail}
+                onChange={(e) => {
+                  setReassignEmail(e.target.value);
+                  if (reassignError) setReassignError(null);
+                }}
+                placeholder="educator@example.com"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
+                required
+              />
+            </div>
+
+            {reassignError && (
+              <p
+                className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-sm font-medium text-semantic-red-dark"
+                role="alert"
+              >
+                {reassignError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-3 border-t border-cream-border/70 pt-4">
+              <button
+                type="button"
+                onClick={() => setReassigningClass(null)}
+                className="brand-btn-secondary px-4 py-2 text-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={reassignSaving}
+                className="brand-btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-50"
+              >
+                <UserCog className="h-4 w-4 text-gold-400" aria-hidden="true" />
+                <span>{reassignSaving ? 'Reassigning...' : 'Save Lead Educator'}</span>
+              </button>
+            </div>
+          </form>
+        )}
       </SlideOverDrawer>
 
       <ConfirmDialog

@@ -19,9 +19,8 @@ import {
 import type {
   AdminRecord,
   AdminRole,
+  Classroom,
   LearnerUser,
-  LearningUnit,
-  Lesson,
   UserProgress,
 } from '../types/lumad';
 import type { ProvisionUserInput } from '../lib/authService';
@@ -31,14 +30,14 @@ import { SlideOverDrawer } from './SlideOverDrawer';
 
 interface UsersViewProps {
   users: LearnerUser[];
-  units: LearningUnit[];
-  lessons: Lesson[];
   userRoles: Record<string, AdminRole>;
   adminRecords?: AdminRecord[];
   userProgress?: UserProgress[];
+  classrooms?: Classroom[];
   adminSyncError?: string | null;
   currentUserId?: string | null;
   currentUserEmail?: string | null;
+  currentUserDisplayName?: string | null;
   onProvisionUser?: (input: ProvisionUserInput) => Promise<void>;
   onCreate: (user: LearnerUser) => Promise<void>;
   onUpdate: (userId: string, patch: Partial<LearnerUser>) => Promise<void>;
@@ -46,8 +45,20 @@ interface UsersViewProps {
     userId: string,
     role: AdminRole,
     email: string,
-    status?: 'active' | 'suspended'
+    status?: 'active' | 'suspended',
+    name?: string
   ) => Promise<void>;
+  onBulkUpdateRoles?: (
+    targets: Array<{
+      userId: string;
+      role: AdminRole;
+      email: string;
+      status?: 'active' | 'suspended';
+      name?: string;
+    }>,
+    mode: 'role' | 'status',
+    summaryTargetLabel: string
+  ) => Promise<number>;
   onDelete: (userId: string) => Promise<void>;
   onDeleteAdminOnly?: (userId: string) => Promise<void>;
   onSendPasswordReset?: (email: string) => Promise<void>;
@@ -72,18 +83,19 @@ function getInitials(name: string, email: string): string {
 
 export function UsersView({
   users,
-  units,
-  lessons,
   userRoles,
   adminRecords = [],
   userProgress = [],
+  classrooms = [],
   adminSyncError = null,
   currentUserId = null,
   currentUserEmail = null,
+  currentUserDisplayName = null,
   onProvisionUser,
   onCreate,
   onUpdate,
   onUpdateRole,
+  onBulkUpdateRoles,
   onDelete,
   onDeleteAdminOnly,
   onSendPasswordReset,
@@ -91,7 +103,6 @@ export function UsersView({
   onNotify,
 }: UsersViewProps) {
   const [search, setSearch] = useState('');
-  const [unitFilter, setUnitFilter] = useState<string>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | AdminRole>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -107,6 +118,9 @@ export function UsersView({
   const [selectedRoleState, setSelectedRoleState] = useState<AdminRole>('learner');
   const [selectedStatusState, setSelectedStatusState] = useState<'active' | 'suspended'>('active');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkRole, setBulkRole] = useState<AdminRole>('learner');
+  const [bulkApplying, setBulkApplying] = useState(false);
   const [resetSending, setResetSending] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<{
     type: 'success' | 'error';
@@ -120,17 +134,40 @@ export function UsersView({
     totalXp: 0,
     level: 1,
     streakDays: 0,
-    currentUnitId: units[0]?.unitId ?? '',
-    currentLessonId: lessons[0]?.lessonId ?? '',
+    currentUnitId: '',
+    currentLessonId: '',
     status: 'active',
   });
 
-  const unitMap = useMemo(() => new Map(units.map((u) => [u.unitId, u])), [units]);
-  const lessonMap = useMemo(() => new Map(lessons.map((l) => [l.lessonId, l])), [lessons]);
   const adminRecordMap = useMemo(
     () => new Map(adminRecords.map((r) => [r.userId, r])),
     [adminRecords]
   );
+
+  const getLedClassroomsForUser = useMemo(() => {
+    return (userId: string, email: string) => {
+      const normalizedEmail = email.trim().toLowerCase();
+      return classrooms.filter(
+        (c) =>
+          (c.educatorUid && c.educatorUid === userId) ||
+          (normalizedEmail && c.educatorEmail.trim().toLowerCase() === normalizedEmail)
+      );
+    };
+  }, [classrooms]);
+
+  const formatLedClassroomGuardMessage = (
+    userName: string,
+    led: Classroom[],
+    action: 'demote' | 'delete'
+  ): string => {
+    const names = led
+      .slice(0, 3)
+      .map((c) => `"${c.name}"`)
+      .join(', ');
+    const extra = led.length > 3 ? ` and ${led.length - 3} more` : '';
+    const verb = action === 'delete' ? 'delete' : 'change the role to Learner for';
+    return `Cannot ${verb} ${userName}: this account still leads ${led.length} classroom${led.length === 1 ? '' : 's'} (${names}${extra}). Reassign or delete those classrooms in Classrooms first.`;
+  };
 
   // Merge Firestore `users` with `admins` collection records so every registered user appears
   const unifiedUsers = useMemo<UnifiedUserRow[]>(() => {
@@ -141,8 +178,13 @@ export function UsersView({
       const adminRec = adminRecordMap.get(u.userId);
       const status =
         u.status === 'suspended' || adminRec?.status === 'suspended' ? 'suspended' : 'active';
+      const resolvedName =
+        u.name && u.name !== 'Unnamed User'
+          ? u.name
+          : adminRec?.name?.trim() || u.name;
       byId.set(u.userId, {
         ...u,
+        name: resolvedName,
         role,
         status,
         hasLearnerProfile: true,
@@ -151,9 +193,9 @@ export function UsersView({
 
     for (const rec of adminRecords) {
       if (!byId.has(rec.userId)) {
-        const displayName = rec.email
-          ? rec.email.split('@')[0]
-          : `Account (${rec.userId.slice(0, 6)})`;
+        const displayName =
+          rec.name?.trim() ||
+          (rec.email ? rec.email.split('@')[0] : `Account (${rec.userId.slice(0, 6)})`);
         byId.set(rec.userId, {
           userId: rec.userId,
           name: displayName,
@@ -193,7 +235,9 @@ export function UsersView({
       const email = currentUserEmail ?? '';
       byId.set(currentUserId, {
         userId: currentUserId,
-        name: email ? email.split('@')[0] : 'Current Administrator',
+        name:
+          currentUserDisplayName?.trim() ||
+          (email ? email.split('@')[0] : 'Current Administrator'),
         email,
         totalXp: 0,
         level: 1,
@@ -211,7 +255,21 @@ export function UsersView({
       if (roleDiff !== 0) return roleDiff;
       return a.name.localeCompare(b.name);
     });
-  }, [users, adminRecords, adminRecordMap, userProgress, userRoles, currentUserId, currentUserEmail]);
+  }, [
+    users,
+    adminRecords,
+    adminRecordMap,
+    userProgress,
+    userRoles,
+    currentUserId,
+    currentUserEmail,
+    currentUserDisplayName,
+  ]);
+
+  const activeAdminCount = useMemo(
+    () => unifiedUsers.filter((u) => u.role === 'admin' && u.status !== 'suspended').length,
+    [unifiedUsers]
+  );
 
   const roleCounts = useMemo(() => {
     const counts = { total: unifiedUsers.length, admin: 0, educator: 0, learner: 0, suspended: 0 };
@@ -225,7 +283,6 @@ export function UsersView({
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return unifiedUsers.filter((u) => {
-      if (unitFilter !== 'all' && u.currentUnitId !== unitFilter) return false;
       if (roleFilter !== 'all' && u.role !== roleFilter) return false;
       if (statusFilter !== 'all' && (u.status ?? 'active') !== statusFilter) return false;
       if (!q) return true;
@@ -235,16 +292,60 @@ export function UsersView({
         u.userId.toLowerCase().includes(q)
       );
     });
-  }, [unifiedUsers, search, unitFilter, roleFilter, statusFilter]);
+  }, [unifiedUsers, search, roleFilter, statusFilter]);
 
   useEffect(() => {
     setPage(1);
-  }, [search, unitFilter, roleFilter, statusFilter]);
+  }, [search, roleFilter, statusFilter]);
+
+  useEffect(() => {
+    const validIds = new Set(unifiedUsers.map((u) => u.userId));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [unifiedUsers]);
+
+  const paginatedUsers = useMemo(
+    () => filteredUsers.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
+    [filteredUsers, page]
+  );
+
+  const selectedUsers = useMemo(
+    () => unifiedUsers.filter((u) => selectedIds.has(u.userId)),
+    [unifiedUsers, selectedIds]
+  );
+
+  const allPageSelected =
+    paginatedUsers.length > 0 && paginatedUsers.every((u) => selectedIds.has(u.userId));
+
+  const toggleSelectUser = (uid: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(uid)) next.delete(uid);
+      else next.add(uid);
+      return next;
+    });
+  };
+
+  const toggleSelectPage = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        for (const u of paginatedUsers) next.delete(u.userId);
+      } else {
+        for (const u of paginatedUsers) next.add(u.userId);
+      }
+      return next;
+    });
+  };
 
   const openCreate = () => {
-    const defaultUnitId = units[0]?.unitId ?? '';
-    const defaultLessonId =
-      lessons.find((l) => l.unitId === defaultUnitId)?.lessonId ?? lessons[0]?.lessonId ?? '';
     setEditingUser(null);
     setFormError(null);
     setResetFeedback(null);
@@ -257,8 +358,8 @@ export function UsersView({
       totalXp: 0,
       level: 1,
       streakDays: 0,
-      currentUnitId: defaultUnitId,
-      currentLessonId: defaultLessonId,
+      currentUnitId: '',
+      currentLessonId: '',
       status: 'active',
     });
     setDrawerOpen(true);
@@ -305,16 +406,6 @@ export function UsersView({
     }
   };
 
-  const handleUnitChange = (newUnitId: string) => {
-    const unitLessons = lessons.filter((l) => l.unitId === newUnitId);
-    const keepCurrent = unitLessons.some((l) => l.lessonId === formState.currentLessonId);
-    setFormState((prev) => ({
-      ...prev,
-      currentUnitId: newUnitId,
-      currentLessonId: keepCurrent ? prev.currentLessonId : unitLessons[0]?.lessonId ?? '',
-    }));
-  };
-
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const cleanId = formState.userId.trim();
@@ -343,8 +434,6 @@ export function UsersView({
           name: cleanName,
           email: cleanEmail,
           role: selectedRoleState,
-          currentUnitId: selectedRoleState === 'learner' ? formState.currentUnitId : undefined,
-          currentLessonId: selectedRoleState === 'learner' ? formState.currentLessonId : undefined,
         });
         setDrawerOpen(false);
         return;
@@ -354,22 +443,53 @@ export function UsersView({
         setFormError('User ID, name, and email are required.');
         return;
       }
-      const payload: LearnerUser = {
-        ...formState,
-        userId: cleanId,
-        name: cleanName,
-        email: cleanEmail,
-        totalXp: Math.max(0, Number(formState.totalXp) || 0),
-        level: Math.max(1, Number(formState.level) || 1),
-        streakDays: Math.max(0, Number(formState.streakDays) || 0),
-        status: selectedStatusState,
-      };
+      if (editingUser && currentUserId && editingUser.userId === currentUserId) {
+        const currentStatus = editingUser.status === 'suspended' ? 'suspended' : 'active';
+        if (selectedRoleState !== editingUser.role || selectedStatusState !== currentStatus) {
+          setFormError('You cannot change your own administrator role or suspend your own active session.');
+          setSaving(false);
+          return;
+        }
+      }
+      if (
+        editingUser &&
+        editingUser.role === 'admin' &&
+        editingUser.status !== 'suspended' &&
+        activeAdminCount <= 1 &&
+        (selectedRoleState !== 'admin' || selectedStatusState === 'suspended')
+      ) {
+        setFormError('Cannot demote or suspend the last active administrator account.');
+        setSaving(false);
+        return;
+      }
+      if (editingUser && selectedRoleState === 'learner' && editingUser.role !== 'learner') {
+        const led = getLedClassroomsForUser(editingUser.userId, editingUser.email);
+        if (led.length > 0) {
+          setFormError(formatLedClassroomGuardMessage(editingUser.name, led, 'demote'));
+          setSaving(false);
+          return;
+        }
+      }
       if (editingUser && editingUser.hasLearnerProfile) {
-        await onUpdate(editingUser.userId, payload);
+        await onUpdate(editingUser.userId, {
+          name: cleanName,
+          status: selectedStatusState,
+        });
       } else if (selectedRoleState === 'learner') {
+        const payload: LearnerUser = {
+          userId: cleanId,
+          name: cleanName,
+          email: cleanEmail,
+          totalXp: 0,
+          level: 1,
+          streakDays: 0,
+          currentUnitId: '',
+          currentLessonId: '',
+          status: selectedStatusState,
+        };
         await onCreate(payload);
       }
-      await onUpdateRole(payload.userId, selectedRoleState, payload.email, selectedStatusState);
+      await onUpdateRole(cleanId, selectedRoleState, cleanEmail, selectedStatusState, cleanName);
       setDrawerOpen(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save user record.');
@@ -380,10 +500,30 @@ export function UsersView({
 
   const handleInlineRoleChange = async (user: UnifiedUserRow, nextRole: AdminRole) => {
     if (nextRole === user.role) return;
+    if (currentUserId && user.userId === currentUserId) {
+      setActionError('You cannot change your own administrator role.');
+      return;
+    }
+    if (
+      user.role === 'admin' &&
+      user.status !== 'suspended' &&
+      activeAdminCount <= 1 &&
+      nextRole !== 'admin'
+    ) {
+      setActionError('Cannot demote the last active administrator account.');
+      return;
+    }
+    if (nextRole === 'learner' && user.role !== 'learner') {
+      const led = getLedClassroomsForUser(user.userId, user.email);
+      if (led.length > 0) {
+        setActionError(formatLedClassroomGuardMessage(user.name, led, 'demote'));
+        return;
+      }
+    }
     setActionError(null);
     setUpdatingRoleId(user.userId);
     try {
-      await onUpdateRole(user.userId, nextRole, user.email);
+      await onUpdateRole(user.userId, nextRole, user.email, user.status ?? 'active', user.name);
     } catch (err) {
       setActionError(
         err instanceof Error
@@ -397,11 +537,34 @@ export function UsersView({
 
   const handleConfirmDelete = async () => {
     if (!deletingUser) return;
+    if (currentUserId && deletingUser.userId === currentUserId) {
+      const msg = 'You cannot delete your own active administrator account.';
+      setDeleteError(msg);
+      setActionError(msg);
+      return;
+    }
+    if (
+      deletingUser.role === 'admin' &&
+      deletingUser.status !== 'suspended' &&
+      activeAdminCount <= 1
+    ) {
+      const msg = 'Cannot delete the last active administrator account.';
+      setDeleteError(msg);
+      setActionError(msg);
+      return;
+    }
+    const led = getLedClassroomsForUser(deletingUser.userId, deletingUser.email);
+    if (led.length > 0) {
+      const msg = formatLedClassroomGuardMessage(deletingUser.name, led, 'delete');
+      setDeleteError(msg);
+      setActionError(msg);
+      return;
+    }
     setSaving(true);
     setActionError(null);
     setDeleteError(null);
     try {
-      if (deletingUser.hasLearnerProfile) {
+      if (deletingUser.hasLearnerProfile || deletingUser.hasProgressOnly) {
         await onDelete(deletingUser.userId);
       } else if (onDeleteAdminOnly) {
         await onDeleteAdminOnly(deletingUser.userId);
@@ -426,31 +589,23 @@ export function UsersView({
     }
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = (targetRows: UnifiedUserRow[] = filteredUsers) => {
     const header = [
       'userId',
       'name',
       'email',
       'role',
       'status',
-      'totalXp',
-      'level',
-      'streakDays',
-      'currentUnitId',
-      'currentLessonId',
+      'profileType',
     ];
-    const rows = filteredUsers.map((u) =>
+    const rows = targetRows.map((u) =>
       toCsvRow([
         u.userId,
         u.name,
         u.email,
         u.role,
         u.status ?? 'active',
-        u.totalXp,
-        u.level,
-        u.streakDays,
-        u.currentUnitId,
-        u.currentLessonId,
+        u.hasLearnerProfile ? 'learner_profile' : u.hasProgressOnly ? 'progress_only' : 'role_only',
       ])
     );
     const csv = [header.join(','), ...rows].join('\n');
@@ -463,10 +618,121 @@ export function UsersView({
     anchor.click();
     anchor.remove();
     URL.revokeObjectURL(url);
-    onNotify?.(`Exported ${filteredUsers.length} user record${filteredUsers.length === 1 ? '' : 's'} to CSV.`);
+    onNotify?.(`Exported ${targetRows.length} user record${targetRows.length === 1 ? '' : 's'} to CSV.`);
   };
 
-  const lessonsForSelectedUnit = lessons.filter((l) => l.unitId === formState.currentUnitId);
+  const handleBulkRoleApply = async () => {
+    const targets = selectedUsers.filter((u) => u.userId !== currentUserId);
+    if (targets.length === 0) {
+      setActionError('Select at least one other user account to update roles.');
+      return;
+    }
+    if (bulkRole !== 'admin') {
+      const affectedActiveAdmins = targets.filter(
+        (u) => u.role === 'admin' && u.status !== 'suspended'
+      ).length;
+      if (affectedActiveAdmins > 0 && activeAdminCount - affectedActiveAdmins < 1) {
+        setActionError('Cannot demote all remaining active administrator accounts.');
+        return;
+      }
+    }
+    if (bulkRole === 'learner') {
+      for (const user of targets) {
+        if (user.role !== 'learner') {
+          const led = getLedClassroomsForUser(user.userId, user.email);
+          if (led.length > 0) {
+            setActionError(formatLedClassroomGuardMessage(user.name, led, 'demote'));
+            return;
+          }
+        }
+      }
+    }
+    setBulkApplying(true);
+    setActionError(null);
+    let updated = 0;
+    try {
+      if (onBulkUpdateRoles) {
+        updated = await onBulkUpdateRoles(
+          targets.map((user) => ({
+            userId: user.userId,
+            role: bulkRole,
+            email: user.email,
+            status: user.status ?? 'active',
+            name: user.name,
+          })),
+          'role',
+          bulkRole
+        );
+      } else {
+        for (const user of targets) {
+          await onUpdateRole(user.userId, bulkRole, user.email, user.status ?? 'active', user.name);
+          updated += 1;
+        }
+      }
+      setSelectedIds(new Set());
+      onNotify?.(`Updated role to ${bulkRole} for ${updated} selected user${updated === 1 ? '' : 's'}.`);
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : `Completed ${updated} of ${targets.length} updates before encountering an error.`
+      );
+    } finally {
+      setBulkApplying(false);
+    }
+  };
+
+  const handleBulkStatusApply = async (nextStatus: 'active' | 'suspended') => {
+    const targets = selectedUsers.filter((u) => u.userId !== currentUserId);
+    if (targets.length === 0) {
+      setActionError('Select at least one other user account to update account status.');
+      return;
+    }
+    if (nextStatus === 'suspended') {
+      const affectedActiveAdmins = targets.filter(
+        (u) => u.role === 'admin' && u.status !== 'suspended'
+      ).length;
+      if (affectedActiveAdmins > 0 && activeAdminCount - affectedActiveAdmins < 1) {
+        setActionError('Cannot suspend all remaining active administrator accounts.');
+        return;
+      }
+    }
+    setBulkApplying(true);
+    setActionError(null);
+    let updated = 0;
+    try {
+      if (onBulkUpdateRoles) {
+        updated = await onBulkUpdateRoles(
+          targets.map((user) => ({
+            userId: user.userId,
+            role: user.role,
+            email: user.email,
+            status: nextStatus,
+            name: user.name,
+          })),
+          'status',
+          nextStatus
+        );
+      } else {
+        for (const user of targets) {
+          await onUpdateRole(user.userId, user.role, user.email, nextStatus, user.name);
+          updated += 1;
+        }
+      }
+      setSelectedIds(new Set());
+      onNotify?.(
+        `${nextStatus === 'suspended' ? 'Suspended' : 'Activated'} ${updated} selected account${updated === 1 ? '' : 's'}.`
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : `Completed ${updated} of ${targets.length} updates before encountering an error.`
+      );
+    } finally {
+      setBulkApplying(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -597,27 +863,13 @@ export function UsersView({
             <option value="active">Active ({roleCounts.total - roleCounts.suspended})</option>
             <option value="suspended">Suspended ({roleCounts.suspended})</option>
           </select>
-
-          <select
-            value={unitFilter}
-            onChange={(e) => setUnitFilter(e.target.value)}
-            aria-label="Filter users by current unit"
-            className="brand-input px-3.5 py-2 text-sm font-medium"
-          >
-            <option value="all">All Units ({unifiedUsers.length})</option>
-            {units.map((u) => (
-              <option key={u.unitId} value={u.unitId}>
-                Unit {u.unitNumber}: {u.title}
-              </option>
-            ))}
-          </select>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {filteredUsers.length > 0 && (
             <button
               type="button"
-              onClick={handleExportCsv}
+              onClick={() => handleExportCsv(filteredUsers)}
               className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap px-3.5 py-2 text-sm text-forest-600"
               title="Export filtered users list to CSV"
             >
@@ -669,6 +921,70 @@ export function UsersView({
         </div>
       )}
 
+      {/* Bulk Action Bar */}
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] border border-forest-300 bg-forest-50/80 px-4 py-3 text-xs">
+          <div className="flex items-center gap-3">
+            <span className="font-bold text-forest-800">
+              {selectedIds.size} user{selectedIds.size === 1 ? '' : 's'} selected
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="font-semibold text-cream-text2 hover:text-cream-text hover:underline"
+            >
+              Clear selection
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={bulkRole}
+              onChange={(e) => setBulkRole(e.target.value as AdminRole)}
+              aria-label="Bulk role selection"
+              disabled={bulkApplying}
+              className="brand-input px-2.5 py-1.5 text-xs font-semibold"
+            >
+              <option value="learner">Learner</option>
+              <option value="educator">Educator</option>
+              <option value="admin">Admin</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => void handleBulkRoleApply()}
+              disabled={bulkApplying}
+              className="brand-btn-secondary px-3 py-1.5 text-xs font-bold text-forest-700 disabled:opacity-50"
+            >
+              {bulkApplying ? 'Applying...' : 'Apply Role'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBulkStatusApply('active')}
+              disabled={bulkApplying}
+              className="brand-btn-secondary px-3 py-1.5 text-xs font-bold text-semantic-green-dark disabled:opacity-50"
+            >
+              Activate
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBulkStatusApply('suspended')}
+              disabled={bulkApplying}
+              className="brand-btn-secondary px-3 py-1.5 text-xs font-bold text-semantic-red-dark disabled:opacity-50"
+            >
+              Suspend
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportCsv(selectedUsers)}
+              disabled={bulkApplying}
+              className="brand-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <Download className="h-3.5 w-3.5 text-gold-400" aria-hidden="true" />
+              <span>Export Selected</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Users Table */}
       <div className="brand-card overflow-hidden">
         <div className="flex items-center justify-between border-b border-cream-border bg-cream-tint/40 px-4 py-2.5 text-xs font-bold text-cream-text2">
@@ -676,14 +992,13 @@ export function UsersView({
             Showing {filteredUsers.length} of {unifiedUsers.length} user
             {unifiedUsers.length === 1 ? '' : 's'}
           </span>
-          {(search || roleFilter !== 'all' || statusFilter !== 'all' || unitFilter !== 'all') && (
+          {(search || roleFilter !== 'all' || statusFilter !== 'all') && (
             <button
               type="button"
               onClick={() => {
                 setSearch('');
                 setRoleFilter('all');
                 setStatusFilter('all');
-                setUnitFilter('all');
               }}
               className="text-forest-600 hover:underline"
             >
@@ -696,18 +1011,25 @@ export function UsersView({
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
+                <th className="w-10 px-4 py-3">
+                  <input
+                    type="checkbox"
+                    checked={allPageSelected}
+                    onChange={toggleSelectPage}
+                    aria-label="Select all users on current page"
+                    className="h-4 w-4 accent-forest-600"
+                  />
+                </th>
                 <th className="px-4 py-3">User</th>
                 <th className="px-4 py-3">Role</th>
-                <th className="px-4 py-3 text-right">Total XP</th>
-                <th className="px-4 py-3 text-right">Level / Streak</th>
-                <th className="px-4 py-3">Current Placement</th>
+                <th className="px-4 py-3">Account Status</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-cream-border/60">
               {filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-cream-text2">
+                  <td colSpan={5} className="px-4 py-12 text-center text-sm text-cream-text2">
                     {unifiedUsers.length === 0 ? (
                       <div className="space-y-3">
                         <p>No user accounts found yet.</p>
@@ -725,15 +1047,26 @@ export function UsersView({
                   </td>
                 </tr>
               ) : (
-                filteredUsers
-                  .slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
-                  .map((user) => {
-                  const unit = unitMap.get(user.currentUnitId);
-                  const lesson = lessonMap.get(user.currentLessonId);
+                paginatedUsers.map((user) => {
                   const isCurrentUser = currentUserId !== null && user.userId === currentUserId;
+                  const mustChangePassword = Boolean(adminRecordMap.get(user.userId)?.mustChangePassword);
 
                   return (
-                    <tr key={user.userId} className="transition-colors hover:bg-gold-50">
+                    <tr
+                      key={user.userId}
+                      className={`transition-colors hover:bg-gold-50 ${
+                        selectedIds.has(user.userId) ? 'bg-forest-50/40' : ''
+                      }`}
+                    >
+                      <td className="w-10 px-4 py-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(user.userId)}
+                          onChange={() => toggleSelectUser(user.userId)}
+                          aria-label={`Select ${user.name}`}
+                          className="h-4 w-4 accent-forest-600"
+                        />
+                      </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
                           <div
@@ -806,7 +1139,7 @@ export function UsersView({
                         <div className="flex items-center gap-2">
                           <select
                             value={user.role}
-                            disabled={updatingRoleId === user.userId}
+                            disabled={isCurrentUser || updatingRoleId === user.userId || bulkApplying}
                             onChange={(e) =>
                               void handleInlineRoleChange(user, e.target.value as AdminRole)
                             }
@@ -830,37 +1163,37 @@ export function UsersView({
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-gold-800 tabular-nums">
-                        {user.hasLearnerProfile ? user.totalXp.toLocaleString() : '—'}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
-                        {user.hasLearnerProfile ? (
-                          <>
-                            <span className="font-bold text-cream-text">Lvl {user.level}</span>
-                            <span className="text-cream-text2"> · </span>
-                            <span className="font-semibold text-terracotta">{user.streakDays}d</span>
-                          </>
-                        ) : (
-                          <span className="text-cream-text3">—</span>
-                        )}
-                      </td>
                       <td className="px-4 py-3">
-                        {user.hasLearnerProfile ? (
-                          <>
-                            <div className="text-xs font-bold text-cream-text">
-                              {unit ? `Unit ${unit.unitNumber}: ${unit.title}` : 'Unassigned'}
-                            </div>
-                            <div className="text-xs text-cream-text2">
-                              {lesson ? lesson.title : 'Not started'}
-                            </div>
-                          </>
-                        ) : (
-                          <span className="text-xs text-cream-text3">Admin / Educator Portal</span>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center rounded-[10px] border px-2.5 py-0.5 text-xs font-bold ${
+                              user.status === 'suspended'
+                                ? 'border-semantic-red/35 bg-semantic-red/10 text-semantic-red-dark'
+                                : 'border-semantic-green/35 bg-semantic-green/10 text-semantic-green-dark'
+                            }`}
+                          >
+                            {user.status === 'suspended' ? 'Suspended' : 'Active'}
+                          </span>
+                          {mustChangePassword && (
+                            <span
+                              className="rounded-[10px] border border-gold-400/60 bg-gold-50 px-2 py-0.5 text-[11px] font-bold text-gold-900"
+                              title="User must change temporary password on first login"
+                            >
+                              First-Login Pending
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 text-xs text-cream-text2">
+                          {user.hasLearnerProfile
+                            ? 'Learner profile synced'
+                            : user.hasProgressOnly
+                              ? 'Progress record only'
+                              : 'Portal role directory'}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1">
-                          {user.hasLearnerProfile && (
+                          {user.role === 'learner' && user.hasLearnerProfile && (
                             <button
                               type="button"
                               onClick={() => onInspectProgress(user.userId)}
@@ -880,10 +1213,25 @@ export function UsersView({
                           >
                             <Pencil className="h-4 w-4" />
                           </button>
-                          {!isCurrentUser && (user.hasLearnerProfile || onDeleteAdminOnly) && (
+                          {!isCurrentUser &&
+                            (user.hasLearnerProfile || user.hasProgressOnly || onDeleteAdminOnly) && (
                             <button
                               type="button"
-                              onClick={() => setDeletingUser(user)}
+                              onClick={() => {
+                                const isLastActiveAdmin =
+                                  user.role === 'admin' &&
+                                  user.status !== 'suspended' &&
+                                  activeAdminCount <= 1;
+                                const led = getLedClassroomsForUser(user.userId, user.email);
+                                setDeleteError(
+                                  isLastActiveAdmin
+                                    ? 'Cannot delete the last active administrator account.'
+                                    : led.length > 0
+                                      ? formatLedClassroomGuardMessage(user.name, led, 'delete')
+                                      : null
+                                );
+                                setDeletingUser(user);
+                              }}
                               className="rounded-[12px] p-2 text-cream-text2 transition-colors hover:bg-semantic-red/10 hover:text-semantic-red-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-semantic-red"
                               title="Delete user account"
                               aria-label={`Delete ${user.name}`}
@@ -984,8 +1332,9 @@ export function UsersView({
               <select
                 id="user-role-select"
                 value={selectedRoleState}
+                disabled={Boolean(editingUser && currentUserId && editingUser.userId === currentUserId)}
                 onChange={(e) => setSelectedRoleState(e.target.value as AdminRole)}
-                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm font-semibold"
+                className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm font-semibold disabled:opacity-60"
               >
                 <option value="learner">Learner (App access only)</option>
                 <option value="educator">Educator (Classrooms &amp; Progress)</option>
@@ -1030,18 +1379,10 @@ export function UsersView({
                 id="user-name"
                 type="text"
                 value={formState.name}
-                disabled={Boolean(
-                  editingUser && !editingUser.hasLearnerProfile && selectedRoleState !== 'learner'
-                )}
                 onChange={(e) => setFormState((prev) => ({ ...prev, name: e.target.value }))}
                 className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm disabled:bg-cream-tint/60 disabled:text-cream-text2"
                 required
               />
-              {editingUser && !editingUser.hasLearnerProfile && selectedRoleState !== 'learner' && (
-                <p className="mt-1 text-[11px] text-cream-text2">
-                  Staff display names are managed in Account Settings or created when assigned a Learner profile.
-                </p>
-              )}
             </div>
 
             <div>
@@ -1059,108 +1400,6 @@ export function UsersView({
               />
             </div>
           </div>
-
-          {((editingUser && editingUser.hasLearnerProfile) ||
-            selectedRoleState === 'learner' ||
-            (!editingUser && !onProvisionUser)) && (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div>
-                <label htmlFor="user-xp" className="block text-xs font-bold text-cream-text">
-                  Total XP
-                </label>
-                <input
-                  id="user-xp"
-                  type="number"
-                  min={0}
-                  value={formState.totalXp}
-                  onChange={(e) =>
-                    setFormState((prev) => ({ ...prev, totalXp: Number(e.target.value) }))
-                  }
-                  className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="user-level" className="block text-xs font-bold text-cream-text">
-                  Level
-                </label>
-                <input
-                  id="user-level"
-                  type="number"
-                  min={1}
-                  value={formState.level}
-                  onChange={(e) =>
-                    setFormState((prev) => ({ ...prev, level: Number(e.target.value) }))
-                  }
-                  className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="user-streak" className="block text-xs font-bold text-cream-text">
-                  Streak Days
-                </label>
-                <input
-                  id="user-streak"
-                  type="number"
-                  min={0}
-                  value={formState.streakDays}
-                  onChange={(e) =>
-                    setFormState((prev) => ({ ...prev, streakDays: Number(e.target.value) }))
-                  }
-                  className="brand-input mt-1.5 w-full px-3.5 py-2 font-mono text-sm tabular-nums"
-                />
-              </div>
-            </div>
-          )}
-
-          {((editingUser && editingUser.hasLearnerProfile) || selectedRoleState === 'learner') && (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label htmlFor="user-unit" className="block text-xs font-bold text-cream-text">
-                  Current Unit (currentUnitId)
-                </label>
-                <select
-                  id="user-unit"
-                  value={formState.currentUnitId}
-                  onChange={(e) => handleUnitChange(e.target.value)}
-                  className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
-                >
-                  <option value="">Select unit</option>
-                  {units.map((u) => (
-                    <option key={u.unitId} value={u.unitId}>
-                      Unit {u.unitNumber}: {u.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label htmlFor="user-lesson" className="block text-xs font-bold text-cream-text">
-                  Current Lesson (currentLessonId)
-                </label>
-                <select
-                  id="user-lesson"
-                  value={formState.currentLessonId}
-                  onChange={(e) =>
-                    setFormState((prev) => ({ ...prev, currentLessonId: e.target.value }))
-                  }
-                  className="brand-input mt-1.5 w-full px-3.5 py-2 text-sm"
-                >
-                  <option value="">
-                    {formState.currentUnitId && lessonsForSelectedUnit.length === 0
-                      ? 'No lessons in selected unit'
-                      : 'Select lesson'}
-                  </option>
-                  {(formState.currentUnitId ? lessonsForSelectedUnit : lessons).map((l) => (
-                    <option key={l.lessonId} value={l.lessonId}>
-                      {l.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          )}
 
           {editingUser && onSendPasswordReset && (formState.email.trim() || editingUser.email.trim()) && (
             <div className="rounded-[16px] border border-cream-border bg-cream-tint/50 p-3.5 space-y-2.5">
@@ -1235,7 +1474,9 @@ export function UsersView({
           deletingUser
             ? deletingUser.hasLearnerProfile
               ? `Permanently delete ${deletingUser.name} (${deletingUser.email}), their Firestore progress and role records, and remove their Firebase Authentication login (when Service Account is configured)?`
-              : `Remove role entry for ${deletingUser.name} (${deletingUser.email}) and delete their Firebase Authentication login (when Service Account is configured)?`
+              : deletingUser.hasProgressOnly
+                ? `Permanently delete orphan progress records for ${deletingUser.name} (${deletingUser.userId})?`
+                : `Remove role entry for ${deletingUser.name} (${deletingUser.email}) and delete their Firebase Authentication login (when Service Account is configured)?`
             : ''
         }
         confirmLabel="Delete Account"

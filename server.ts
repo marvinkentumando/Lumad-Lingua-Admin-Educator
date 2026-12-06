@@ -250,15 +250,14 @@ async function verifyStaffSession(
           ? 'admin'
           : rawRole === 'educator'
             ? 'educator'
-            : BOOTSTRAP_ADMIN_EMAILS.has(email) && emailVerified
-              ? 'admin'
-              : 'learner';
+            : rawRole === 'learner'
+              ? 'learner'
+              : BOOTSTRAP_ADMIN_EMAILS.has(email) && emailVerified
+                ? 'admin'
+                : 'learner';
 
       if (allowedRoles.has(normalizedRole)) {
         return { uid, email, emailVerified, role: normalizedRole, idToken };
-      }
-      if (BOOTSTRAP_ADMIN_EMAILS.has(email) && emailVerified && allowedRoles.has('admin') && rawRole !== 'educator' && rawRole !== 'learner') {
-        return { uid, email, emailVerified, role: 'admin', idToken };
       }
       res.status(401).json({
         code: 'FORBIDDEN',
@@ -1014,7 +1013,15 @@ export function createApiApp(
   options: { rateLimit?: RateLimitOptions; sendEmail?: EmailSenderFn } = {}
 ): express.Express {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=(self)');
+    next();
+  });
   app.use((req, _res, next) => {
     const maybeParsed = req as express.Request & { _body?: boolean; readableEnded?: boolean };
     if (maybeParsed.readableEnded && maybeParsed.body !== undefined) {
@@ -1407,6 +1414,7 @@ export function createApiApp(
           body: JSON.stringify({
             fields: {
               role: { stringValue: role },
+              name: { stringValue: name },
               email: { stringValue: email },
               status: { stringValue: 'active' },
               mustChangePassword: { booleanValue: true },
@@ -1452,6 +1460,30 @@ export function createApiApp(
         );
         if (!userDocRes.ok) {
           throw new Error(`Failed to persist learner profile in Firestore (${userDocRes.status}).`);
+        }
+
+        const progressDocRes = await fetch(
+          `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/user_progress/${encodeURIComponent(createdUid)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${firestoreBearer}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              fields: {
+                lessonStars: { mapValue: { fields: {} } },
+                completedLessonIds: { arrayValue: { values: [] } },
+                totalLessonsCompleted: { integerValue: '0' },
+                overallMasteryPercentage: { integerValue: '0' },
+              },
+            }),
+          }
+        );
+        if (!progressDocRes.ok) {
+          throw new Error(
+            `Failed to initialize learner progress record in Firestore (${progressDocRes.status}).`
+          );
         }
       }
 
@@ -1529,6 +1561,10 @@ export function createApiApp(
         ).catch(() => {});
         await fetch(
           `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(createdUid)}`,
+          { method: 'DELETE', headers: { Authorization: `Bearer ${rollbackBearer}` } }
+        ).catch(() => {});
+        await fetch(
+          `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/user_progress/${encodeURIComponent(createdUid)}`,
           { method: 'DELETE', headers: { Authorization: `Bearer ${rollbackBearer}` } }
         ).catch(() => {});
       }

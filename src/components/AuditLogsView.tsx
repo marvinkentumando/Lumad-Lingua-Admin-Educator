@@ -19,7 +19,10 @@ interface AuditLogsViewProps {
   logs: AuditLogEntry[];
   loading: boolean;
   syncError?: string | null;
+  hasMore?: boolean;
+  loadingMore?: boolean;
   onRefresh: () => void;
+  onLoadMore?: () => void;
   onNotify?: (message: string) => void;
 }
 
@@ -27,13 +30,18 @@ export function AuditLogsView({
   logs,
   loading,
   syncError,
+  hasMore = false,
+  loadingMore = false,
   onRefresh,
+  onLoadMore,
   onNotify,
 }: AuditLogsViewProps) {
   const [search, setSearch] = useState('');
   const [actionFilter, setActionFilter] = useState<'all' | AuditActionType>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | AdminRole>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'success' | 'failed'>('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const stats = useMemo(() => {
@@ -69,11 +77,19 @@ export function AuditLogsView({
 
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const fromMs = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : null;
+    const toMs = dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : null;
     return logs.filter((entry) => {
       if (actionFilter !== 'all' && entry.action !== actionFilter) return false;
       if (roleFilter !== 'all' && entry.actorRole !== roleFilter) return false;
       const entryStatus = entry.status ?? 'success';
       if (statusFilter !== 'all' && entryStatus !== statusFilter) return false;
+      if (fromMs !== null || toMs !== null) {
+        const entryMs = new Date(entry.createdAt).getTime();
+        if (Number.isNaN(entryMs)) return false;
+        if (fromMs !== null && entryMs < fromMs) return false;
+        if (toMs !== null && entryMs > toMs) return false;
+      }
       if (!q) return true;
       return (
         entry.summary.toLowerCase().includes(q) ||
@@ -84,14 +100,14 @@ export function AuditLogsView({
         (entry.targetId ?? '').toLowerCase().includes(q)
       );
     });
-  }, [logs, actionFilter, roleFilter, statusFilter, search]);
+  }, [logs, actionFilter, roleFilter, statusFilter, dateFrom, dateTo, search]);
 
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 25;
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, actionFilter, roleFilter, statusFilter]);
+  }, [search, actionFilter, roleFilter, statusFilter, dateFrom, dateTo]);
 
   const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
   const paginatedLogs = useMemo(() => {
@@ -261,6 +277,50 @@ export function AuditLogsView({
               <option value="success">Success</option>
               <option value="failed">Failed</option>
             </select>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                aria-label="Filter audit logs from date"
+                title="From date"
+                className="brand-input px-2.5 py-1.5 text-xs font-medium"
+              />
+              <span className="text-xs text-cream-text3" aria-hidden="true">
+                –
+              </span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                aria-label="Filter audit logs to date"
+                title="To date"
+                className="brand-input px-2.5 py-1.5 text-xs font-medium"
+              />
+            </div>
+
+            {(search ||
+              actionFilter !== 'all' ||
+              roleFilter !== 'all' ||
+              statusFilter !== 'all' ||
+              dateFrom ||
+              dateTo) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setActionFilter('all');
+                  setRoleFilter('all');
+                  setStatusFilter('all');
+                  setDateFrom('');
+                  setDateTo('');
+                }}
+                className="text-xs font-bold text-forest-600 hover:underline"
+              >
+                Reset
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -408,34 +468,50 @@ export function AuditLogsView({
           </table>
         </div>
 
-        {filteredLogs.length > 0 && (
+        {(filteredLogs.length > 0 || (hasMore && onLoadMore)) && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-cream-border bg-cream-tint/30 px-5 py-3 text-xs text-cream-text2">
-            <span>
-              Showing <strong className="text-cream-text">{(currentPage - 1) * pageSize + 1}</strong> to{' '}
-              <strong className="text-cream-text">{Math.min(currentPage * pageSize, filteredLogs.length)}</strong> of{' '}
-              <strong className="text-cream-text">{filteredLogs.length}</strong> events
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                disabled={currentPage === 1}
-                className="brand-btn-secondary px-3 py-1.5 text-xs font-bold disabled:opacity-40"
-              >
-                Previous
-              </button>
-              <span className="font-mono text-xs font-bold text-cream-text">
-                Page {currentPage} of {totalPages}
-              </span>
-              <button
-                type="button"
-                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                disabled={currentPage >= totalPages}
-                className="brand-btn-secondary px-3 py-1.5 text-xs font-bold disabled:opacity-40"
-              >
-                Next
-              </button>
+            <div className="flex flex-wrap items-center gap-3">
+              {filteredLogs.length > 0 && (
+                <span>
+                  Showing <strong className="text-cream-text">{(currentPage - 1) * pageSize + 1}</strong> to{' '}
+                  <strong className="text-cream-text">{Math.min(currentPage * pageSize, filteredLogs.length)}</strong> of{' '}
+                  <strong className="text-cream-text">{filteredLogs.length}</strong> events
+                </span>
+              )}
+              {hasMore && onLoadMore && (
+                <button
+                  type="button"
+                  onClick={onLoadMore}
+                  disabled={loadingMore}
+                  className="brand-btn-secondary px-3 py-1.5 text-xs font-bold text-forest-700 disabled:opacity-50"
+                >
+                  {loadingMore ? 'Loading older logs...' : 'Load Older Logs'}
+                </button>
+              )}
             </div>
+            {filteredLogs.length > 0 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={currentPage === 1}
+                  className="brand-btn-secondary px-3 py-1.5 text-xs font-bold disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <span className="font-mono text-xs font-bold text-cream-text">
+                  Page {currentPage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={currentPage >= totalPages}
+                  className="brand-btn-secondary px-3 py-1.5 text-xs font-bold disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

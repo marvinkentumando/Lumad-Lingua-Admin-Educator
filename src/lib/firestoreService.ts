@@ -5,6 +5,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
@@ -16,9 +17,11 @@ import {
   startAfter,
   Timestamp,
   updateDoc,
+  where,
   writeBatch,
   type DocumentData,
 } from 'firebase/firestore';
+import type { LearnerLookupResult } from './educatorLearnerHelpers';
 import type {
   ActivityType,
   AdminRecord,
@@ -183,6 +186,8 @@ export async function resolveAdminRole(user: User | null): Promise<AdminRole> {
         resolved = 'admin';
       } else if (roleVal === 'educator') {
         resolved = 'educator';
+      } else if (roleVal === 'learner') {
+        resolved = 'learner';
       } else if (isVerifiedBootstrapAdmin) {
         resolved = 'admin';
       }
@@ -660,6 +665,7 @@ function mapClassroomDoc(id: string, data: DocumentData): Classroom {
     educatorUid: typeof data.educatorUid === 'string' ? data.educatorUid : undefined,
     studentIds: normalizeStringArray(data.studentIds),
     assignedUnitIds: normalizeStringArray(data.assignedUnitIds),
+    status: data.status === 'archived' ? 'archived' : 'active',
     notes: typeof data.notes === 'string' ? data.notes : undefined,
     createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
   };
@@ -758,8 +764,141 @@ async function bumpVocabularyVersionMarker(): Promise<string | undefined> {
   }
 }
 
+function getOwnedClassroomsForCurrentUser(classrooms: Classroom[]): Classroom[] {
+  const uid = auth.currentUser?.uid ?? '';
+  const email = (auth.currentUser?.email ?? '').trim().toLowerCase();
+  return classrooms.filter((c) => {
+    if (uid && c.educatorUid && c.educatorUid === uid) return true;
+    if (email && c.educatorEmail.trim().toLowerCase() === email) return true;
+    return false;
+  });
+}
+
+async function fetchEducatorOwnedClassrooms(): Promise<Classroom[]> {
+  try {
+    const snap = await getDocs(collection(db, 'classrooms'));
+    return getOwnedClassroomsForCurrentUser(
+      snap.docs.map((d) => mapClassroomDoc(d.id, d.data()))
+    );
+  } catch {
+    const uid = auth.currentUser?.uid ?? '';
+    const email = auth.currentUser?.email?.trim() ?? '';
+    const byId = new Map<string, Classroom>();
+    const queries: Promise<void>[] = [];
+    if (uid) {
+      queries.push(
+        getDocs(query(collection(db, 'classrooms'), where('educatorUid', '==', uid)))
+          .then((snap) => {
+            for (const d of snap.docs) {
+              byId.set(d.id, mapClassroomDoc(d.id, d.data()));
+            }
+          })
+          .catch(() => {})
+      );
+    }
+    if (email) {
+      queries.push(
+        getDocs(query(collection(db, 'classrooms'), where('educatorEmail', '==', email)))
+          .then((snap) => {
+            for (const d of snap.docs) {
+              byId.set(d.id, mapClassroomDoc(d.id, d.data()));
+            }
+          })
+          .catch(() => {})
+      );
+    }
+    await Promise.all(queries);
+    return getOwnedClassroomsForCurrentUser(Array.from(byId.values()));
+  }
+}
+
+async function fetchDocsByIds<T>(
+  collectionName: 'users' | 'user_progress',
+  ids: string[],
+  mapper: (id: string, data: DocumentData) => T
+): Promise<T[]> {
+  const uniqueIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+  const CHUNK_SIZE = 30;
+  const results = new Map<string, T>();
+  for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+    const snap = await getDocs(
+      query(collection(db, collectionName), where(documentId(), 'in', chunk))
+    ).catch(() => null);
+    if (!snap) continue;
+    for (const d of snap.docs) {
+      results.set(d.id, mapper(d.id, d.data()));
+    }
+  }
+  return Array.from(results.values());
+}
+
+export async function lookupLearnerInFirestore(
+  identifier: string,
+  userRoles?: Record<string, AdminRole>
+): Promise<LearnerLookupResult> {
+  const clean = identifier.trim();
+  if (!clean) {
+    return { user: null, reason: 'Enter a student email address or User ID (UID).' };
+  }
+
+  let matchedUser: LearnerUser | null = null;
+  try {
+    const uidSnap = await getDoc(doc(db, 'users', clean)).catch(() => null);
+    if (uidSnap && uidSnap.exists()) {
+      matchedUser = mapUserDoc(uidSnap.id, uidSnap.data());
+    } else if (clean.includes('@')) {
+      const candidates = Array.from(new Set([clean, clean.toLowerCase()]));
+      for (const emailCandidate of candidates) {
+        const emailSnap = await getDocs(
+          query(collection(db, 'users'), where('email', '==', emailCandidate), limit(1))
+        ).catch(() => null);
+        if (emailSnap && !emailSnap.empty) {
+          const first = emailSnap.docs[0];
+          matchedUser = mapUserDoc(first.id, first.data());
+          break;
+        }
+      }
+    }
+  } catch {
+    matchedUser = null;
+  }
+
+  if (!matchedUser) {
+    return {
+      user: null,
+      reason: `No learner account found matching "${clean}". Check the exact email or User ID.`,
+    };
+  }
+
+  let role: AdminRole | undefined = userRoles?.[matchedUser.userId];
+  if (!role) {
+    const adminSnap = await getDoc(doc(db, 'admins', matchedUser.userId)).catch(() => null);
+    if (adminSnap && adminSnap.exists()) {
+      role = mapAdminDoc(adminSnap.id, adminSnap.data()).role;
+    }
+  }
+
+  if (role && role !== 'learner') {
+    return {
+      user: null,
+      reason: `"${matchedUser.email || matchedUser.userId}" is a staff (${role}) account and cannot be enrolled as a learner.`,
+    };
+  }
+
+  if (matchedUser.status === 'suspended') {
+    return {
+      user: null,
+      reason: `Learner account "${matchedUser.name || matchedUser.email}" is currently suspended.`,
+    };
+  }
+
+  return { user: matchedUser };
+}
+
 export function subscribeToLumadDatabase(
-  _role: AdminRole,
+  role: AdminRole,
   onUpdate: (db: LumadDatabase) => void,
   onError: (err: Error) => void
 ): () => void {
@@ -805,8 +944,120 @@ export function subscribeToLumadDatabase(
   };
 
   let disposed = false;
+  let scopedStudentUnsubscribers: Array<() => void> = [];
+  let lastScopedIdsKey: string | null = null;
 
-  const unsubscribers = [
+  const syncEducatorStudentSubscriptions = (studentIds: string[]) => {
+    const uniqueSorted = Array.from(new Set(studentIds.map((id) => id.trim()).filter(Boolean))).sort();
+    const nextKey = uniqueSorted.join(',');
+    if (lastScopedIdsKey === nextKey) {
+      return;
+    }
+    lastScopedIdsKey = nextKey;
+
+    for (const unsub of scopedStudentUnsubscribers) {
+      unsub();
+    }
+    scopedStudentUnsubscribers = [];
+
+    if (uniqueSorted.length === 0) {
+      state.users = [];
+      state.user_progress = [];
+      loaded.add('users');
+      loaded.add('user_progress');
+      emitIfReady();
+      return;
+    }
+
+    const CHUNK_SIZE = 30;
+    const chunks: string[][] = [];
+    for (let i = 0; i < uniqueSorted.length; i += CHUNK_SIZE) {
+      chunks.push(uniqueSorted.slice(i, i + CHUNK_SIZE));
+    }
+
+    const userChunkMaps = new Map<number, Map<string, LearnerUser>>();
+    const progressChunkMaps = new Map<number, Map<string, UserProgress>>();
+    const loadedUserChunks = new Set<number>();
+    const loadedProgressChunks = new Set<number>();
+
+    const rebuildUsers = () => {
+      const merged = new Map<string, LearnerUser>();
+      for (const m of userChunkMaps.values()) {
+        for (const [id, val] of m.entries()) merged.set(id, val);
+      }
+      state.users = Array.from(merged.values());
+      if (loadedUserChunks.size >= chunks.length) {
+        loaded.add('users');
+        emitIfReady();
+      }
+    };
+
+    const rebuildProgress = () => {
+      const merged = new Map<string, UserProgress>();
+      for (const m of progressChunkMaps.values()) {
+        for (const [id, val] of m.entries()) merged.set(id, val);
+      }
+      state.user_progress = Array.from(merged.values());
+      if (loadedProgressChunks.size >= chunks.length) {
+        loaded.add('user_progress');
+        emitIfReady();
+      }
+    };
+
+    chunks.forEach((chunk, idx) => {
+      scopedStudentUnsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'users'), where(documentId(), 'in', chunk)),
+          (snap) => {
+            if (disposed) return;
+            const map = new Map<string, LearnerUser>();
+            for (const d of snap.docs) map.set(d.id, mapUserDoc(d.id, d.data()));
+            userChunkMaps.set(idx, map);
+            loadedUserChunks.add(idx);
+            rebuildUsers();
+          },
+          (err) => {
+            if (disposed) return;
+            const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+            if (msg.includes('permission') || msg.includes('insufficient')) {
+              userChunkMaps.set(idx, new Map());
+              loadedUserChunks.add(idx);
+              rebuildUsers();
+              return;
+            }
+            handleErr('users', err);
+          }
+        )
+      );
+
+      scopedStudentUnsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'user_progress'), where(documentId(), 'in', chunk)),
+          (snap) => {
+            if (disposed) return;
+            const map = new Map<string, UserProgress>();
+            for (const d of snap.docs) map.set(d.id, mapUserProgressDoc(d.id, d.data()));
+            progressChunkMaps.set(idx, map);
+            loadedProgressChunks.add(idx);
+            rebuildProgress();
+          },
+          (err) => {
+            if (disposed) return;
+            const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+            if (msg.includes('permission') || msg.includes('insufficient')) {
+              progressChunkMaps.set(idx, new Map());
+              loadedProgressChunks.add(idx);
+              rebuildProgress();
+              return;
+            }
+            handleErr('user_progress', err);
+          }
+        )
+      );
+    });
+  };
+
+  const unsubscribers: Array<() => void> = [
     onSnapshot(
       collection(db, 'learning_units'),
       (snap) => {
@@ -834,42 +1085,127 @@ export function subscribeToLumadDatabase(
       },
       (err) => handleErr('learning_activities', err)
     ),
-    onSnapshot(
-      collection(db, 'users'),
-      (snap) => {
-        state.users = snap.docs.map((d) => mapUserDoc(d.id, d.data()));
-        loaded.add('users');
-        emitIfReady();
-      },
-      (err) => handleErr('users', err)
-    ),
-    onSnapshot(
-      collection(db, 'user_progress'),
-      (snap) => {
-        state.user_progress = snap.docs.map((d) => mapUserProgressDoc(d.id, d.data()));
-        loaded.add('user_progress');
-        emitIfReady();
-      },
-      (err) => handleErr('user_progress', err)
-    ),
-    onSnapshot(
-      collection(db, 'classrooms'),
-      (snap) => {
-        state.classrooms = snap.docs.map((d) => mapClassroomDoc(d.id, d.data()));
+  ];
+
+  if (role === 'educator') {
+    const uid = auth.currentUser?.uid ?? '';
+    const email = auth.currentUser?.email?.trim() ?? '';
+    let fallbackAttached = false;
+
+    const attachOwnedClassroomsFallback = () => {
+      if (fallbackAttached || disposed) return;
+      fallbackAttached = true;
+      const byId = new Map<string, Classroom>();
+      const sources = new Set<string>();
+      const applyFallback = () => {
+        const owned = getOwnedClassroomsForCurrentUser(Array.from(byId.values()));
+        state.classrooms = owned;
         loaded.add('classrooms');
+        syncEducatorStudentSubscriptions(owned.flatMap((c) => c.studentIds));
         emitIfReady();
-      },
-      (err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!msg.toLowerCase().includes('permission') && !msg.toLowerCase().includes('insufficient')) {
-          console.warn('Unable to subscribe to classrooms:', msg);
-        }
+      };
+      if (uid) {
+        sources.add('uid');
+        unsubscribers.push(
+          onSnapshot(
+            query(collection(db, 'classrooms'), where('educatorUid', '==', uid)),
+            (snap) => {
+              for (const d of snap.docs) byId.set(d.id, mapClassroomDoc(d.id, d.data()));
+              applyFallback();
+            },
+            () => {
+              applyFallback();
+            }
+          )
+        );
+      }
+      if (email) {
+        sources.add('email');
+        unsubscribers.push(
+          onSnapshot(
+            query(collection(db, 'classrooms'), where('educatorEmail', '==', email)),
+            (snap) => {
+              for (const d of snap.docs) byId.set(d.id, mapClassroomDoc(d.id, d.data()));
+              applyFallback();
+            },
+            () => {
+              applyFallback();
+            }
+          )
+        );
+      }
+      if (sources.size === 0) {
         state.classrooms = [];
         loaded.add('classrooms');
+        syncEducatorStudentSubscriptions([]);
         emitIfReady();
       }
-    ),
-  ];
+    };
+
+    unsubscribers.push(
+      onSnapshot(
+        collection(db, 'classrooms'),
+        (snap) => {
+          const allClassrooms = snap.docs.map((d) => mapClassroomDoc(d.id, d.data()));
+          const owned = getOwnedClassroomsForCurrentUser(allClassrooms);
+          state.classrooms = owned;
+          loaded.add('classrooms');
+          syncEducatorStudentSubscriptions(owned.flatMap((c) => c.studentIds));
+          emitIfReady();
+        },
+        (err) => {
+          const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+          if (msg.includes('permission') || msg.includes('insufficient')) {
+            attachOwnedClassroomsFallback();
+            return;
+          }
+          console.warn('Unable to subscribe to classrooms:', msg);
+          state.classrooms = [];
+          loaded.add('classrooms');
+          syncEducatorStudentSubscriptions([]);
+          emitIfReady();
+        }
+      )
+    );
+  } else {
+    unsubscribers.push(
+      onSnapshot(
+        collection(db, 'users'),
+        (snap) => {
+          state.users = snap.docs.map((d) => mapUserDoc(d.id, d.data()));
+          loaded.add('users');
+          emitIfReady();
+        },
+        (err) => handleErr('users', err)
+      ),
+      onSnapshot(
+        collection(db, 'user_progress'),
+        (snap) => {
+          state.user_progress = snap.docs.map((d) => mapUserProgressDoc(d.id, d.data()));
+          loaded.add('user_progress');
+          emitIfReady();
+        },
+        (err) => handleErr('user_progress', err)
+      ),
+      onSnapshot(
+        collection(db, 'classrooms'),
+        (snap) => {
+          state.classrooms = snap.docs.map((d) => mapClassroomDoc(d.id, d.data()));
+          loaded.add('classrooms');
+          emitIfReady();
+        },
+        (err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.toLowerCase().includes('permission') && !msg.toLowerCase().includes('insufficient')) {
+            console.warn('Unable to subscribe to classrooms:', msg);
+          }
+          state.classrooms = [];
+          loaded.add('classrooms');
+          emitIfReady();
+        }
+      )
+    );
+  }
 
   // Vocabulary has 5,100+ documents: hydrate from IndexedDB immediately, then check 1 version doc before re-fetching.
   void (async () => {
@@ -915,6 +1251,10 @@ export function subscribeToLumadDatabase(
 
   return () => {
     disposed = true;
+    for (const unsub of scopedStudentUnsubscribers) {
+      unsub();
+    }
+    scopedStudentUnsubscribers = [];
     for (const unsub of unsubscribers) {
       unsub();
     }
@@ -961,10 +1301,39 @@ export async function updateVocabularyCache(
 }
 
 export async function fetchLumadSnapshot(
-  _role: AdminRole,
+  role: AdminRole,
   options?: { forceVocabulary?: boolean }
 ): Promise<LumadDatabase> {
   try {
+    if (role === 'educator') {
+      const [unitsSnap, lessonsSnap, activitiesSnap, vocabulary, ownedClassrooms] =
+        await Promise.all([
+          getDocs(collection(db, 'learning_units')),
+          getDocs(collection(db, 'lessons')),
+          getDocs(collection(db, 'learning_activities')),
+          fetchVocabularyEntries(Boolean(options?.forceVocabulary)),
+          fetchEducatorOwnedClassrooms(),
+        ]);
+
+      const studentIds = Array.from(
+        new Set(ownedClassrooms.flatMap((c) => c.studentIds).map((id) => id.trim()).filter(Boolean))
+      );
+      const [scopedUsers, scopedProgress] = await Promise.all([
+        fetchDocsByIds('users', studentIds, mapUserDoc),
+        fetchDocsByIds('user_progress', studentIds, mapUserProgressDoc),
+      ]);
+
+      return {
+        users: scopedUsers,
+        learning_units: unitsSnap.docs.map((d) => mapUnitDoc(d.id, d.data())),
+        lessons: lessonsSnap.docs.map((d) => mapLessonDoc(d.id, d.data())),
+        learning_activities: activitiesSnap.docs.map((d) => mapActivityDoc(d.id, d.data())),
+        vocabulary,
+        user_progress: scopedProgress,
+        classrooms: ownedClassrooms,
+      };
+    }
+
     const [
       unitsSnap,
       lessonsSnap,
@@ -1082,6 +1451,65 @@ async function commitBatchedOps(ops: BatchWriteOp[]): Promise<void> {
   }
 }
 
+export async function removeUserFromAllClassrooms(
+  userId: string,
+  classrooms: Classroom[]
+): Promise<number> {
+  const ops: BatchWriteOp[] = [];
+  for (const cls of classrooms) {
+    if (cls.studentIds.includes(userId)) {
+      ops.push({
+        type: 'update',
+        ref: doc(db, 'classrooms', cls.classId),
+        data: { studentIds: cls.studentIds.filter((sid) => sid !== userId) },
+      });
+    }
+  }
+  if (ops.length === 0) return 0;
+  try {
+    await commitBatchedOps(ops);
+    return ops.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `classrooms/cleanup/${userId}`);
+  }
+}
+
+async function collectTelemetryDeleteOpsByField(
+  field: 'userId' | 'lessonId',
+  values: string[],
+  ops: BatchWriteOp[]
+): Promise<number> {
+  const uniqueValues = Array.from(new Set(values.map((v) => v.trim()).filter(Boolean)));
+  if (uniqueValues.length === 0) return 0;
+  let count = 0;
+  const CHUNK_SIZE = 30;
+  for (const telemetryCollection of ['quiz_attempts', 'pronunciation_attempts'] as const) {
+    for (let i = 0; i < uniqueValues.length; i += CHUNK_SIZE) {
+      const chunk = uniqueValues.slice(i, i + CHUNK_SIZE);
+      try {
+        const telemetrySnap = await getDocs(
+          query(collection(db, telemetryCollection), where(field, 'in', chunk))
+        );
+        for (const docSnap of telemetrySnap.docs) {
+          ops.push({ type: 'delete', ref: docSnap.ref });
+          count += 1;
+        }
+      } catch {
+        // Ignore if rules restrict querying or deleting telemetry records client-side
+      }
+    }
+  }
+  return count;
+}
+
+export async function deleteUserProgressRecord(userId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'user_progress', userId));
+  } catch {
+    // Non-blocking cleanup for orphan records
+  }
+}
+
 export async function deleteFirestoreDocument(
   collectionName: CollectionName,
   id: string,
@@ -1110,6 +1538,7 @@ export async function deleteFirestoreDocument(
           });
         }
       }
+      cascaded += await collectTelemetryDeleteOpsByField('userId', [id], ops);
     } else if (collectionName === 'learning_units') {
       const removedLessons = currentDb.lessons.filter((l) => l.unitId === id);
       const removedLessonIds = new Set(removedLessons.map((l) => l.lessonId));
@@ -1144,19 +1573,23 @@ export async function deleteFirestoreDocument(
         const hadRef =
           prog.completedLessonIds.some((lid) => removedLessonIds.has(lid)) ||
           Object.keys(prog.lessonStars).some((lid) => removedLessonIds.has(lid));
-        if (hadRef) {
-          const nextCompleted = prog.completedLessonIds.filter((lid) => !removedLessonIds.has(lid));
-          const nextStars: Record<string, number> = {};
-          for (const [lid, stars] of Object.entries(prog.lessonStars)) {
-            if (!removedLessonIds.has(lid)) {
-              nextStars[lid] = stars;
-            }
+        const nextCompleted = prog.completedLessonIds.filter((lid) => !removedLessonIds.has(lid));
+        const nextStars: Record<string, number> = {};
+        for (const [lid, stars] of Object.entries(prog.lessonStars)) {
+          if (!removedLessonIds.has(lid)) {
+            nextStars[lid] = stars;
           }
-          const nextTotal = nextCompleted.length;
-          const nextMastery =
-            remainingLessonsCount > 0
-              ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
-              : 0;
+        }
+        const nextTotal = nextCompleted.length;
+        const nextMastery =
+          remainingLessonsCount > 0
+            ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
+            : 0;
+        if (
+          hadRef ||
+          prog.totalLessonsCompleted !== nextTotal ||
+          prog.overallMasteryPercentage !== nextMastery
+        ) {
           ops.push({
             type: 'update',
             ref: doc(db, 'user_progress', prog.userId),
@@ -1179,6 +1612,12 @@ export async function deleteFirestoreDocument(
           });
         }
       }
+
+      cascaded += await collectTelemetryDeleteOpsByField(
+        'lessonId',
+        Array.from(removedLessonIds),
+        ops
+      );
     } else if (collectionName === 'lessons') {
       for (const act of currentDb.learning_activities) {
         if (act.lessonId === id) {
@@ -1200,19 +1639,23 @@ export async function deleteFirestoreDocument(
       const remainingLessonsCount = Math.max(0, currentDb.lessons.length - 1);
       for (const prog of currentDb.user_progress) {
         const hadRef = prog.completedLessonIds.includes(id) || id in prog.lessonStars;
-        if (hadRef) {
-          const nextCompleted = prog.completedLessonIds.filter((lid) => lid !== id);
-          const nextStars: Record<string, number> = {};
-          for (const [lid, stars] of Object.entries(prog.lessonStars)) {
-            if (lid !== id) {
-              nextStars[lid] = stars;
-            }
+        const nextCompleted = prog.completedLessonIds.filter((lid) => lid !== id);
+        const nextStars: Record<string, number> = {};
+        for (const [lid, stars] of Object.entries(prog.lessonStars)) {
+          if (lid !== id) {
+            nextStars[lid] = stars;
           }
-          const nextTotal = nextCompleted.length;
-          const nextMastery =
-            remainingLessonsCount > 0
-              ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
-              : 0;
+        }
+        const nextTotal = nextCompleted.length;
+        const nextMastery =
+          remainingLessonsCount > 0
+            ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
+            : 0;
+        if (
+          hadRef ||
+          prog.totalLessonsCompleted !== nextTotal ||
+          prog.overallMasteryPercentage !== nextMastery
+        ) {
           ops.push({
             type: 'update',
             ref: doc(db, 'user_progress', prog.userId),
@@ -1225,9 +1668,18 @@ export async function deleteFirestoreDocument(
           });
         }
       }
+
+      cascaded += await collectTelemetryDeleteOpsByField('lessonId', [id], ops);
     }
 
     await commitBatchedOps(ops);
+    if (
+      collectionName === 'users' ||
+      collectionName === 'learning_units' ||
+      collectionName === 'lessons'
+    ) {
+      clearTelemetryCaches();
+    }
     if (collectionName === 'vocabulary') {
       await bumpVocabularyVersionMarker();
     }
@@ -1277,6 +1729,7 @@ export async function importDatasetToFirestore(
     }
 
     const deleteOps: { type: 'delete'; col: CollectionName; id: string }[] = [];
+    const removedUserIds: string[] = [];
     if (replaceExisting) {
       for (const colName of collections) {
         const incomingIds = incomingIdsByCol.get(colName) ?? new Set<string>();
@@ -1285,6 +1738,9 @@ export async function importDatasetToFirestore(
         for (const d of snap.docs) {
           if (!incomingIds.has(d.id)) {
             deleteOps.push({ type: 'delete', col: colName, id: d.id });
+            if (colName === 'users') {
+              removedUserIds.push(d.id);
+            }
           }
         }
       }
@@ -1312,6 +1768,16 @@ export async function importDatasetToFirestore(
     // Write incoming records before deleting stale documents so partial failures never wipe the database empty.
     await commitOps(setOps);
     await commitOps(deleteOps);
+    if (removedUserIds.length > 0) {
+      const telemetryDeleteOps: BatchWriteOp[] = [];
+      await collectTelemetryDeleteOpsByField('userId', removedUserIds, telemetryDeleteOps);
+      if (telemetryDeleteOps.length > 0) {
+        await commitBatchedOps(telemetryDeleteOps).catch(() => {});
+      }
+    }
+    if (replaceExisting) {
+      clearTelemetryCaches();
+    }
     await bumpVocabularyVersionMarker();
     void clearCachedVocabulary();
   } catch (error) {
@@ -1320,7 +1786,7 @@ export async function importDatasetToFirestore(
 }
 
 export async function seedMissingFirestoreData(seed: LumadDatabase): Promise<void> {
-  await importDatasetToFirestore(seed, 'admin', true);
+  await importDatasetToFirestore(seed, 'admin', false);
 }
 
 export interface BulkVocabularyImportResult {
@@ -1701,19 +2167,23 @@ export async function bulkDeleteUnits(): Promise<number> {
       const hadRef =
         prog.completedLessonIds.some((lid) => removedLessonIds.has(lid)) ||
         Object.keys(prog.lessonStars).some((lid) => removedLessonIds.has(lid));
-      if (hadRef) {
-        const nextCompleted = prog.completedLessonIds.filter((lid) => !removedLessonIds.has(lid));
-        const nextStars: Record<string, number> = {};
-        for (const [lid, stars] of Object.entries(prog.lessonStars)) {
-          if (!removedLessonIds.has(lid)) {
-            nextStars[lid] = stars;
-          }
+      const nextCompleted = prog.completedLessonIds.filter((lid) => !removedLessonIds.has(lid));
+      const nextStars: Record<string, number> = {};
+      for (const [lid, stars] of Object.entries(prog.lessonStars)) {
+        if (!removedLessonIds.has(lid)) {
+          nextStars[lid] = stars;
         }
-        const nextTotal = nextCompleted.length;
-        const nextMastery =
-          remainingLessonsCount > 0
-            ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
-            : 0;
+      }
+      const nextTotal = nextCompleted.length;
+      const nextMastery =
+        remainingLessonsCount > 0
+          ? Math.min(100, Math.round((nextTotal / remainingLessonsCount) * 100))
+          : 0;
+      if (
+        hadRef ||
+        prog.totalLessonsCompleted !== nextTotal ||
+        prog.overallMasteryPercentage !== nextMastery
+      ) {
         ops.push({
           type: 'update',
           ref: doc(db, 'user_progress', d.id),
@@ -1740,7 +2210,9 @@ export async function bulkDeleteUnits(): Promise<number> {
       }
     }
 
+    await collectTelemetryDeleteOpsByField('lessonId', Array.from(removedLessonIds), ops);
     await commitBatchedOps(ops);
+    clearTelemetryCaches();
     return targetUnitIds.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'learning_units/bulk_delete');
@@ -1788,14 +2260,18 @@ export async function bulkDeleteLessons(): Promise<number> {
       const hadRef =
         prog.completedLessonIds.some((lid) => lessonIdSet.has(lid)) ||
         Object.keys(prog.lessonStars).some((lid) => lessonIdSet.has(lid));
-      if (hadRef) {
-        const nextCompleted = prog.completedLessonIds.filter((lid) => !lessonIdSet.has(lid));
-        const nextStars: Record<string, number> = {};
-        for (const [lid, stars] of Object.entries(prog.lessonStars)) {
-          if (!lessonIdSet.has(lid)) {
-            nextStars[lid] = stars;
-          }
+      const nextCompleted = prog.completedLessonIds.filter((lid) => !lessonIdSet.has(lid));
+      const nextStars: Record<string, number> = {};
+      for (const [lid, stars] of Object.entries(prog.lessonStars)) {
+        if (!lessonIdSet.has(lid)) {
+          nextStars[lid] = stars;
         }
+      }
+      if (
+        hadRef ||
+        prog.totalLessonsCompleted !== nextCompleted.length ||
+        prog.overallMasteryPercentage !== 0
+      ) {
         ops.push({
           type: 'update',
           ref: doc(db, 'user_progress', d.id),
@@ -1809,7 +2285,9 @@ export async function bulkDeleteLessons(): Promise<number> {
       }
     }
 
+    await collectTelemetryDeleteOpsByField('lessonId', targetIds, ops);
     await commitBatchedOps(ops);
+    clearTelemetryCaches();
     return targetIds.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'lessons/bulk_delete');
@@ -1944,9 +2422,16 @@ function mapAdminDoc(id: string, data: DocumentData): AdminRecord {
       : typeof updatedRaw === 'string'
         ? updatedRaw
         : undefined;
+  const rawName =
+    typeof data.name === 'string' && data.name.trim()
+      ? data.name.trim()
+      : typeof data.displayName === 'string' && data.displayName.trim()
+        ? data.displayName.trim()
+        : undefined;
   return {
     userId: id,
     role: normalizedRole,
+    ...(rawName ? { name: rawName } : {}),
     email: typeof data.email === 'string' ? data.email : '',
     status: data.status === 'suspended' ? 'suspended' : 'active',
     mustChangePassword: data.mustChangePassword === true,
@@ -2010,8 +2495,8 @@ export async function clearMustChangePassword(uid: string): Promise<void> {
     }
   }
 
-  // If both failed (or the single existing doc failed permission), surface the first real error
-  if (errors.length === 2 || (errors.length === 1 && results.every((r) => r.status === 'rejected'))) {
+  // Surface any real error (e.g., permission-denied) rather than silently treating partial clears as complete.
+  if (errors.length > 0) {
     throw errors[0] instanceof Error ? errors[0] : new Error(String(errors[0]));
   }
 }
@@ -2061,7 +2546,8 @@ export async function setUserRole(
   userId: string,
   role: AdminRole,
   email?: string,
-  status?: 'active' | 'suspended'
+  status?: 'active' | 'suspended',
+  name?: string
 ): Promise<void> {
   try {
     const ref = doc(db, 'admins', userId);
@@ -2073,10 +2559,26 @@ export async function setUserRole(
     if (status === 'active' || status === 'suspended') {
       payload.status = status;
     }
+    if (typeof name === 'string' && name.trim()) {
+      payload.name = name.trim();
+    }
     await setDoc(ref, payload, { merge: true });
     clearAdminRoleCache(userId);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `admins/${userId}`);
+  }
+}
+
+export async function updateAdminProfileName(userId: string, name: string): Promise<void> {
+  const cleanName = name.trim();
+  if (!userId || !cleanName) return;
+  try {
+    await updateDoc(doc(db, 'admins', userId), {
+      name: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking if user does not have write access to admins/{uid}
   }
 }
 
@@ -2882,13 +3384,21 @@ function parseTelemetryTimestamp(raw: unknown): string {
 }
 
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000;
-let quizAttemptsCache: { fetchedAt: number; records: QuizAttemptRecord[]; restricted: boolean } | null =
-  null;
-let pronunciationAttemptsCache: {
+
+export interface TelemetryFetchOptions {
+  forceRefresh?: boolean;
+  scopedUserIds?: string[];
+}
+
+interface TelemetryCacheEntry<T> {
+  cacheKey: string;
   fetchedAt: number;
-  records: PronunciationAttemptRecord[];
+  records: T[];
   restricted: boolean;
-} | null = null;
+}
+
+let quizAttemptsCache: TelemetryCacheEntry<QuizAttemptRecord> | null = null;
+let pronunciationAttemptsCache: TelemetryCacheEntry<PronunciationAttemptRecord> | null = null;
 
 export function clearTelemetryCaches(): void {
   quizAttemptsCache = null;
@@ -2896,7 +3406,24 @@ export function clearTelemetryCaches(): void {
   sentimentDatasetsCache = null;
 }
 
-async function fetchLatestTelemetryDocs(collectionName: string, maxDocs = 250) {
+function normalizeTelemetryOptions(
+  arg?: boolean | TelemetryFetchOptions
+): { forceRefresh: boolean; scopedUserIds?: string[]; cacheKey: string } {
+  const forceRefresh = typeof arg === 'boolean' ? arg : Boolean(arg?.forceRefresh);
+  const rawScoped = typeof arg === 'object' ? arg?.scopedUserIds : undefined;
+  const uid = auth.currentUser?.uid?.trim() || 'anon';
+  if (rawScoped === undefined) {
+    return { forceRefresh, scopedUserIds: undefined, cacheKey: `${uid}::global` };
+  }
+  const normalizedIds = Array.from(new Set(rawScoped.map((s) => s.trim()).filter(Boolean))).sort();
+  return {
+    forceRefresh,
+    scopedUserIds: normalizedIds,
+    cacheKey: `${uid}::${normalizedIds.join(',')}`,
+  };
+}
+
+async function fetchLatestTelemetryDocs(collectionName: string, maxDocs = 500) {
   try {
     return await getDocs(
       query(collection(db, collectionName), orderBy('createdAt', 'desc'), limit(maxDocs))
@@ -2907,20 +3434,63 @@ async function fetchLatestTelemetryDocs(collectionName: string, maxDocs = 250) {
   }
 }
 
-export async function fetchQuizAttempts(forceRefresh = false): Promise<{
+async function fetchTelemetryDocsForScope(collectionName: string, scopedUserIds?: string[]) {
+  if (scopedUserIds === undefined) {
+    const snap = await fetchLatestTelemetryDocs(collectionName, 500);
+    return snap.docs;
+  }
+  if (scopedUserIds.length === 0) {
+    return [];
+  }
+  const CHUNK_SIZE = 30; // Firestore 'in' filter supports up to 30 values per query
+  try {
+    const chunks: string[][] = [];
+    for (let i = 0; i < scopedUserIds.length; i += CHUNK_SIZE) {
+      chunks.push(scopedUserIds.slice(i, i + CHUNK_SIZE));
+    }
+    const snaps = await Promise.all(
+      chunks.map((chunk) =>
+        getDocs(query(collection(db, collectionName), where('userId', 'in', chunk), limit(300)))
+      )
+    );
+    const seen = new Set<string>();
+    const docs: typeof snaps[number]['docs'] = [];
+    for (const snap of snaps) {
+      for (const d of snap.docs) {
+        if (!seen.has(d.id)) {
+          seen.add(d.id);
+          docs.push(d);
+        }
+      }
+    }
+    return docs;
+  } catch (err) {
+    // Never fall back to unscoped telemetry when scopedUserIds is specified.
+    throw err;
+  }
+}
+
+export async function fetchQuizAttempts(
+  options: boolean | TelemetryFetchOptions = false
+): Promise<{
   records: QuizAttemptRecord[];
   restricted: boolean;
 }> {
+  const { forceRefresh, scopedUserIds, cacheKey } = normalizeTelemetryOptions(options);
+  if (scopedUserIds !== undefined && scopedUserIds.length === 0) {
+    return { records: [], restricted: false };
+  }
   if (
     !forceRefresh &&
     quizAttemptsCache &&
+    quizAttemptsCache.cacheKey === cacheKey &&
     Date.now() - quizAttemptsCache.fetchedAt < TELEMETRY_CACHE_TTL_MS
   ) {
     return { records: quizAttemptsCache.records, restricted: quizAttemptsCache.restricted };
   }
   try {
-    const snap = await fetchLatestTelemetryDocs('quiz_attempts', 250);
-    const records: QuizAttemptRecord[] = snap.docs.map((d) => {
+    const docs = await fetchTelemetryDocsForScope('quiz_attempts', scopedUserIds);
+    const records: QuizAttemptRecord[] = docs.map((d) => {
       const data = d.data();
       const totalQuestions = Math.max(
         1,
@@ -2969,7 +3539,7 @@ export async function fetchQuizAttempts(forceRefresh = false): Promise<{
       };
     });
     records.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    quizAttemptsCache = { fetchedAt: Date.now(), records, restricted: false };
+    quizAttemptsCache = { cacheKey, fetchedAt: Date.now(), records, restricted: false };
     return { records, restricted: false };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -2979,13 +3549,20 @@ export async function fetchQuizAttempts(forceRefresh = false): Promise<{
   }
 }
 
-export async function fetchPronunciationAttempts(forceRefresh = false): Promise<{
+export async function fetchPronunciationAttempts(
+  options: boolean | TelemetryFetchOptions = false
+): Promise<{
   records: PronunciationAttemptRecord[];
   restricted: boolean;
 }> {
+  const { forceRefresh, scopedUserIds, cacheKey } = normalizeTelemetryOptions(options);
+  if (scopedUserIds !== undefined && scopedUserIds.length === 0) {
+    return { records: [], restricted: false };
+  }
   if (
     !forceRefresh &&
     pronunciationAttemptsCache &&
+    pronunciationAttemptsCache.cacheKey === cacheKey &&
     Date.now() - pronunciationAttemptsCache.fetchedAt < TELEMETRY_CACHE_TTL_MS
   ) {
     return {
@@ -2994,8 +3571,8 @@ export async function fetchPronunciationAttempts(forceRefresh = false): Promise<
     };
   }
   try {
-    const snap = await fetchLatestTelemetryDocs('pronunciation_attempts', 250);
-    const records: PronunciationAttemptRecord[] = snap.docs.map((d) => {
+    const docs = await fetchTelemetryDocsForScope('pronunciation_attempts', scopedUserIds);
+    const records: PronunciationAttemptRecord[] = docs.map((d) => {
       const data = d.data();
       const rawAcc =
         data.accuracyScore ?? data.accuracy_score ?? data.accuracy ?? data.score ?? 0;
@@ -3035,7 +3612,7 @@ export async function fetchPronunciationAttempts(forceRefresh = false): Promise<
       };
     });
     records.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    pronunciationAttemptsCache = { fetchedAt: Date.now(), records, restricted: false };
+    pronunciationAttemptsCache = { cacheKey, fetchedAt: Date.now(), records, restricted: false };
     return { records, restricted: false };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

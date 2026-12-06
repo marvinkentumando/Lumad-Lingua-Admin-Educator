@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
   EmailAuthProvider,
   onAuthStateChanged,
   reauthenticateWithCredential,
@@ -42,6 +41,9 @@ const DataPortabilityModal = lazy(() =>
 const EducatorClassroomsView = lazy(() =>
   import('./components/EducatorClassroomsView').then((m) => ({ default: m.EducatorClassroomsView }))
 );
+const EducatorLearnersView = lazy(() =>
+  import('./components/EducatorLearnersView').then((m) => ({ default: m.EducatorLearnersView }))
+);
 const LessonsView = lazy(() =>
   import('./components/LessonsView').then((m) => ({ default: m.LessonsView }))
 );
@@ -73,6 +75,7 @@ import {
   type ProvisionUserInput,
 } from './lib/authService';
 import { auth, googleProvider } from './lib/firebase';
+import { lookupLearnerByIdentifier } from './lib/educatorLearnerHelpers';
 import {
   bulkDeleteActivities,
   bulkDeleteLessons,
@@ -94,19 +97,22 @@ import {
   DEFAULT_APP_SETTINGS,
   deleteAdminRecord,
   deleteFirestoreDocument,
+  deleteUserProgressRecord,
   ensureAdminBootstrap,
-  ensureUserDocument,
   fetchAdminRecords,
   fetchAppSettings,
   fetchAuditLogs,
+  fetchAuditLogsPage,
   fetchFirstLoginState,
   fetchLumadSnapshot,
   fetchVocabularyEntries,
   importDatasetToFirestore,
   isCurrentUserSuspended,
+  lookupLearnerInFirestore,
   markAllNotificationsRead,
   markNotificationRead,
   recordAuditLog,
+  removeUserFromAllClassrooms,
   resolveAdminRole,
   saveAppSettings,
   seedMissingFirestoreData,
@@ -116,6 +122,7 @@ import {
   subscribeToAuditLogs,
   subscribeToLumadDatabase,
   subscribeToNotifications,
+  updateAdminProfileName,
   updateFirestoreDocument,
   updateVocabularyCache,
 } from './lib/firestoreService';
@@ -178,6 +185,11 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'User Management',
     subtitle:
       'View all registered users, assign Administrator, Educator, or Learner roles, inspect progress, or manage accounts.',
+  },
+  learners: {
+    title: 'My Learners',
+    subtitle:
+      'Track enrolled students across your classrooms, monitor mastery and study streaks, and manage class enrollments.',
   },
   system_settings: {
     title: 'System & Integration Settings',
@@ -261,6 +273,28 @@ function parsePendingAuthActionFromUrl(): PendingAuthAction | null {
   return null;
 }
 
+const VALID_NAV_SECTIONS = new Set<NavSection>([
+  'overview',
+  'analytics_dashboard',
+  'users',
+  'learners',
+  'learning_units',
+  'lessons',
+  'learning_activities',
+  'vocabulary',
+  'audio_recordings',
+  'classrooms',
+  'system_settings',
+  'sentiment_dashboard',
+  'audit_logs',
+]);
+
+function parseSectionFromHash(): NavSection {
+  if (typeof window === 'undefined') return 'overview';
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim() as NavSection;
+  return VALID_NAV_SECTIONS.has(raw) ? raw : 'overview';
+}
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -276,7 +310,7 @@ export default function App() {
   const [permissionBlocked, setPermissionBlocked] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
-  const [activeSection, setActiveSection] = useState<NavSection>('overview');
+  const [activeSection, setActiveSection] = useState<NavSection>(() => parseSectionFromHash());
   const [unitFilterForLessons, setUnitFilterForLessons] = useState<string>('all');
   const [lessonFilterForActivities, setLessonFilterForActivities] = useState<string>('all');
   const [analyticsFocusUserId, setAnalyticsFocusUserId] = useState<string | undefined>(undefined);
@@ -307,8 +341,21 @@ export default function App() {
   const [notificationsSyncNotice, setNotificationsSyncNotice] = useState<string | null>(null);
   const [locallyReadIds, setLocallyReadIds] = useState<Set<string>>(() => new Set());
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [olderAuditLogs, setOlderAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLogsHasMore, setAuditLogsHasMore] = useState(false);
+  const [loadingMoreAuditLogs, setLoadingMoreAuditLogs] = useState(false);
   const [auditLogsLoading, setAuditLogsLoading] = useState(false);
   const [auditSyncError, setAuditSyncError] = useState<string | null>(null);
+
+  const mergedAuditLogs = useMemo(() => {
+    if (olderAuditLogs.length === 0) return auditLogs;
+    const byId = new Map<string, AuditLogEntry>();
+    for (const entry of olderAuditLogs) byId.set(entry.id, entry);
+    for (const entry of auditLogs) byId.set(entry.id, entry);
+    return Array.from(byId.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }, [auditLogs, olderAuditLogs]);
 
   const activeRole: AdminRole = adminRole === 'admin' && previewRole ? previewRole : adminRole;
   const isEducatorView = activeRole === 'educator';
@@ -434,10 +481,9 @@ export default function App() {
     }
 
     if (!suspended && !resolutionErr) {
-      void Promise.all([
-        role === 'learner' ? ensureUserDocument(user) : Promise.resolve(),
-        role === 'admin' ? ensureAdminBootstrap(user) : Promise.resolve(),
-      ]);
+      if (role === 'admin') {
+        void ensureAdminBootstrap(user);
+      }
 
       try {
         const loggedUid = sessionStorage.getItem('lumad_session_logged_uid');
@@ -532,8 +578,30 @@ export default function App() {
   useEffect(() => {
     if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(activeSection)) {
       setActiveSection('overview');
+      if (typeof window !== 'undefined' && window.location.hash !== '#/overview') {
+        window.history.replaceState(null, '', '#/overview');
+      }
     }
   }, [activeRole, activeSection]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleHashNavigation = () => {
+      const next = parseSectionFromHash();
+      if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(next)) {
+        setActiveSection('overview');
+        window.history.replaceState(null, '', '#/overview');
+        return;
+      }
+      setActiveSection(next);
+    };
+    window.addEventListener('hashchange', handleHashNavigation);
+    window.addEventListener('popstate', handleHashNavigation);
+    return () => {
+      window.removeEventListener('hashchange', handleHashNavigation);
+      window.removeEventListener('popstate', handleHashNavigation);
+    };
+  }, [activeRole]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -664,6 +732,7 @@ export default function App() {
     const unsubAudit = subscribeToAuditLogs(
       (entries) => {
         setAuditLogs(entries);
+        setAuditLogsHasMore((prev) => prev || entries.length >= 100);
         setAuditSyncError(null);
         setAuditLogsLoading(false);
       },
@@ -821,8 +890,10 @@ export default function App() {
   const handleRefreshAuditLogs = useCallback(async () => {
     setAuditLogsLoading(true);
     try {
-      const entries = await fetchAuditLogs();
-      setAuditLogs(entries);
+      const page = await fetchAuditLogsPage({ pageSize: 100 });
+      setAuditLogs(page.entries);
+      setOlderAuditLogs([]);
+      setAuditLogsHasMore(page.hasMore);
       setAuditSyncError(null);
     } catch (err) {
       const parsed = parseErrorMessage(err);
@@ -831,6 +902,29 @@ export default function App() {
       setAuditLogsLoading(false);
     }
   }, []);
+
+  const handleLoadMoreAuditLogs = useCallback(async () => {
+    if (loadingMoreAuditLogs || !auditLogsHasMore) return;
+    const oldest = mergedAuditLogs[mergedAuditLogs.length - 1];
+    if (!oldest) return;
+    setLoadingMoreAuditLogs(true);
+    try {
+      const page = await fetchAuditLogsPage({ pageSize: 100, cursorIso: oldest.createdAt });
+      setOlderAuditLogs((prev) => {
+        const byId = new Map<string, AuditLogEntry>();
+        for (const item of prev) byId.set(item.id, item);
+        for (const item of page.entries) byId.set(item.id, item);
+        return Array.from(byId.values());
+      });
+      setAuditLogsHasMore(page.hasMore);
+      setAuditSyncError(null);
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      setAuditSyncError(parsed.message);
+    } finally {
+      setLoadingMoreAuditLogs(false);
+    }
+  }, [loadingMoreAuditLogs, auditLogsHasMore, mergedAuditLogs]);
 
   const mergedNotifications = useMemo(() => {
     const byId = new Map<string, AppNotification>();
@@ -974,54 +1068,6 @@ export default function App() {
     }
   };
 
-  const handleEmailSignUp = async (name: string, email: string, password: string) => {
-    setError(null);
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, email, password);
-      if (name.trim()) {
-        await updateProfile(cred.user, { displayName: name.trim() });
-      }
-      await ensureUserDocument(cred.user, name.trim());
-      void recordAuditLog({
-        action: 'register',
-        collection: 'auth_users',
-        targetId: cred.user.uid,
-        summary: `New account self-registered (${email})`,
-        actorRole: 'learner',
-        actorName: name.trim() || email.split('@')[0],
-        status: 'success',
-      }).catch(() => {});
-
-      let notifiedByServer = false;
-      try {
-        const res = await requestBrandedEmailVerification({ isNewSignup: true });
-        notifiedByServer = Boolean(res.signupNotifiedByServer);
-        showToast('Account created! Verification email sent — check your inbox.');
-      } catch {
-        try {
-          await sendEmailVerification(cred.user);
-          showToast('Account created! Verification email sent — check your inbox.');
-        } catch {
-          showToast('Account created. Request a verification link before accessing features.');
-        }
-      }
-
-      if (!notifiedByServer) {
-        void createAppNotification({
-          title: 'New Account Registered',
-          message: `${email} created a new Lumad Lingua account and awaits email verification.`,
-          category: 'users',
-          targetSection: 'users',
-          actorEmail: email,
-          recipientRoles: ['admin'],
-        }).catch(() => {});
-      }
-    } catch (err) {
-      const msg = formatAuthError(err);
-      throw new Error(msg);
-    }
-  };
-
   const handlePasswordReset = async (email: string) => {
     setError(null);
     try {
@@ -1083,6 +1129,7 @@ export default function App() {
         {
           userId: provisioned.userId,
           role: provisioned.role,
+          name: provisioned.name,
           email: provisioned.email,
           status: 'active',
           mustChangePassword: true,
@@ -1110,6 +1157,16 @@ export default function App() {
                     tempPasswordExpiresAt: provisioned.tempPasswordExpiresAt,
                   },
                   ...prev.users.filter((u) => u.userId !== provisioned.userId),
+                ],
+                user_progress: [
+                  ...prev.user_progress.filter((p) => p.userId !== provisioned.userId),
+                  {
+                    userId: provisioned.userId,
+                    lessonStars: {},
+                    completedLessonIds: [],
+                    totalLessonsCompleted: 0,
+                    overallMasteryPercentage: 0,
+                  },
                 ],
               }
             : prev
@@ -1275,6 +1332,10 @@ export default function App() {
       if (db?.users.some((u) => u.userId === user.uid)) {
         void updateFirestoreDocument('users', user.uid, { name: displayName }).catch(() => {});
       }
+      void updateAdminProfileName(user.uid, displayName).catch(() => {});
+      setAdminRecords((prev) =>
+        prev.map((r) => (r.userId === user.uid ? { ...r, name: displayName } : r))
+      );
       logAdminEvent({
         action: 'auth_action',
         collection: 'auth_users',
@@ -1361,6 +1422,9 @@ export default function App() {
       (section as string) === 'user_progress' ? 'analytics_dashboard' : section;
     if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(resolvedSection)) {
       setActiveSection('overview');
+      if (typeof window !== 'undefined' && window.location.hash !== '#/overview') {
+        window.history.replaceState(null, '', '#/overview');
+      }
       return;
     }
     if (resolvedSection === 'lessons') {
@@ -1371,7 +1435,32 @@ export default function App() {
       setAnalyticsFocusUserId(filterId);
     }
     setActiveSection(resolvedSection);
+    if (typeof window !== 'undefined') {
+      const targetHash = `#/${resolvedSection}`;
+      if (window.location.hash !== targetHash) {
+        window.history.pushState(null, '', targetHash);
+      }
+    }
   };
+
+  const handleLookupLearner = useCallback(
+    async (identifier: string) => {
+      const clean = identifier.trim();
+      if (!clean) {
+        return { user: null, reason: 'Enter a student email address or User ID (UID).' };
+      }
+      const local = lookupLearnerByIdentifier(db?.users ?? [], clean, adminRoles);
+      if (local.user) return local;
+      if (
+        local.reason &&
+        (local.reason.includes('cannot be enrolled') || local.reason.includes('currently suspended'))
+      ) {
+        return local;
+      }
+      return lookupLearnerInFirestore(clean, adminRoles);
+    },
+    [db?.users, adminRoles]
+  );
 
   const handleCreate = async <K extends CollectionName>(
     collection: K,
@@ -1460,12 +1549,32 @@ export default function App() {
     userId: string,
     role: AdminRole,
     email: string,
-    status?: 'active' | 'suspended'
+    status?: 'active' | 'suspended',
+    name?: string
   ) => {
     try {
-      await setUserRole(userId, role, email, status);
-      if (status && db?.users.some((u) => u.userId === userId)) {
-        await updateFirestoreDocument('users', userId, { status }).catch(() => {});
+      await setUserRole(userId, role, email, status, name);
+      const cleanName = name?.trim();
+      if ((status || cleanName) && db?.users.some((u) => u.userId === userId)) {
+        const userPatch: Partial<LearnerUser> = {
+          ...(status ? { status } : {}),
+          ...(cleanName ? { name: cleanName } : {}),
+        };
+        await updateFirestoreDocument('users', userId, userPatch).catch(() => {});
+        setDb((prev) =>
+          prev
+            ? {
+                ...prev,
+                users: prev.users.map((u) =>
+                  u.userId === userId ? { ...u, ...userPatch } : u
+                ),
+              }
+            : prev
+        );
+      }
+      let removedFromClassrooms = 0;
+      if ((role === 'admin' || role === 'educator') && db?.classrooms.length) {
+        removedFromClassrooms = await removeUserFromAllClassrooms(userId, db.classrooms).catch(() => 0);
       }
       setAdminRoles((prev) => ({ ...prev, [userId]: role }));
       setAdminRecords((prev) => {
@@ -1474,6 +1583,7 @@ export default function App() {
         const updated: AdminRecord = {
           userId,
           role,
+          name: cleanName || existing?.name,
           email,
           status: status ?? existing?.status ?? 'active',
           mustChangePassword: existing?.mustChangePassword,
@@ -1496,12 +1606,19 @@ export default function App() {
         notificationMessage: `${email || userId} assigned role: ${role}${status ? ` · status: ${status}` : ''}`,
         category: 'security',
         targetSection: 'users',
-        details: { email, newRole: role, ...(status ? { status } : {}) },
+        details: {
+          email,
+          newRole: role,
+          ...(status ? { status } : {}),
+          ...(removedFromClassrooms > 0 ? { removedFromClassrooms } : {}),
+        },
       });
       showToast(
         status === 'suspended'
           ? `Account ${email || userId} suspended.`
-          : `Role for ${email || userId} updated to ${role}.`
+          : removedFromClassrooms > 0
+            ? `Role for ${email || userId} updated to ${role} and removed from ${removedFromClassrooms} classroom roster${removedFromClassrooms === 1 ? '' : 's'}.`
+            : `Role for ${email || userId} updated to ${role}.`
       );
     } catch (err) {
       const parsed = parseErrorMessage(err);
@@ -1509,14 +1626,110 @@ export default function App() {
     }
   };
 
+  const handleBulkUpdateUserRoles = async (
+    targets: Array<{
+      userId: string;
+      role: AdminRole;
+      email: string;
+      status?: 'active' | 'suspended';
+      name?: string;
+    }>,
+    mode: 'role' | 'status',
+    summaryTargetLabel: string
+  ): Promise<number> => {
+    const succeeded: typeof targets = [];
+    const currentClassrooms = db?.classrooms ? [...db.classrooms] : [];
+    const userIdsInDb = new Set((db?.users ?? []).map((u) => u.userId));
+    let totalRemovedFromClassrooms = 0;
+
+    try {
+      for (const target of targets) {
+        await setUserRole(target.userId, target.role, target.email, target.status, target.name);
+        if (target.status && userIdsInDb.has(target.userId)) {
+          await updateFirestoreDocument('users', target.userId, { status: target.status }).catch(
+            () => {}
+          );
+        }
+        if ((target.role === 'admin' || target.role === 'educator') && currentClassrooms.length) {
+          const removed = await removeUserFromAllClassrooms(target.userId, currentClassrooms).catch(
+            () => 0
+          );
+          totalRemovedFromClassrooms += removed;
+        }
+        succeeded.push(target);
+      }
+    } finally {
+      if (succeeded.length > 0) {
+        setAdminRoles((prev) => {
+          const next = { ...prev };
+          for (const item of succeeded) {
+            next[item.userId] = item.role;
+          }
+          return next;
+        });
+        setAdminRecords((prev) => {
+          const map = new Map(prev.map((r) => [r.userId, r]));
+          const nowIso = new Date().toISOString();
+          for (const item of succeeded) {
+            const existing = map.get(item.userId);
+            map.set(item.userId, {
+              userId: item.userId,
+              role: item.role,
+              name: item.name?.trim() || existing?.name,
+              email: item.email,
+              status: item.status ?? existing?.status ?? 'active',
+              mustChangePassword: existing?.mustChangePassword,
+              tempPasswordExpiresAt: existing?.tempPasswordExpiresAt,
+              updatedAt: nowIso,
+            });
+          }
+          return Array.from(map.values());
+        });
+      }
+    }
+
+    logAdminEvent({
+      action: 'role_change',
+      collection: 'admins',
+      summary:
+        mode === 'role'
+          ? `Bulk updated role to ${summaryTargetLabel} for ${succeeded.length} user(s)`
+          : `Bulk ${summaryTargetLabel === 'suspended' ? 'suspended' : 'activated'} ${succeeded.length} user account(s)`,
+      notificationTitle: mode === 'role' ? 'Bulk role update' : 'Bulk account status update',
+      notificationMessage:
+        mode === 'role'
+          ? `Updated ${succeeded.length} account(s) to ${summaryTargetLabel}.`
+          : `${summaryTargetLabel === 'suspended' ? 'Suspended' : 'Activated'} ${succeeded.length} selected account(s).`,
+      category: 'security',
+      targetSection: 'users',
+      details: {
+        mode,
+        target: summaryTargetLabel,
+        count: succeeded.length,
+        ...(totalRemovedFromClassrooms > 0 ? { removedFromClassrooms: totalRemovedFromClassrooms } : {}),
+      },
+    });
+    return succeeded.length;
+  };
+
   const handleDeleteAdminOnly = async (userId: string) => {
     try {
       await deleteAdminRecord(userId);
+      await deleteUserProgressRecord(userId);
+      if (db?.classrooms.length) {
+        await removeUserFromAllClassrooms(userId, db.classrooms).catch(() => 0);
+      }
+      setDb((prev) =>
+        prev
+          ? { ...prev, user_progress: prev.user_progress.filter((p) => p.userId !== userId) }
+          : prev
+      );
       const authRes = await deleteAuthUserServer(userId).catch((err) => ({
         authDeleted: false,
         userNotFoundInAuth: false,
         reason: err instanceof Error ? err.message : 'Server auth removal unavailable',
       }));
+      const authSkippedWarning = !authRes.authDeleted && !authRes.userNotFoundInAuth;
       setAdminRecords((prev) => prev.filter((r) => r.userId !== userId));
       setAdminRoles((prev) => {
         const next = { ...prev };
@@ -1527,16 +1740,23 @@ export default function App() {
         action: 'delete',
         collection: 'admins',
         targetId: userId,
-        summary: `Removed admin role record (${userId})${authRes.authDeleted ? ' and deleted Firebase Auth login' : ' (Auth login retained)'}`,
+        summary: `Removed admin role record (${userId})${authRes.authDeleted ? ' and deleted Firebase Auth login' : authSkippedWarning ? ' (Auth login retained)' : ''}`,
         notificationTitle: 'Role record removed',
         notificationMessage: `Removed role entry for user ${userId}.`,
         category: 'security',
         targetSection: 'users',
       });
+      if (authSkippedWarning) {
+        setError(
+          `Removed Firestore role records for ${userId}, but their Firebase Authentication login remains active because server-side Auth deletion is unavailable.`
+        );
+      }
       showToast(
         authRes.authDeleted
           ? 'Role entry and Firebase Auth login deleted.'
-          : 'Role entry removed. Auth login could not be deleted automatically.'
+          : authSkippedWarning
+            ? 'Role entry removed. Auth login could not be deleted automatically.'
+            : 'Role entry removed.'
       );
     } catch (err) {
       const parsed = parseErrorMessage(err);
@@ -1572,6 +1792,11 @@ export default function App() {
           delete next[id];
           return next;
         });
+        if (authSkippedWarning) {
+          setError(
+            `Deleted Firestore records for user ${id}, but their Firebase Authentication login remains active until removed via Firebase Console or a configured Service Account.`
+          );
+        }
       }
       logAdminEvent({
         action: 'delete',
@@ -1961,17 +2186,34 @@ export default function App() {
   const sectionSubtitle =
     activeSection === 'overview' && isEducatorView
       ? 'Classroom cohorts, student mastery tracking, and read-only Mansaka curriculum reference.'
-      : isEducatorView &&
-          (activeSection === 'learning_units' ||
-            activeSection === 'lessons' ||
-            activeSection === 'learning_activities' ||
-            activeSection === 'vocabulary')
-        ? `Read-only classroom reference — ${meta.subtitle.toLowerCase()}`
-        : meta.subtitle;
+      : activeSection === 'classrooms' && !isEducatorView
+        ? 'View all educator classrooms, inspect rosters, export reports, reassign lead educators, or delete inactive cohorts.'
+        : isEducatorView &&
+            (activeSection === 'learning_units' ||
+              activeSection === 'lessons' ||
+              activeSection === 'learning_activities' ||
+              activeSection === 'vocabulary' ||
+              activeSection === 'audio_recordings')
+          ? `Read-only classroom reference — ${meta.subtitle.toLowerCase()}`
+          : meta.subtitle;
+
+  const educatorAccounts = useMemo(
+    () =>
+      adminRecords
+        .filter(
+          (r): r is AdminRecord & { role: 'educator' } =>
+            r.role === 'educator' &&
+            r.status !== 'suspended' &&
+            Boolean(r.email?.trim())
+        )
+        .map((r) => ({ userId: r.userId, email: r.email.trim(), role: r.role }))
+        .sort((a, b) => a.email.localeCompare(b.email)),
+    [adminRecords]
+  );
 
   const educatorScopedDb = useMemo<LumadDatabase | null>(() => {
     if (!db) return null;
-    if (activeRole !== 'educator') return db;
+    if (adminRole !== 'educator') return db;
 
     const uid = currentUser?.uid ?? '';
     const email = (currentUser?.email ?? '').trim().toLowerCase();
@@ -1980,14 +2222,21 @@ export default function App() {
       if (email && c.educatorEmail.trim().toLowerCase() === email) return true;
       return false;
     });
-    const enrolledIds = new Set(ownedClassrooms.flatMap((c) => c.studentIds));
+    const enrolledIds = new Set(
+      ownedClassrooms
+        .flatMap((c) => c.studentIds)
+        .filter((id) => {
+          const role = adminRoles[id];
+          return !role || role === 'learner';
+        })
+    );
     return {
       ...db,
       classrooms: ownedClassrooms,
       users: db.users.filter((u) => enrolledIds.has(u.userId)),
       user_progress: db.user_progress.filter((p) => enrolledIds.has(p.userId)),
     };
-  }, [db, activeRole, currentUser]);
+  }, [db, adminRole, currentUser, adminRoles]);
 
   const isEmptyDatabase =
     db !== null &&
@@ -1995,7 +2244,9 @@ export default function App() {
     db.learning_units.length === 0 &&
     db.lessons.length === 0 &&
     db.learning_activities.length === 0 &&
-    db.vocabulary.length === 0;
+    db.vocabulary.length === 0 &&
+    db.user_progress.length === 0 &&
+    db.classrooms.length === 0;
 
   if (pendingAuthAction) {
     return (
@@ -2258,7 +2509,6 @@ export default function App() {
       <SignInView
         onGoogleSignIn={handleGoogleSignIn}
         onEmailSignIn={handleEmailSignIn}
-        onEmailSignUp={handleEmailSignUp}
         onPasswordReset={handlePasswordReset}
         initialNotice={
           permissionBlocked
@@ -2294,6 +2544,7 @@ export default function App() {
           onCloseMobile={() => setMobileMenuOpen(false)}
           userEmail={currentUser?.email}
           totalUsersCount={totalUnifiedUsersCount}
+          userRoles={adminRoles}
           onSignIn={handleGoogleSignIn}
           onSignOut={handleSignOut}
         />
@@ -2472,6 +2723,8 @@ export default function App() {
                 {activeSection === 'analytics_dashboard' && (
                   <AnalyticsDashboardView
                     db={educatorScopedDb ?? db}
+                    userRoles={adminRoles}
+                    isEducatorView={isEducatorView}
                     configuredPronunciationAlgorithm={appSettings.pronunciationAlgorithm}
                     initialFocusUserId={analyticsFocusUserId}
                     onClearFocusUser={() => setAnalyticsFocusUserId(undefined)}
@@ -2484,12 +2737,16 @@ export default function App() {
                   <EducatorClassroomsView
                     classrooms={(educatorScopedDb ?? db).classrooms}
                     users={(isEducatorView ? educatorScopedDb : db)!.users}
+                    userRoles={adminRoles}
                     units={db.learning_units}
                     lessons={db.lessons}
                     progressList={(educatorScopedDb ?? db).user_progress}
                     currentUserEmail={currentUser?.email}
                     currentUserUid={currentUser?.uid}
-                    restrictToOwned={isEducatorView}
+                    restrictToOwned={adminRole === 'educator'}
+                    adminGovernanceOnly={!isEducatorView}
+                    isAdminPreview={adminRole === 'admin' && activeRole === 'educator'}
+                    educatorAccounts={educatorAccounts}
                     onCreate={(classroom: Classroom) =>
                       handleCreate('classrooms', classroom, 'Classroom')
                     }
@@ -2497,7 +2754,26 @@ export default function App() {
                       handleUpdate('classrooms', id, patch, 'Classroom')
                     }
                     onDelete={(id) => handleDelete('classrooms', id, 'Classroom')}
+                    onLookupLearner={handleLookupLearner}
                     onInspectProgress={(userId) => handleNavigate('analytics_dashboard', userId)}
+                    onNotify={showToast}
+                  />
+                )}
+
+                {activeSection === 'learners' && (
+                  <EducatorLearnersView
+                    classrooms={(educatorScopedDb ?? db).classrooms}
+                    users={(educatorScopedDb ?? db).users}
+                    userRoles={adminRoles}
+                    units={db.learning_units}
+                    lessons={db.lessons}
+                    progressList={(educatorScopedDb ?? db).user_progress}
+                    onUpdateClassroom={(id, patch) =>
+                      handleUpdate('classrooms', id, patch, 'Classroom')
+                    }
+                    onLookupLearner={handleLookupLearner}
+                    onInspectProgress={(userId) => handleNavigate('analytics_dashboard', userId)}
+                    onNavigateToClassrooms={() => handleNavigate('classrooms')}
                     onNotify={showToast}
                   />
                 )}
@@ -2505,14 +2781,14 @@ export default function App() {
                 {activeSection === 'users' && activeRole === 'admin' && (
                   <UsersView
                     users={db.users}
-                    units={db.learning_units}
-                    lessons={db.lessons}
                     userRoles={adminRoles}
                     adminRecords={adminRecords}
                     userProgress={db.user_progress}
+                    classrooms={db.classrooms}
                     adminSyncError={adminSyncError}
                     currentUserId={currentUser?.uid ?? null}
                     currentUserEmail={currentUser?.email ?? null}
+                    currentUserDisplayName={currentUser?.displayName ?? null}
                     onProvisionUser={handleAdminProvisionUser}
                     onCreate={(user: LearnerUser) =>
                       handleCreate('users', user, 'User account')
@@ -2521,6 +2797,7 @@ export default function App() {
                       handleUpdate('users', id, patch, 'User account')
                     }
                     onUpdateRole={handleUpdateUserRole}
+                    onBulkUpdateRoles={handleBulkUpdateUserRoles}
                     onDelete={(id) => handleDelete('users', id, 'User account')}
                     onDeleteAdminOnly={handleDeleteAdminOnly}
                     onSendPasswordReset={handleAdminSendUserPasswordReset}
@@ -2695,7 +2972,23 @@ export default function App() {
                 )}
 
                 {activeSection === 'system_settings' && activeRole === 'admin' && (
-                  <SettingsView settings={appSettings} onSave={handleSaveSettings} />
+                  <SettingsView
+                    settings={appSettings}
+                    onSave={handleSaveSettings}
+                    onAuditTokenEvent={(evt) =>
+                      logAdminEvent({
+                        action: 'settings_update',
+                        collection: 'app_settings',
+                        targetId: evt.targetId ?? 'apify_tokens',
+                        summary: evt.summary,
+                        notificationTitle: 'Apify tokens updated',
+                        notificationMessage: evt.summary,
+                        category: 'security',
+                        targetSection: 'system_settings',
+                        details: evt.details,
+                      })
+                    }
+                  />
                 )}
 
                 {activeSection === 'sentiment_dashboard' && activeRole === 'admin' && (
@@ -2725,10 +3018,13 @@ export default function App() {
 
                 {activeSection === 'audit_logs' && activeRole === 'admin' && (
                   <AuditLogsView
-                    logs={auditLogs}
+                    logs={mergedAuditLogs}
                     loading={auditLogsLoading}
                     syncError={auditSyncError}
+                    hasMore={auditLogsHasMore}
+                    loadingMore={loadingMoreAuditLogs}
                     onRefresh={() => void handleRefreshAuditLogs()}
+                    onLoadMore={() => void handleLoadMoreAuditLogs()}
                     onNotify={showToast}
                   />
                 )}

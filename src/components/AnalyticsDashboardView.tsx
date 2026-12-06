@@ -23,6 +23,7 @@ import {
   SPEECH_ALGORITHM_LABELS,
 } from '../lib/learningAnalytics';
 import type {
+  AdminRole,
   LumadDatabase,
   NavSection,
   PronunciationAlgorithm,
@@ -34,6 +35,8 @@ import { ChartCardSkeleton } from './SkeletonLoaders';
 
 interface AnalyticsDashboardViewProps {
   db: LumadDatabase;
+  userRoles?: Record<string, AdminRole>;
+  isEducatorView?: boolean;
   configuredPronunciationAlgorithm?: PronunciationAlgorithm;
   initialFocusUserId?: string;
   onClearFocusUser?: () => void;
@@ -144,6 +147,8 @@ function formatStatValue(val: number | null, unit = '', decimals = 1): string {
 
 export function AnalyticsDashboardView({
   db,
+  userRoles,
+  isEducatorView = false,
   configuredPronunciationAlgorithm = 'dtw_hmm',
   initialFocusUserId,
   onClearFocusUser,
@@ -170,26 +175,63 @@ export function AnalyticsDashboardView({
     }
   }, [initialFocusUserId]);
 
-  const loadExtendedTelemetry = useCallback(async (forceRefresh = false) => {
-    setTelemetryLoading(true);
-    setTelemetryError(null);
-    try {
-      const [quizRes, pronRes] = await Promise.all([
-        fetchQuizAttempts(forceRefresh),
-        fetchPronunciationAttempts(forceRefresh),
-      ]);
-      setQuizAttempts(quizRes.records);
-      setPronunciationAttempts(pronRes.records);
-      setTelemetryRestricted(Boolean(quizRes.restricted || pronRes.restricted));
-    } catch (err) {
-      setTelemetryError(
-        err instanceof Error ? err.message : 'Unable to load extended quiz and pronunciation telemetry.'
-      );
-    } finally {
-      setTelemetryLoading(false);
-      setTelemetryInitialized(true);
+  const isLearnerId = useCallback(
+    (uid: string) => {
+      const role = userRoles?.[uid];
+      return !role || role === 'learner';
+    },
+    [userRoles]
+  );
+
+  const learnerUsers = useMemo(
+    () => db.users.filter((u) => isLearnerId(u.userId)),
+    [db.users, isLearnerId]
+  );
+
+  const scopedUserIdsKey = useMemo(() => {
+    if (classroomId !== 'all') {
+      const selectedClass = db.classrooms.find((c) => c.classId === classroomId);
+      const ids = selectedClass ? selectedClass.studentIds.filter(isLearnerId) : [];
+      return `scoped:${Array.from(new Set(ids)).sort().join(',')}`;
     }
-  }, []);
+    if (isEducatorView) {
+      const ids = learnerUsers.map((u) => u.userId);
+      return `scoped:${Array.from(new Set(ids)).sort().join(',')}`;
+    }
+    return 'global';
+  }, [classroomId, db.classrooms, isEducatorView, isLearnerId, learnerUsers]);
+
+  const stableScopedUserIds = useMemo<string[] | undefined>(() => {
+    if (scopedUserIdsKey === 'global') return undefined;
+    const raw = scopedUserIdsKey.slice('scoped:'.length);
+    return raw ? raw.split(',') : [];
+  }, [scopedUserIdsKey]);
+
+  const loadExtendedTelemetry = useCallback(
+    async (forceRefresh = false) => {
+      setTelemetryLoading(true);
+      setTelemetryError(null);
+      try {
+        const [quizRes, pronRes] = await Promise.all([
+          fetchQuizAttempts({ forceRefresh, scopedUserIds: stableScopedUserIds }),
+          fetchPronunciationAttempts({ forceRefresh, scopedUserIds: stableScopedUserIds }),
+        ]);
+        setQuizAttempts(quizRes.records);
+        setPronunciationAttempts(pronRes.records);
+        setTelemetryRestricted(Boolean(quizRes.restricted || pronRes.restricted));
+      } catch (err) {
+        setTelemetryError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load extended quiz and pronunciation telemetry.'
+        );
+      } finally {
+        setTelemetryLoading(false);
+        setTelemetryInitialized(true);
+      }
+    },
+    [stableScopedUserIds]
+  );
 
   useEffect(() => {
     void loadExtendedTelemetry(false);
@@ -208,8 +250,17 @@ export function AnalyticsDashboardView({
         quizAttempts,
         pronunciationAttempts,
         configuredAlgorithm: configuredPronunciationAlgorithm,
+        userRoles,
       }),
-    [db, classroomId, unitId, quizAttempts, pronunciationAttempts, configuredPronunciationAlgorithm]
+    [
+      db,
+      classroomId,
+      unitId,
+      quizAttempts,
+      pronunciationAttempts,
+      configuredPronunciationAlgorithm,
+      userRoles,
+    ]
   );
 
   const filteredLearners = useMemo(() => {
@@ -285,11 +336,16 @@ export function AnalyticsDashboardView({
               aria-label="Filter analytics by classroom"
               className="brand-input w-full px-3.5 py-2 text-xs font-semibold sm:w-auto sm:max-w-[260px]"
             >
-              <option value="all">All Classrooms &amp; Learners ({db.users.length})</option>
+              <option value="all">
+                {isEducatorView ? 'All My Classrooms & Learners' : 'All Classrooms & Learners'} (
+                {learnerUsers.length})
+              </option>
               {db.classrooms.map((c) => (
                 <option key={c.classId} value={c.classId}>
                   {c.name}
-                  {c.schoolYear ? ` · SY ${c.schoolYear}` : ''} ({c.studentIds.length})
+                  {c.schoolYear ? ` · SY ${c.schoolYear}` : ''}
+                  {c.status === 'archived' ? ' (Archived)' : ''} (
+                  {c.studentIds.filter(isLearnerId).length})
                 </option>
               ))}
             </select>
@@ -491,7 +547,7 @@ export function AnalyticsDashboardView({
                     No learner progress saved for this selection yet.
                   </div>
                 ) : (
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                     <BarChart
                       data={analytics.masteryDistribution}
                       margin={{ top: 10, right: 12, left: -16, bottom: 0 }}
@@ -540,7 +596,7 @@ export function AnalyticsDashboardView({
                     No learning units created yet.
                   </div>
                 ) : (
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                     <ComposedChart
                       data={analytics.unitMetrics}
                       margin={{ top: 10, right: 12, left: -16, bottom: 0 }}
@@ -615,7 +671,7 @@ export function AnalyticsDashboardView({
                         : '100%',
                   }}
                 >
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                     <ComposedChart
                       data={analytics.lessonMetrics}
                       margin={{ top: 10, right: 16, left: -16, bottom: 8 }}
@@ -737,7 +793,7 @@ export function AnalyticsDashboardView({
                   Quiz score bands will appear here once learners finish quizzes or lessons.
                 </div>
               ) : (
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                   <BarChart
                     data={analytics.quizPerformance.scoreBands}
                     margin={{ top: 10, right: 12, left: -16, bottom: 0 }}
@@ -788,7 +844,7 @@ export function AnalyticsDashboardView({
               </div>
             ) : (
               <div className="mt-4 h-68 w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                   <BarChart
                     data={analytics.commonErrorLessons}
                     layout="vertical"
@@ -822,7 +878,7 @@ export function AnalyticsDashboardView({
             </div>
 
             <div className="mt-4 h-48 w-full">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                 <BarChart
                   data={analytics.activityFormatErrors}
                   layout="vertical"
@@ -880,7 +936,7 @@ export function AnalyticsDashboardView({
                   No learner XP data available for this selection yet.
                 </div>
               ) : (
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                   <ComposedChart
                     data={analytics.xpAnalytics.xpBands}
                     margin={{ top: 10, right: 12, left: -14, bottom: 0 }}
@@ -938,7 +994,7 @@ export function AnalyticsDashboardView({
                   Need learners with both XP and lesson progress to compare how XP relates to mastery.
                 </div>
               ) : (
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                   <ScatterChart margin={{ top: 12, right: 20, left: -12, bottom: 8 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.45} />
                     <XAxis
@@ -985,14 +1041,16 @@ export function AnalyticsDashboardView({
                 <span className="font-semibold text-cream-text">{speechModelDisplayName}</span>.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('system_settings')}
-              className="inline-flex items-center gap-1 text-xs font-bold text-forest-500 hover:text-forest-400 whitespace-nowrap"
-            >
-              <span>Speech Settings</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            {!isEducatorView && (
+              <button
+                type="button"
+                onClick={() => onNavigate('system_settings')}
+                className="inline-flex items-center gap-1 text-xs font-bold text-forest-500 hover:text-forest-400 whitespace-nowrap"
+              >
+                <span>Speech Settings</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           {telemetryLoading && !telemetryInitialized ? (
@@ -1031,7 +1089,7 @@ export function AnalyticsDashboardView({
                   Score Distribution
                 </h3>
                 <div className="mt-3 h-56 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                     <BarChart
                       data={analytics.pronunciationAnalytics.accuracyBands}
                       margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
@@ -1256,14 +1314,16 @@ export function AnalyticsDashboardView({
       </section>
 
       {(() => {
-        const selectedUser = selectedUserId
-          ? db.users.find((u) => u.userId === selectedUserId)
+        const activeDrawerUserId =
+          selectedUserId && isLearnerId(selectedUserId) ? selectedUserId : null;
+        const selectedUser = activeDrawerUserId
+          ? learnerUsers.find((u) => u.userId === activeDrawerUserId)
           : undefined;
-        const selectedProgress = selectedUserId
-          ? db.user_progress.find((p) => p.userId === selectedUserId)
+        const selectedProgress = activeDrawerUserId
+          ? db.user_progress.find((p) => p.userId === activeDrawerUserId)
           : undefined;
-        const selectedRow = selectedUserId
-          ? analytics.learnerRows.find((r) => r.userId === selectedUserId)
+        const selectedRow = activeDrawerUserId
+          ? analytics.learnerRows.find((r) => r.userId === activeDrawerUserId)
           : undefined;
 
         const completedLessonIds = selectedProgress?.completedLessonIds ?? [];
@@ -1283,7 +1343,7 @@ export function AnalyticsDashboardView({
 
         return (
           <SlideOverDrawer
-            open={Boolean(selectedUserId)}
+            open={Boolean(activeDrawerUserId)}
             title={
               selectedUser
                 ? `${selectedUser.name} — Mastery`
@@ -1291,14 +1351,14 @@ export function AnalyticsDashboardView({
                   ? `${selectedRow.name} — Mastery`
                   : 'Learner Mastery Breakdown'
             }
-            subtitle={selectedUserId ? `ID: ${selectedUserId}` : undefined}
-            copyId={selectedUserId ?? undefined}
+            subtitle={activeDrawerUserId ? `ID: ${activeDrawerUserId}` : undefined}
+            copyId={activeDrawerUserId ?? undefined}
             onClose={() => {
               setSelectedUserId(null);
               onClearFocusUser?.();
             }}
           >
-            {selectedUserId && (
+            {activeDrawerUserId && (
               <div className="space-y-6">
                 <div className="grid grid-cols-2 gap-4 rounded-[20px] border border-cream-border bg-cream-tint/50 p-4">
                   <div>

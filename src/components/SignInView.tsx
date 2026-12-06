@@ -7,35 +7,27 @@ import {
   Lock,
   LogIn,
   Mail,
-  User as UserIcon,
-  UserPlus,
 } from 'lucide-react';
-import { validateStrongPassword } from './AuthActionView';
 
 interface SignInViewProps {
   onGoogleSignIn: () => Promise<void>;
   onEmailSignIn: (email: string, password: string) => Promise<void>;
-  onEmailSignUp: (name: string, email: string, password: string) => Promise<void>;
   onPasswordReset: (email: string) => Promise<void>;
   initialNotice?: string | null;
 }
 
-type AuthMode = 'signin' | 'signup' | 'reset';
+type AuthMode = 'signin' | 'reset';
 
 export function SignInView({
   onGoogleSignIn,
   onEmailSignIn,
-  onEmailSignUp,
   onPasswordReset,
   initialNotice = null,
 }: SignInViewProps) {
   const [mode, setMode] = useState<AuthMode>('signin');
-  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +38,6 @@ export function SignInView({
     setError(null);
     setSuccess(null);
     setPassword('');
-    setConfirmPassword('');
   };
 
   const handleGoogle = async () => {
@@ -93,32 +84,6 @@ export function SignInView({
       return;
     }
 
-    if (mode === 'signup') {
-      if (!name.trim()) {
-        setError('Please enter your full name.');
-        return;
-      }
-      const strengthError = validateStrongPassword(password);
-      if (strengthError) {
-        setError(strengthError);
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError('Passwords do not match.');
-        return;
-      }
-
-      setLoading(true);
-      try {
-        await onEmailSignUp(name.trim(), trimmedEmail, password);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to create account.');
-      } finally {
-        setLoading(false);
-      }
-      return;
-    }
-
     setLoading(true);
     try {
       await onEmailSignIn(trimmedEmail, password);
@@ -156,35 +121,7 @@ export function SignInView({
           </p>
         </div>
 
-        {/* Mode Switcher (Sign In / Create Account) */}
-        {mode !== 'reset' ? (
-          <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-[16px] border border-cream-border bg-cream-tint p-1">
-            <button
-              type="button"
-              onClick={() => switchMode('signin')}
-              disabled={busy}
-              className={`rounded-[12px] py-2 text-xs font-bold transition-colors ${
-                mode === 'signin'
-                  ? 'bg-cream-surface text-cream-text shadow-xs'
-                  : 'text-cream-text2 hover:text-cream-text'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('signup')}
-              disabled={busy}
-              className={`rounded-[12px] py-2 text-xs font-bold transition-colors ${
-                mode === 'signup'
-                  ? 'bg-cream-surface text-cream-text shadow-xs'
-                  : 'text-cream-text2 hover:text-cream-text'
-              }`}
-            >
-              Create Account
-            </button>
-          </div>
-        ) : (
+        {mode === 'reset' ? (
           <div className="mt-6 flex items-center justify-between border-b border-cream-border pb-3">
             <div>
               <h2 className="font-display text-base font-bold text-cream-text">Reset Password</h2>
@@ -201,6 +138,15 @@ export function SignInView({
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Back</span>
             </button>
+          </div>
+        ) : (
+          <div className="mt-6 border-b border-cream-border pb-3 text-left">
+            <h2 className="font-display text-base font-bold text-cream-text">
+              Staff Console Sign In
+            </h2>
+            <p className="mt-0.5 text-xs text-cream-text2">
+              Authorized staff accounts are provisioned by an Administrator. Learners register and study in the mobile app.
+            </p>
           </div>
         )}
 
@@ -231,31 +177,6 @@ export function SignInView({
 
         {/* Email & Password Form */}
         <form onSubmit={handleSubmit} className="mt-5 space-y-4 text-left">
-          {mode === 'signup' && (
-            <div>
-              <label htmlFor="auth-name" className="block text-xs font-bold text-cream-text">
-                Full Name
-              </label>
-              <div className="relative mt-1.5">
-                <UserIcon
-                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-cream-text3"
-                  aria-hidden="true"
-                />
-                <input
-                  id="auth-name"
-                  type="text"
-                  autoComplete="name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g., Prof. Elena Santos"
-                  className="brand-input w-full py-2.5 pr-3.5 pl-10 text-sm"
-                  disabled={busy}
-                  required
-                />
-              </div>
-            </div>
-          )}
-
           <div>
             <label htmlFor="auth-email" className="block text-xs font-bold text-cream-text">
               Email Address
@@ -285,16 +206,14 @@ export function SignInView({
                 <label htmlFor="auth-password" className="block text-xs font-bold text-cream-text">
                   Password
                 </label>
-                {mode === 'signin' && (
-                  <button
-                    type="button"
-                    onClick={() => switchMode('reset')}
-                    disabled={busy}
-                    className="text-xs font-bold text-forest-500 hover:text-forest-400 hover:underline"
-                  >
-                    Forgot password?
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => switchMode('reset')}
+                  disabled={busy}
+                  className="text-xs font-bold text-forest-500 hover:text-forest-400 hover:underline"
+                >
+                  Forgot password?
+                </button>
               </div>
               <div className="relative mt-1.5">
                 <Lock
@@ -304,12 +223,10 @@ export function SignInView({
                 <input
                   id="auth-password"
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={
-                    mode === 'signup' ? 'Min. 8 chars (A-Z, a-z, 0-9)' : 'Enter your password'
-                  }
+                  placeholder="Enter your password"
                   className="brand-input w-full py-2.5 pr-10 pl-10 text-sm"
                   disabled={busy}
                   required
@@ -330,70 +247,17 @@ export function SignInView({
             </div>
           )}
 
-          {mode === 'signup' && (
-            <div>
-              <label
-                htmlFor="auth-confirm-password"
-                className="block text-xs font-bold text-cream-text"
-              >
-                Confirm Password
-              </label>
-              <div className="relative mt-1.5">
-                <Lock
-                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-cream-text3"
-                  aria-hidden="true"
-                />
-                <input
-                  id="auth-confirm-password"
-                  type={showConfirmPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter your password"
-                  className="brand-input w-full py-2.5 pr-10 pl-10 text-sm"
-                  disabled={busy}
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmPassword((prev) => !prev)}
-                  className="absolute top-1/2 right-3 -translate-y-1/2 rounded-md p-1 text-cream-text3 hover:text-cream-text"
-                  aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                >
-                  {showConfirmPassword ? (
-                    <EyeOff className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="h-4 w-4" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {mode === 'signup' && (
-            <p className="rounded-[12px] border border-cream-border bg-cream-tint/60 px-3 py-2 text-[11px] font-medium text-cream-text2">
-              A verification email will be sent to your inbox after you create your account.
-            </p>
-          )}
-
           <button
             type="submit"
             disabled={busy}
             className="brand-btn-primary flex w-full items-center justify-center gap-2 py-3 text-sm disabled:opacity-50"
           >
-            {mode === 'signin' && (
+            {mode === 'signin' ? (
               <>
                 <LogIn className="h-4 w-4 text-gold-400" aria-hidden="true" />
                 <span>{loading ? 'Signing in...' : 'Sign In'}</span>
               </>
-            )}
-            {mode === 'signup' && (
-              <>
-                <UserPlus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-                <span>{loading ? 'Creating account...' : 'Create Account'}</span>
-              </>
-            )}
-            {mode === 'reset' && (
+            ) : (
               <>
                 <Mail className="h-4 w-4 text-gold-400" aria-hidden="true" />
                 <span>{loading ? 'Sending link...' : 'Send Reset Link'}</span>

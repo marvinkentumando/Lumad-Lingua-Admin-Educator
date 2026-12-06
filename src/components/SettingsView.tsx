@@ -38,6 +38,11 @@ interface SettingsViewProps {
   onSave: (
     next: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel' | 'apifyEnabled'>
   ) => Promise<void>;
+  onAuditTokenEvent?: (evt: {
+    summary: string;
+    targetId?: string;
+    details?: Record<string, unknown>;
+  }) => void;
 }
 
 const PRONUNCIATION_OPTIONS: {
@@ -96,7 +101,7 @@ const SENTIMENT_OPTIONS: {
   },
 ];
 
-export function SettingsView({ settings, onSave }: SettingsViewProps) {
+export function SettingsView({ settings, onSave, onAuditTokenEvent }: SettingsViewProps) {
   const [pronunciationAlgorithm, setPronunciationAlgorithm] = useState<PronunciationAlgorithm>(
     settings.pronunciationAlgorithm
   );
@@ -224,16 +229,21 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
   const handleAddTokenNow = async () => {
     const tokenVal = apifyTokenInput.trim();
     if (!tokenVal) return;
+    const tokenLabel = apifyTokenLabelInput.trim() || undefined;
     setAddingToken(true);
     setSaveError(null);
     setTokenNotice(null);
     try {
-      const nextStatus = await saveApifyToken(tokenVal, apifyTokenLabelInput.trim() || undefined);
+      const nextStatus = await saveApifyToken(tokenVal, tokenLabel);
       setApifyStatus(nextStatus);
       setApifyTokenInput('');
       setApifyTokenLabelInput('');
       setShowApifyToken(false);
       setTokenNotice('Apify token saved on server.');
+      onAuditTokenEvent?.({
+        summary: `Added server Apify token${tokenLabel ? ` (${tokenLabel})` : ''}.`,
+        details: { action: 'add_token', tokenCount: nextStatus.tokenCount, label: tokenLabel },
+      });
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Unable to add APIFY_TOKEN.');
     } finally {
@@ -249,6 +259,11 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
       const nextStatus = await removeApifyToken(tokenId);
       setApifyStatus(nextStatus);
       setTokenNotice('Apify token removed from server.');
+      onAuditTokenEvent?.({
+        summary: `Removed server Apify token ${tokenId}.`,
+        targetId: tokenId,
+        details: { action: 'remove_token', tokenCount: nextStatus.tokenCount },
+      });
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Unable to remove APIFY_TOKEN.');
     } finally {
@@ -264,6 +279,11 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
       const nextStatus = await promoteApifyToken(tokenId);
       setApifyStatus(nextStatus);
       setTokenNotice('Primary Apify token updated.');
+      onAuditTokenEvent?.({
+        summary: `Promoted server Apify token ${tokenId} to Primary.`,
+        targetId: tokenId,
+        details: { action: 'promote_token', tokenCount: nextStatus.tokenCount },
+      });
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Unable to prioritize APIFY_TOKEN.');
     } finally {
@@ -281,6 +301,10 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
       setApifyTokenInput('');
       setApifyTokenLabelInput('');
       setTokenNotice('Saved Apify tokens cleared from server.');
+      onAuditTokenEvent?.({
+        summary: 'Cleared all saved server Apify tokens.',
+        details: { action: 'clear_tokens', tokenCount: nextStatus.tokenCount },
+      });
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Unable to clear saved APIFY_TOKEN entries.');
     } finally {
@@ -296,14 +320,16 @@ export function SettingsView({ settings, onSave }: SettingsViewProps) {
     setTokenNotice(null);
     try {
       if (hasPendingToken) {
-        const nextStatus = await saveApifyToken(
-          apifyTokenInput.trim(),
-          apifyTokenLabelInput.trim() || undefined
-        );
+        const tokenLabel = apifyTokenLabelInput.trim() || undefined;
+        const nextStatus = await saveApifyToken(apifyTokenInput.trim(), tokenLabel);
         setApifyStatus(nextStatus);
         setApifyTokenInput('');
         setApifyTokenLabelInput('');
         setShowApifyToken(false);
+        onAuditTokenEvent?.({
+          summary: `Added server Apify token${tokenLabel ? ` (${tokenLabel})` : ''}.`,
+          details: { action: 'add_token', tokenCount: nextStatus.tokenCount, label: tokenLabel },
+        });
       }
       await onSave({
         pronunciationAlgorithm,
