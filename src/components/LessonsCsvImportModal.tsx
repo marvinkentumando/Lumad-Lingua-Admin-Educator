@@ -302,7 +302,7 @@ export function LessonsCsvImportModal({
 
           {result ? (
             <div className="space-y-4 rounded-[20px] border border-forest-500/30 bg-forest-500/10 p-6 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-forest-500 text-cream-surface">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-forest-500 text-gold-50 dark:bg-gold-500 dark:text-forest-900">
                 <CheckCircle2 className="h-6 w-6" />
               </div>
               <h3 className="font-display text-xl font-bold text-forest-900">Import Successful!</h3>

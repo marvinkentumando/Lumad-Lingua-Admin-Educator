@@ -6,6 +6,7 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  Eye,
   Pencil,
   Plus,
   Search,
@@ -28,6 +29,7 @@ import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
 import { AudioAssetSelect } from './AudioAssetSelect';
 import { ActivitiesCsvImportModal } from './ActivitiesCsvImportModal';
 import { LessonStudyModal } from './LessonStudyModal';
+import { ActivityPreviewModal } from './ActivityPreviewModal';
 import type { BulkActivitiesImportResult } from '../lib/firestoreService';
 
 interface ActivitiesViewProps {
@@ -75,6 +77,7 @@ export function ActivitiesView({
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [studyLesson, setStudyLesson] = useState<Lesson | null>(null);
   const [editingActivity, setEditingActivity] = useState<LearningActivity | null>(null);
+  const [previewActivity, setPreviewActivity] = useState<LearningActivity | null>(null);
   const [deletingActivity, setDeletingActivity] = useState<LearningActivity | null>(null);
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [deleteAllScope, setDeleteAllScope] = useState<'filtered' | 'all'>('all');
@@ -680,26 +683,39 @@ export function ActivitiesView({
                       )}
                   </div>
 
-                  {!readOnly && (
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => openEdit(activity)}
+                        onClick={() => setPreviewActivity(activity)}
                         className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
-                        aria-label={`Edit activity ${activity.activityId}`}
+                        aria-label={`Preview activity ${activity.activityId}`}
+                        title="Interactive Preview"
                       >
-                        <Pencil className="h-4 w-4" />
+                        <Eye className="h-4 w-4 text-forest-600" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeletingActivity(activity)}
-                        className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
-                        aria-label={`Delete activity ${activity.activityId}`}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      {!readOnly && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(activity)}
+                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
+                            aria-label={`Edit activity ${activity.activityId}`}
+                            title="Edit Activity"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingActivity(activity)}
+                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
+                            aria-label={`Delete activity ${activity.activityId}`}
+                            title="Delete Activity"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </>
+                      )}
                     </div>
-                  )}
                 </div>
               );
             })}
@@ -1265,6 +1281,19 @@ export function ActivitiesView({
         vocabulary={vocabulary}
         onClose={() => setStudyLesson(null)}
       />
+
+      {previewActivity && (
+        <ActivityPreviewModal
+          activity={previewActivity}
+          lessonTitle={lessonMap.get(previewActivity.lessonId)?.title}
+          unitNumber={
+            lessonMap.get(previewActivity.lessonId)
+              ? unitMap.get(lessonMap.get(previewActivity.lessonId)!.unitId)?.unitNumber
+              : undefined
+          }
+          onClose={() => setPreviewActivity(null)}
+        />
+      )}
     </div>
   );
 }

@@ -422,7 +422,7 @@ export function AnalyticsDashboardView({
             onClick={() => setDimensionTab(tab.id)}
             className={`rounded-[12px] px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
               dimensionTab === tab.id
-                ? 'bg-forest-500 text-gold-50 shadow-[0_2px_0_0_#0D1E0D]'
+                ? 'bg-forest-500 text-gold-50 shadow-[0_2px_0_0_#0D1E0D] dark:bg-gold-500 dark:text-forest-900 dark:shadow-[0_2px_0_0_#B88500]'
                 : 'text-cream-text2 hover:bg-cream-tint/60 hover:text-cream-text'
             }`}
           >
@@ -1205,7 +1205,7 @@ export function AnalyticsDashboardView({
                   onClick={() => setTierFilter(tab.id)}
                   className={`rounded-[10px] px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                     tierFilter === tab.id
-                      ? 'bg-forest-500 text-gold-50'
+                      ? 'bg-forest-500 text-gold-50 dark:bg-gold-500 dark:text-forest-900'
                       : 'text-cream-text2 hover:text-cream-text'
                   }`}
                 >

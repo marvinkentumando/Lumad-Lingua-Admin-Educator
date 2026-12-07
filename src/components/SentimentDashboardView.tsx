@@ -2374,7 +2374,7 @@ export function SentimentDashboardView({
                         <span className="font-display text-xs font-bold text-cream-text">{m.name}</span>
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            isSelected ? 'bg-forest-600 text-white' : 'bg-cream-tint text-cream-text2'
+                            isSelected ? 'bg-forest-600 text-white dark:bg-gold-500 dark:text-forest-900' : 'bg-cream-tint text-cream-text2'
                           }`}
                         >
                           {m.badge}
@@ -3204,7 +3204,7 @@ export function SentimentDashboardView({
             </div>
           </div>
 
-          <div className="brand-card space-y-4 p-6 bg-forest-900/5 flex flex-col justify-between">
+          <div className="brand-card space-y-4 p-6 bg-forest-900/5 dark:bg-forest-900/35 flex flex-col justify-between">
             <div>
               <h3 className="font-display text-lg font-bold text-cream-text mb-2">Analysis Result</h3>
               {simResult ? (
@@ -3581,7 +3581,7 @@ export function SentimentDashboardView({
                     <button
                       type="button"
                       onClick={() => addSingleKeyword('negative', newNegKeyword)}
-                      className="brand-btn-primary px-3 py-1.5 text-xs bg-semantic-red text-cream-surface hover:bg-semantic-red-dark"
+                      className="brand-btn-primary px-3 py-1.5 text-xs bg-semantic-red text-white hover:bg-semantic-red-dark"
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
@@ -3925,21 +3925,21 @@ export function SentimentDashboardView({
                       key: 'all' as const,
                       label: 'All Posts',
                       count: feedCategoryCounts.all,
-                      activeCls: 'border-forest-600 bg-forest-600 text-white',
+                      activeCls: 'border-forest-600 bg-forest-600 text-white dark:border-gold-400 dark:bg-gold-500 dark:text-forest-900',
                       idleCls: 'border-cream-border bg-cream-surface text-cream-text hover:bg-cream-tint',
                     },
                     {
                       key: 'Mansaka' as const,
                       label: 'Mansaka',
                       count: feedCategoryCounts.mansaka,
-                      activeCls: 'border-forest-600 bg-forest-600 text-white',
+                      activeCls: 'border-forest-600 bg-forest-600 text-white dark:border-gold-400 dark:bg-gold-500 dark:text-forest-900',
                       idleCls: 'border-forest-500/30 bg-forest-500/10 text-forest-800 hover:bg-forest-500/15',
                     },
                     {
                       key: 'Mixed Mansaka' as const,
                       label: 'Mixed Mansaka',
                       count: feedCategoryCounts.mixedMansaka,
-                      activeCls: 'border-gold-600 bg-gold-600 text-white',
+                      activeCls: 'border-gold-600 bg-gold-600 text-white dark:border-gold-400 dark:bg-gold-500 dark:text-forest-900',
                       idleCls: 'border-gold-500/35 bg-gold-500/10 text-gold-900 hover:bg-gold-500/15',
                     },
                     {
@@ -3967,7 +3967,11 @@ export function SentimentDashboardView({
                       <span>{tab.label}</span>
                       <span
                         className={`rounded-[8px] px-1.5 py-0.5 font-mono text-[11px] font-extrabold ${
-                          isActive ? 'bg-white/20 text-white' : 'bg-black/5 text-current'
+                          isActive
+                            ? tab.key === 'Not Mansaka'
+                              ? 'bg-white/20 text-white'
+                              : 'bg-white/20 text-white dark:bg-forest-900/15 dark:text-forest-900'
+                            : 'bg-black/5 text-current'
                         }`}
                       >
                         {tab.count}

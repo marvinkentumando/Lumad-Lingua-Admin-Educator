@@ -2,22 +2,16 @@ import { useEffect, useState } from 'react';
 import {
   BookA,
   BookOpen,
-  ChevronLeft,
-  ChevronRight,
-  Database,
   GraduationCap,
   History,
   Layers,
   LayoutDashboard,
   ListChecks,
-  LogIn,
-  LogOut,
   Mic,
   SlidersHorizontal,
   Smile,
   TrendingUp,
   UserCheck,
-  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -27,18 +21,11 @@ interface SidebarProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
   db: LumadDatabase;
-  resolvedRole: AdminRole;
   activeRole: AdminRole;
-  onSwitchRolePreview?: (role: AdminRole) => void;
-  onOpenPortability: () => void;
-  onOpenAccount?: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
-  userEmail?: string | null;
   totalUsersCount?: number;
   userRoles?: Record<string, AdminRole>;
-  onSignIn: () => void;
-  onSignOut: () => void;
 }
 
 interface NavGroup {
@@ -55,20 +42,14 @@ export function Sidebar({
   activeSection,
   onSelectSection,
   db,
-  resolvedRole,
   activeRole,
-  onSwitchRolePreview,
-  onOpenPortability,
-  onOpenAccount,
   mobileOpen,
   onCloseMobile,
-  userEmail,
   totalUsersCount,
   userRoles,
-  onSignIn,
-  onSignOut,
 }: SidebarProps) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
+  const isCollapsed = collapsed && !mobileOpen;
 
   const activeEducatorClassrooms = db.classrooms.filter((c) => c.status !== 'archived');
   const activeEducatorLearnerIds = new Set(
@@ -237,17 +218,10 @@ export function Sidebar({
           },
         ];
 
-  const roleLabel =
-    resolvedRole === 'admin' && activeRole === 'educator'
-      ? 'Admin (Educator Preview)'
-      : activeRole === 'admin'
-        ? 'Administrator'
-        : 'Educator';
-
   const navContent = (
     <div className="flex h-full flex-col border-r border-forest-600 bg-forest-700 text-forest-50 select-none">
-      <div className={`flex items-center border-b border-forest-500/70 px-4 py-4 ${collapsed ? 'justify-center' : 'justify-between'}`}>
-        {!collapsed && (
+      <div className={`flex items-center border-b border-forest-500/70 px-4 py-4 ${isCollapsed ? 'justify-center' : 'justify-between'}`}>
+        {!isCollapsed && (
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="/assets/aistudio/Untitled_Design__4__64ed2115.png"
@@ -260,7 +234,7 @@ export function Sidebar({
           </div>
         )}
 
-        {collapsed && (
+        {isCollapsed && (
           <div title="Lumad Lingua">
             <img
               src="/assets/aistudio/Untitled_Design__4__64ed2115.png"
@@ -283,31 +257,29 @@ export function Sidebar({
       </div>
 
       <nav
-        className="flex-1 space-y-6 overflow-y-auto px-3.5 py-5 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+        className="flex-1 space-y-3 overflow-y-auto px-3.5 py-4 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
         aria-label="Primary navigation"
       >
-        {groups.map((group) => (
-          <div key={group.label}>
-            {!collapsed && (
-              <div className="px-3 text-[11px] font-extrabold uppercase tracking-[1.2px] text-forest-200 truncate">
-                {group.label}
-              </div>
-            )}
-            <ul className={`mt-2 space-y-1.5 ${collapsed ? 'flex flex-col items-center' : ''}`}>
+        {groups.map((group, groupIdx) => (
+          <div
+            key={group.label}
+            className={groupIdx > 0 ? 'border-t border-forest-500/45 pt-3' : ''}
+          >
+            <ul className={`space-y-1.5 ${isCollapsed ? 'flex flex-col items-center' : ''}`}>
               {group.items.map((item) => {
                 const Icon = item.icon;
                 const active = activeSection === item.id;
                 return (
-                  <li key={item.id} className={collapsed ? 'w-full flex justify-center' : ''}>
+                  <li key={item.id} className={isCollapsed ? 'w-full flex justify-center' : ''}>
                     <button
                       type="button"
                       onClick={() => {
                         onSelectSection(item.id);
                         onCloseMobile();
                       }}
-                      title={collapsed ? item.label : undefined}
+                      title={isCollapsed ? item.label : undefined}
                       className={`flex items-center rounded-[16px] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 ${
-                        collapsed
+                        isCollapsed
                           ? `justify-center p-3 ${
                               active
                                 ? 'bg-gold-500 text-forest-900 font-bold shadow-[0_3px_0_0_#B88500]'
@@ -327,9 +299,9 @@ export function Sidebar({
                           }`}
                           aria-hidden="true"
                         />
-                        {!collapsed && <span className="truncate">{item.label}</span>}
+                        {!isCollapsed && <span className="truncate">{item.label}</span>}
                       </span>
-                      {!collapsed && typeof item.count === 'number' && (
+                      {!isCollapsed && typeof item.count === 'number' && (
                         <span
                           className={`font-mono text-xs tabular-nums ${
                             active ? 'text-forest-900 font-bold' : 'text-forest-200'
@@ -346,104 +318,6 @@ export function Sidebar({
           </div>
         ))}
       </nav>
-
-      <div className="space-y-3 border-t border-forest-500/70 bg-forest-600/60 p-3.5">
-        {resolvedRole === 'admin' && onSwitchRolePreview && !collapsed && (
-          <div className="rounded-[16px] border border-forest-400/60 bg-forest-700/80 p-1">
-            <div className="grid grid-cols-2 gap-1">
-              {(['admin', 'educator'] as const).map((roleOption) => {
-                const isSelected = activeRole === roleOption;
-                return (
-                  <button
-                    key={roleOption}
-                    type="button"
-                    onClick={() => onSwitchRolePreview(roleOption)}
-                    className={`rounded-[12px] px-2.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
-                      isSelected
-                        ? 'bg-gold-500 text-forest-900 shadow-[0_2px_0_0_#B88500]'
-                        : 'text-forest-100 hover:bg-forest-500/70 hover:text-gold-100'
-                    }`}
-                  >
-                    {roleOption === 'admin' ? 'Admin' : 'Educator'}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {activeRole === 'admin' && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenPortability();
-              onCloseMobile();
-            }}
-            title={collapsed ? 'Export & Import Data' : undefined}
-            className={`flex items-center rounded-[16px] border border-forest-400/70 bg-forest-500 font-bold text-gold-50 shadow-[0_2px_0_0_#061209] transition-all hover:bg-forest-400 active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 whitespace-nowrap ${
-              collapsed ? 'justify-center p-3 text-xs' : 'w-full gap-2.5 px-3.5 py-2.5 text-sm'
-            }`}
-          >
-            <Database className="h-4 w-4 shrink-0 text-gold-400" aria-hidden="true" />
-            {!collapsed && <span>Export &amp; Import Data</span>}
-          </button>
-        )}
-
-        {userEmail ? (
-          <div className={`space-y-2.5 ${collapsed ? 'flex flex-col items-center' : 'px-1 pt-0.5'}`}>
-            {!collapsed && (
-              <div className="min-w-0">
-                <div className="truncate text-xs font-semibold text-forest-50" title={userEmail}>
-                  {userEmail}
-                </div>
-                <div className="text-[11px] font-medium text-gold-300">{roleLabel}</div>
-              </div>
-            )}
-            <div className={`flex items-center gap-2 ${collapsed ? 'w-full flex-col' : ''}`}>
-              {onOpenAccount && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenAccount();
-                    onCloseMobile();
-                  }}
-                  title={collapsed ? `Account (${userEmail})` : undefined}
-                  aria-label="Open account and security settings"
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-[12px] border border-forest-400/60 bg-forest-500/70 font-bold text-forest-50 hover:bg-forest-400 whitespace-nowrap ${
-                    collapsed ? 'w-full p-2.5 text-xs' : 'flex-1 px-2.5 py-1.5 text-xs'
-                  }`}
-                >
-                  <UserCog className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  {!collapsed && <span>Account</span>}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onSignOut}
-                title={collapsed ? 'Sign out' : undefined}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-[12px] border border-forest-400/60 bg-forest-500/70 font-bold text-forest-50 hover:bg-forest-400 whitespace-nowrap ${
-                  collapsed ? 'w-full p-2.5 text-xs' : 'flex-1 px-2.5 py-1.5 text-xs'
-                }`}
-              >
-                <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {!collapsed && <span>Sign out</span>}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={onSignIn}
-            title={collapsed ? 'Sign in' : undefined}
-            className={`brand-btn-gold flex items-center justify-center gap-2 text-xs whitespace-nowrap ${
-              collapsed ? 'w-full p-3' : 'w-full px-3 py-2.5'
-            }`}
-          >
-            <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-            {!collapsed && <span>Sign in</span>}
-          </button>
-        )}
-      </div>
     </div>
   );
 

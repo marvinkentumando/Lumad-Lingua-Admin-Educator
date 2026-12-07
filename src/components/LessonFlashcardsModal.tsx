@@ -5,10 +5,14 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
+  Eye,
   Layers,
   Pencil,
   Plus,
+  RotateCw,
   Search,
   Sparkles,
   Trash2,
@@ -74,7 +78,9 @@ export function LessonFlashcardsModal({
   onNotify,
 }: LessonFlashcardsModalProps) {
   const [cards, setCards] = useState<LessonFlashcard[]>([]);
-  const [rightTab, setRightTab] = useState<'editor' | 'dictionary' | 'import'>('editor');
+  const [rightTab, setRightTab] = useState<'editor' | 'dictionary' | 'import' | 'preview'>('editor');
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const [previewFlipped, setPreviewFlipped] = useState(false);
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [draft, setDraft] = useState<LessonFlashcard>(createEmptyCard);
   const [dictSearch, setDictSearch] = useState('');
@@ -130,6 +136,8 @@ export function LessonFlashcardsModal({
     setEditingCardId(null);
     setDraft(createEmptyCard());
     setRightTab('editor');
+    setPreviewIndex(0);
+    setPreviewFlipped(false);
     setDictSearch('');
     setDictLimit(60);
     setImportCsvText('');
@@ -663,9 +671,9 @@ export function LessonFlashcardsModal({
                   <button
                     type="button"
                     onClick={() => setRightTab('editor')}
-                    className={`flex-1 flex items-center justify-center gap-1.5 border-b-2 px-3 py-3 text-xs font-bold transition-colors ${
+                    className={`flex-1 flex items-center justify-center gap-1.5 border-b-2 px-2.5 py-3 text-xs font-bold transition-colors whitespace-nowrap ${
                       rightTab === 'editor'
-                        ? 'border-forest-500 bg-cream-surface text-forest-500'
+                        ? 'border-forest-500 bg-cream-surface text-forest-500 dark:border-gold-400 dark:text-gold-400'
                         : 'border-transparent text-cream-text2 hover:text-cream-text'
                     }`}
                   >
@@ -675,9 +683,9 @@ export function LessonFlashcardsModal({
                   <button
                     type="button"
                     onClick={() => setRightTab('dictionary')}
-                    className={`flex-1 flex items-center justify-center gap-1.5 border-b-2 px-3 py-3 text-xs font-bold transition-colors ${
+                    className={`flex-1 flex items-center justify-center gap-1.5 border-b-2 px-2.5 py-3 text-xs font-bold transition-colors whitespace-nowrap ${
                       rightTab === 'dictionary'
-                        ? 'border-forest-500 bg-cream-surface text-forest-500'
+                        ? 'border-forest-500 bg-cream-surface text-forest-500 dark:border-gold-400 dark:text-gold-400'
                         : 'border-transparent text-cream-text2 hover:text-cream-text'
                     }`}
                   >
@@ -687,14 +695,30 @@ export function LessonFlashcardsModal({
                   <button
                     type="button"
                     onClick={() => setRightTab('import')}
-                    className={`flex-1 flex items-center justify-center gap-1.5 border-b-2 px-3 py-3 text-xs font-bold transition-colors ${
+                    className={`flex-1 flex items-center justify-center gap-1.5 border-b-2 px-2.5 py-3 text-xs font-bold transition-colors whitespace-nowrap ${
                       rightTab === 'import'
-                        ? 'border-forest-500 bg-cream-surface text-forest-500'
+                        ? 'border-forest-500 bg-cream-surface text-forest-500 dark:border-gold-400 dark:text-gold-400'
                         : 'border-transparent text-cream-text2 hover:text-cream-text'
                     }`}
                   >
                     <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Import CSV</span>
+                    <span>CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewIndex(0);
+                      setPreviewFlipped(false);
+                      setRightTab('preview');
+                    }}
+                    className={`flex-1 flex items-center justify-center gap-1.5 border-b-2 px-2.5 py-3 text-xs font-bold transition-colors whitespace-nowrap ${
+                      rightTab === 'preview'
+                        ? 'border-forest-500 bg-cream-surface text-forest-500 dark:border-gold-400 dark:text-gold-400'
+                        : 'border-transparent text-cream-text2 hover:text-cream-text'
+                    }`}
+                  >
+                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Preview</span>
                   </button>
                 </div>
 
@@ -1084,6 +1108,153 @@ export function LessonFlashcardsModal({
                     )}
                   </div>
                 )}
+
+                {rightTab === 'preview' && (() => {
+                  const activeDeck = cards.length > 0 ? cards : autoDetectedCards;
+                  const safeIdx =
+                    activeDeck.length > 0
+                      ? Math.min(previewIndex, activeDeck.length - 1)
+                      : 0;
+                  const currentCard = activeDeck[safeIdx];
+
+                  return (
+                    <div className="p-4 space-y-4">
+                      {activeDeck.length === 0 ? (
+                        <div className="rounded-[16px] border border-cream-border bg-cream-surface p-8 text-center text-xs text-cream-text2">
+                          Add flashcards or use Auto-Detect on the left to preview the interactive flip deck.
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between text-xs text-cream-text2">
+                            <span className="font-bold">
+                              {cards.length > 0 ? 'Custom Deck' : 'Auto-Detected Preview'} · Card{' '}
+                              <span className="font-mono text-cream-text">
+                                {safeIdx + 1}/{activeDeck.length}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewFlipped((f) => !f)}
+                              className="inline-flex items-center gap-1 font-bold text-forest-600 dark:text-gold-400 hover:underline"
+                            >
+                              <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{previewFlipped ? 'Show Mansaka Front' : 'Flip to English'}</span>
+                            </button>
+                          </div>
+
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => setPreviewFlipped((f) => !f)}
+                            onKeyDown={(e) => {
+                              if (e.key === ' ' || e.key === 'Enter') {
+                                e.preventDefault();
+                                setPreviewFlipped((f) => !f);
+                              }
+                            }}
+                            aria-label="Flip flashcard preview"
+                            className={`flex min-h-[210px] cursor-pointer flex-col items-center justify-center rounded-[20px] border-2 p-6 text-center transition-all select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 ${
+                              previewFlipped
+                                ? 'border-gold-400 bg-gold-50/70 dark:bg-gold-500/15'
+                                : 'border-cream-border bg-cream-surface hover:border-gold-400/70'
+                            }`}
+                          >
+                            {!previewFlipped ? (
+                              <div className="space-y-2.5">
+                                <span className="inline-block rounded-[8px] border border-cream-border bg-cream-tint/60 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-cream-text2">
+                                  Mansaka Front · Click to flip
+                                </span>
+                                <div className="font-display text-2xl font-bold text-cream-text">
+                                  {currentCard.mansaka}
+                                </div>
+                                {currentCard.pronunciation && (
+                                  <div className="font-mono text-xs text-forest-600 dark:text-gold-400">
+                                    [{currentCard.pronunciation}]
+                                  </div>
+                                )}
+                                {currentCard.partOfSpeech && (
+                                  <div className="text-[11px] font-semibold text-cream-text2">
+                                    {currentCard.partOfSpeech}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="space-y-2.5">
+                                <span className="inline-block rounded-[8px] border border-gold-400/50 bg-gold-100/80 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-gold-900 dark:bg-gold-500/20 dark:text-gold-300">
+                                  English Meaning
+                                </span>
+                                <div className="font-display text-2xl font-bold text-cream-text">
+                                  {currentCard.english}
+                                </div>
+                                {currentCard.exampleMansaka && (
+                                  <div className="mt-2 rounded-[12px] border border-cream-border bg-cream-surface/90 px-3 py-2 text-xs">
+                                    <div className="font-semibold text-cream-text">
+                                      &ldquo;{currentCard.exampleMansaka}&rdquo;
+                                    </div>
+                                    {currentCard.exampleEnglish && (
+                                      <div className="mt-0.5 text-cream-text2">
+                                        {currentCard.exampleEnglish}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPreviewFlipped(false);
+                                setPreviewIndex(
+                                  (safeIdx - 1 + activeDeck.length) % activeDeck.length
+                                );
+                              }}
+                              disabled={activeDeck.length <= 1}
+                              className="brand-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 text-xs disabled:opacity-40"
+                            >
+                              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Prev</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                playCardAudio(
+                                  currentCard.audioPath,
+                                  currentCard.mansaka,
+                                  `preview_${currentCard.id}`
+                                )
+                              }
+                              className="brand-btn-gold inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs text-forest-900"
+                            >
+                              <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                {playingId === `preview_${currentCard.id}`
+                                  ? 'Playing...'
+                                  : 'Listen'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPreviewFlipped(false);
+                                setPreviewIndex((safeIdx + 1) % activeDeck.length);
+                              }}
+                              disabled={activeDeck.length <= 1}
+                              className="brand-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 text-xs disabled:opacity-40"
+                            >
+                              <span>Next</span>
+                              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>

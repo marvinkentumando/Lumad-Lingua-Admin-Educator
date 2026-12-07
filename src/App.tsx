@@ -12,13 +12,13 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { Database, MailCheck, Menu, ShieldAlert, X } from 'lucide-react';
+import { Database, MailCheck, ShieldAlert, X } from 'lucide-react';
 import { AuthActionView, type PendingAuthAction } from './components/AuthActionView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ForcePasswordChangeView } from './components/ForcePasswordChangeView';
-import { NotificationCenter } from './components/NotificationCenter';
 import { Sidebar } from './components/Sidebar';
 import { SignInView } from './components/SignInView';
+import { TopNavbar } from './components/TopNavbar';
 
 const AccountModal = lazy(() =>
   import('./components/AccountModal').then((m) => ({ default: m.AccountModal }))
@@ -35,6 +35,9 @@ const AudioRecordingsView = lazy(() =>
 const AuditLogsView = lazy(() =>
   import('./components/AuditLogsView').then((m) => ({ default: m.AuditLogsView }))
 );
+const CurriculumHealthModal = lazy(() =>
+  import('./components/CurriculumHealthModal').then((m) => ({ default: m.CurriculumHealthModal }))
+);
 const DataPortabilityModal = lazy(() =>
   import('./components/DataPortabilityModal').then((m) => ({ default: m.DataPortabilityModal }))
 );
@@ -43,6 +46,9 @@ const EducatorClassroomsView = lazy(() =>
 );
 const EducatorLearnersView = lazy(() =>
   import('./components/EducatorLearnersView').then((m) => ({ default: m.EducatorLearnersView }))
+);
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal }))
 );
 const LessonsView = lazy(() =>
   import('./components/LessonsView').then((m) => ({ default: m.LessonsView }))
@@ -316,9 +322,32 @@ export default function App() {
   const [analyticsFocusUserId, setAnalyticsFocusUserId] = useState<string | undefined>(undefined);
   const [portabilityOpen, setPortabilityOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [healthAuditOpen, setHealthAuditOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const stored = localStorage.getItem('lumad_theme');
+    if (stored) return stored === 'dark';
+    return document.documentElement.classList.contains('dark');
+  });
+
+  const handleToggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      if (next) {
+        document.documentElement.classList.add('dark');
+        localStorage.setItem('lumad_theme', 'dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+        localStorage.setItem('lumad_theme', 'light');
+      }
+      return next;
+    });
+  };
 
   const [pendingAuthAction, setPendingAuthAction] = useState<PendingAuthAction | null>(() =>
     parsePendingAuthActionFromUrl()
@@ -388,6 +417,18 @@ export default function App() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!db || !currentUser || adminRole === 'learner') return;
+    const handleShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setGlobalSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [db, currentUser, adminRole]);
 
   useEffect(() => {
     try {
@@ -2535,66 +2576,51 @@ export default function App() {
           activeSection={activeSection}
           onSelectSection={(sec) => handleNavigate(sec)}
           db={educatorScopedDb ?? db}
+          activeRole={activeRole}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+          totalUsersCount={totalUnifiedUsersCount}
+          userRoles={adminRoles}
+        />
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <TopNavbar
+          sectionTitle={sectionTitle}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenGlobalSearch={db ? () => setGlobalSearchOpen(true) : undefined}
           resolvedRole={adminRole}
           activeRole={activeRole}
           onSwitchRolePreview={(role) => setPreviewRole(role === 'admin' ? null : 'educator')}
           onOpenPortability={() => setPortabilityOpen(true)}
           onOpenAccount={() => setAccountModalOpen(true)}
-          mobileOpen={mobileMenuOpen}
-          onCloseMobile={() => setMobileMenuOpen(false)}
+          onNavigate={(section) => handleNavigate(section)}
           userEmail={currentUser?.email}
-          totalUsersCount={totalUnifiedUsersCount}
-          userRoles={adminRoles}
           onSignIn={handleGoogleSignIn}
           onSignOut={handleSignOut}
+          isDark={isDark}
+          onToggleTheme={handleToggleTheme}
+          notifications={mergedNotifications}
+          currentUserId={currentUser?.uid ?? null}
+          notificationsSyncNotice={notificationsSyncNotice}
+          onMarkNotificationRead={handleMarkNotificationRead}
+          onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
         />
-      )}
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-4 border-b border-cream-border bg-cream-surface/95 px-4 py-3.5 backdrop-blur-xs sm:px-8">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text lg:hidden"
-              aria-label="Open navigation menu"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-
-            <div className="min-w-0">
-              <h1 className="font-display text-xl font-bold text-cream-text truncate">
-                {sectionTitle}
-              </h1>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 shrink-0">
-            <NotificationCenter
-              notifications={mergedNotifications}
-              currentUserId={currentUser?.uid ?? null}
-              syncNotice={notificationsSyncNotice}
-              onMarkRead={handleMarkNotificationRead}
-              onMarkAllRead={handleMarkAllNotificationsRead}
-              onNavigate={(section) => handleNavigate(section)}
-            />
-          </div>
-        </header>
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-8">
           <p className="mb-6 text-sm font-medium text-cream-text2">{sectionSubtitle}</p>
 
           {currentUser && !emailVerified && (
             <div
-              className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-[20px] border border-gold-400/60 bg-gold-50 px-5 py-3.5 text-sm text-gold-900"
+              className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-[20px] border border-gold-400/60 bg-gold-50 dark:bg-gold-500/15 px-5 py-3.5 text-sm text-gold-900 dark:text-gold-200"
               role="status"
             >
               <div className="flex items-start gap-3">
-                <MailCheck className="mt-0.5 h-5 w-5 shrink-0 text-gold-800" aria-hidden="true" />
+                <MailCheck className="mt-0.5 h-5 w-5 shrink-0 text-gold-700 dark:text-gold-400" aria-hidden="true" />
                 <div>
                   <p className="font-bold">Email Verification Pending</p>
-                  <p className="text-xs text-gold-900/90">
-                    Please verify <span className="font-semibold">{currentUser.email}</span> so server-side admin verification checks succeed without interruption.
+                  <p className="text-xs text-gold-900/90 dark:text-gold-300">
+                    Please verify <span className="font-semibold text-gold-950 dark:text-gold-100">{currentUser.email}</span> so server-side admin verification checks succeed without interruption.
                   </p>
                 </div>
               </div>
@@ -2717,6 +2743,9 @@ export default function App() {
                     auditSyncError={auditSyncError}
                     onRefreshAuditLogs={handleRefreshAuditLogs}
                     onNavigate={handleNavigate}
+                    onOpenHealthAudit={
+                      activeRole === 'admin' ? () => setHealthAuditOpen(true) : undefined
+                    }
                   />
                 )}
 
@@ -3034,6 +3063,29 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {db && globalSearchOpen && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            open={globalSearchOpen}
+            db={educatorScopedDb ?? db}
+            activeRole={activeRole}
+            onClose={() => setGlobalSearchOpen(false)}
+            onNavigate={handleNavigate}
+          />
+        </Suspense>
+      )}
+
+      {db && activeRole === 'admin' && healthAuditOpen && (
+        <Suspense fallback={null}>
+          <CurriculumHealthModal
+            open={healthAuditOpen}
+            db={db}
+            onClose={() => setHealthAuditOpen(false)}
+            onNavigate={handleNavigate}
+          />
+        </Suspense>
+      )}
 
       {db && activeRole === 'admin' && portabilityOpen && (
         <Suspense fallback={null}>

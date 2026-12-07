@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { ArrowRight, BookOpen, Layers, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  BookOpen,
+  Layers,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import type {
   LearningActivity,
   LearningUnit,
@@ -65,6 +76,7 @@ export function LessonsView({
   const [studyLessonId, setStudyLessonId] = useState<string | null>(null);
   const [flashcardsLessonId, setFlashcardsLessonId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [reorderingLessonId, setReorderingLessonId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
@@ -124,6 +136,49 @@ export function LessonsView({
         );
       });
   }, [lessons, search, unitFilter, unitMap]);
+
+  const lessonsByUnitSorted = useMemo(() => {
+    const map = new Map<string, Lesson[]>();
+    for (const lesson of lessons) {
+      const list = map.get(lesson.unitId) ?? [];
+      list.push(lesson);
+      map.set(lesson.unitId, list);
+    }
+    for (const [, list] of map.entries()) {
+      list.sort((a, b) => a.lessonOrder - b.lessonOrder);
+    }
+    return map;
+  }, [lessons]);
+
+  const handleMoveLesson = async (lesson: Lesson, direction: -1 | 1) => {
+    const unitLessons = lessonsByUnitSorted.get(lesson.unitId) ?? [];
+    const idx = unitLessons.findIndex((l) => l.lessonId === lesson.lessonId);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= unitLessons.length) return;
+
+    const neighbor = unitLessons[targetIdx];
+    const currentOrder = lesson.lessonOrder;
+    const neighborOrder =
+      neighbor.lessonOrder === currentOrder
+        ? direction > 0
+          ? currentOrder + 1
+          : Math.max(1, currentOrder - 1)
+        : neighbor.lessonOrder;
+
+    setReorderingLessonId(lesson.lessonId);
+    try {
+      await Promise.all([
+        onUpdate(lesson.lessonId, { lessonOrder: neighborOrder }),
+        onUpdate(neighbor.lessonId, {
+          lessonOrder: neighborOrder === currentOrder ? idx + 1 : currentOrder,
+        }),
+      ]);
+    } catch {
+      // Error surfaced via parent alert banner
+    } finally {
+      setReorderingLessonId(null);
+    }
+  };
 
   const openCreate = () => {
     const defaultUnitId =
@@ -323,11 +378,43 @@ export function LessonsView({
                 filteredLessons.map((lesson) => {
                   const unit = unitMap.get(lesson.unitId);
                   const actCount = activityCountByLessonId.get(lesson.lessonId) ?? 0;
+                  const siblingLessons = lessonsByUnitSorted.get(lesson.unitId) ?? [];
+                  const siblingIdx = siblingLessons.findIndex((l) => l.lessonId === lesson.lessonId);
+                  const showReorder = !readOnly && !search.trim() && siblingLessons.length > 1;
 
                   return (
                     <tr key={lesson.lessonId} className="transition-colors hover:bg-gold-50">
                       <td className="px-4 py-3 font-mono text-xs font-semibold text-cream-text2 tabular-nums">
-                        #{lesson.lessonOrder}
+                        <div className="inline-flex items-center gap-1.5">
+                          <span>#{lesson.lessonOrder}</span>
+                          {showReorder && (
+                            <span className="inline-flex items-center gap-0.5 rounded-[10px] border border-cream-border bg-cream-tint/40 p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleMoveLesson(lesson, -1)}
+                                disabled={siblingIdx <= 0 || reorderingLessonId !== null}
+                                className="rounded-[7px] p-1 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
+                                aria-label={`Move ${lesson.title} up`}
+                                title="Move lesson earlier"
+                              >
+                                <ArrowUp className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleMoveLesson(lesson, 1)}
+                                disabled={
+                                  siblingIdx >= siblingLessons.length - 1 ||
+                                  reorderingLessonId !== null
+                                }
+                                className="rounded-[7px] p-1 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
+                                aria-label={`Move ${lesson.title} down`}
+                                title="Move lesson later"
+                              >
+                                <ArrowDown className="h-3 w-3" />
+                              </button>
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-display text-base font-semibold text-cream-text">

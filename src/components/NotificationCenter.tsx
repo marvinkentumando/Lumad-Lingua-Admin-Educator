@@ -100,9 +100,9 @@ export function NotificationCenter({
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
-        className="brand-btn-secondary relative inline-flex items-center justify-center rounded-[12px] p-2 text-cream-text hover:bg-gold-50"
+        className="brand-btn-secondary relative inline-flex h-9 w-9 items-center justify-center rounded-[12px] p-0 text-cream-text hover:bg-gold-50"
       >
-        <Bell className="h-4 w-4 text-forest-600" aria-hidden="true" />
+        <Bell className="h-4 w-4 text-forest-600 dark:text-gold-400" aria-hidden="true" />
         {unreadCount > 0 && (
           <span className="absolute -top-1.5 -right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-[8px] bg-terracotta px-1 font-mono text-[10px] font-extrabold text-white shadow-xs">
             {unreadCount > 9 ? '9+' : unreadCount}
@@ -130,7 +130,7 @@ export function NotificationCenter({
                   onClick={() => setFilterTab('all')}
                   className={`rounded-[8px] px-2 py-0.5 transition-colors ${
                     filterTab === 'all'
-                      ? 'bg-forest-600 text-white'
+                      ? 'bg-forest-600 text-white dark:bg-gold-500 dark:text-forest-900'
                       : 'text-cream-text2 hover:text-cream-text'
                   }`}
                 >
@@ -141,7 +141,7 @@ export function NotificationCenter({
                   onClick={() => setFilterTab('unread')}
                   className={`rounded-[8px] px-2 py-0.5 transition-colors ${
                     filterTab === 'unread'
-                      ? 'bg-forest-600 text-white'
+                      ? 'bg-forest-600 text-white dark:bg-gold-500 dark:text-forest-900'
                       : 'text-cream-text2 hover:text-cream-text'
                   }`}
                 >

@@ -471,12 +471,12 @@ export function SettingsView({ settings, onSave, onAuditTokenEvent }: SettingsVi
                     }}
                     className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-500 ${
                       apifyEnabled
-                        ? 'border-forest-600 bg-forest-600'
+                        ? 'border-forest-600 bg-forest-600 dark:border-gold-400 dark:bg-gold-500'
                         : 'border-cream-border bg-cream-tint'
                     }`}
                   >
                     <span
-                      className={`inline-block h-5 w-5 transform rounded-full bg-cream-surface shadow-xs transition-transform ${
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
                         apifyEnabled ? 'translate-x-6' : 'translate-x-1'
                       }`}
                     />

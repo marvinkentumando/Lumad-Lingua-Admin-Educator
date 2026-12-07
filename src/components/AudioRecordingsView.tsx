@@ -26,10 +26,12 @@ import {
   RefreshCw,
   Replace,
   Search,
+  Sparkles,
   Star,
   Trash2,
   Unlink,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   formatAudioDuration,
@@ -40,6 +42,7 @@ import {
   normalizeVocabularyAudioRefs,
   syncVocabularyPrimaryAudio,
 } from '../lib/audioHelpers';
+import { findBatchAudioMatches, type AutoMatchCandidate } from '../lib/audioBatchMatch';
 import {
   deleteAudioRecordingMetadata,
   fetchAudioRecordingsMetadata,
@@ -68,6 +71,7 @@ import type {
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { TableRowsSkeleton } from './SkeletonLoaders';
+import { AudioWaveformVisualizer } from './AudioWaveformVisualizer';
 
 interface AudioRecordingsViewProps {
   vocabulary: VocabularyEntry[];
@@ -139,6 +143,8 @@ export function AudioRecordingsView({
   const [currentPage, setCurrentPage] = useState(1);
 
   const [playingPath, setPlayingPath] = useState<string | null>(null);
+  const [playCurrentTime, setPlayCurrentTime] = useState<number>(0);
+  const [playDuration, setPlayDuration] = useState<number>(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const isMountedRef = useRef(true);
 
@@ -171,6 +177,12 @@ export function AudioRecordingsView({
   const [busyPath, setBusyPath] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SupabaseAudioObject | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  // Batch auto-match state
+  const [autoMatchOpen, setAutoMatchOpen] = useState(false);
+  const [autoMatchCandidates, setAutoMatchCandidates] = useState<AutoMatchCandidate[]>([]);
+  const [autoMatchMakePrimary, setAutoMatchMakePrimary] = useState(false);
+  const [applyingAutoMatch, setApplyingAutoMatch] = useState(false);
 
   const loadAll = useCallback(async (forceRefresh = false) => {
     setLoading(true);
@@ -493,6 +505,7 @@ export function AudioRecordingsView({
     if (playingPath === item.assetPath) {
       audioRef.current?.pause();
       setPlayingPath(null);
+      setPlayCurrentTime(0);
       return;
     }
 
@@ -503,8 +516,24 @@ export function AudioRecordingsView({
     const audio = new Audio(resolved);
     audioRef.current = audio;
     setPlayingPath(item.assetPath);
+    setPlayCurrentTime(0);
+    const currentInfo = speakerInfoByPath.get(item.assetPath) ?? getEffectiveSpeakerInfo(item.assetPath);
+    setPlayDuration(currentInfo.durationSeconds ?? 0);
+
+    audio.ontimeupdate = () => {
+      if (isMountedRef.current && audioRef.current === audio) {
+        setPlayCurrentTime(audio.currentTime);
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          setPlayDuration(audio.duration);
+        }
+      }
+    };
+
     audio.onloadedmetadata = () => {
       if (!isMountedRef.current || audioRef.current !== audio) return;
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setPlayDuration(audio.duration);
+      }
       const currentInfo = speakerInfoByPath.get(item.assetPath) ?? getEffectiveSpeakerInfo(item.assetPath);
       if (
         Number.isFinite(audio.duration) &&
@@ -531,19 +560,29 @@ export function AudioRecordingsView({
     audio.onended = () => {
       if (isMountedRef.current && audioRef.current === audio) {
         setPlayingPath(null);
+        setPlayCurrentTime(0);
       }
     };
     audio.onerror = () => {
       if (isMountedRef.current && audioRef.current === audio) {
         setPlayingPath(null);
+        setPlayCurrentTime(0);
         setActionError(`Unable to play audio file "${item.fileName}".`);
       }
     };
     void audio.play().catch(() => {
       if (isMountedRef.current && audioRef.current === audio) {
         setPlayingPath(null);
+        setPlayCurrentTime(0);
       }
     });
+  };
+
+  const handleSeekAudio = (seconds: number) => {
+    if (audioRef.current) {
+      audioRef.current.currentTime = seconds;
+      setPlayCurrentTime(seconds);
+    }
   };
 
   const openEditDrawer = (item: SupabaseAudioObject) => {
@@ -692,6 +731,89 @@ export function AudioRecordingsView({
       },
     ]);
     onNotify?.(`Unlinked ${getAudioAssetFileName(assetPath)} from "${entry.mansakaWord}".`);
+  };
+
+  const handleOpenAutoMatch = () => {
+    const candidates = findBatchAudioMatches(
+      combinedRecordings,
+      vocabulary,
+      wordLinksByPath,
+      activityLinksByPath
+    );
+    setAutoMatchCandidates(candidates);
+    setAutoMatchOpen(true);
+  };
+
+  const handleApplyAutoMatch = async () => {
+    const selected = autoMatchCandidates.filter((c) => c.selected);
+    if (selected.length === 0) return;
+
+    setApplyingAutoMatch(true);
+    setActionError(null);
+    try {
+      const groupedByWord = new Map<string, AutoMatchCandidate[]>();
+      for (const candidate of selected) {
+        const list = groupedByWord.get(candidate.vocabulary.wordId) ?? [];
+        list.push(candidate);
+        groupedByWord.set(candidate.vocabulary.wordId, list);
+      }
+
+      const updates: Array<{
+        wordId: string;
+        audioUrl: string;
+        audioRecordings: VocabularyAudioReference[];
+      }> = [];
+
+      for (const [, wordCandidates] of groupedByWord.entries()) {
+        const entry = wordCandidates[0].vocabulary;
+        let refs = normalizeVocabularyAudioRefs(entry.audioRecordings, entry.audioUrl);
+
+        for (let idx = 0; idx < wordCandidates.length; idx += 1) {
+          const { recording } = wordCandidates[idx];
+          const info = getEffectiveSpeakerInfo(recording.assetPath);
+          const alreadyHas = refs.some((r) => r.path === recording.assetPath);
+          if (alreadyHas) continue;
+
+          const makePrimary = autoMatchMakePrimary && idx === 0;
+          if (makePrimary) {
+            refs = refs.map((r) => ({ ...r, isPrimary: false }));
+          }
+          refs.push({
+            path: recording.assetPath,
+            ...(info.speakerName ? { speakerName: info.speakerName } : {}),
+            ...(info.dialect ? { dialect: info.dialect } : {}),
+            ...(typeof info.durationSeconds === 'number'
+              ? { durationSeconds: info.durationSeconds }
+              : {}),
+            isPrimary: makePrimary || refs.length === 0,
+          });
+        }
+
+        const synced = syncVocabularyPrimaryAudio(refs);
+        updates.push({
+          wordId: entry.wordId,
+          audioUrl: synced.audioUrl,
+          audioRecordings: synced.audioRecordings,
+        });
+      }
+
+      await onSyncVocabularyAudio(updates);
+
+      onLogAudioEvent?.({
+        action: 'update',
+        targetId: 'batch_auto_match',
+        summary: `Auto-matched ${selected.length} recording(s) to ${updates.length} dictionary word(s)`,
+        details: { matchedRecordings: selected.length, updatedWords: updates.length },
+      });
+      onNotify?.(
+        `Auto-linked ${selected.length} recording${selected.length === 1 ? '' : 's'} to ${updates.length} word${updates.length === 1 ? '' : 's'}.`
+      );
+      setAutoMatchOpen(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to apply batch audio links.');
+    } finally {
+      setApplyingAutoMatch(false);
+    }
   };
 
   const handleUploadFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -1172,7 +1294,7 @@ export function AudioRecordingsView({
                 }}
                 className={`rounded-[10px] px-3 py-1 text-xs font-bold capitalize transition-colors whitespace-nowrap ${
                   statusFilter === status
-                    ? 'bg-forest-600 text-white'
+                    ? 'bg-forest-600 text-white dark:bg-gold-500 dark:text-forest-900'
                     : 'text-cream-text2 hover:text-cream-text'
                 }`}
               >
@@ -1244,7 +1366,7 @@ export function AudioRecordingsView({
               onClick={() => setViewMode('grouped')}
               className={`inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
                 viewMode === 'grouped'
-                  ? 'bg-forest-600 text-white'
+                  ? 'bg-forest-600 text-white dark:bg-gold-500 dark:text-forest-900'
                   : 'text-cream-text2 hover:text-cream-text'
               }`}
               title="Group recordings by Supabase folder"
@@ -1257,7 +1379,7 @@ export function AudioRecordingsView({
               onClick={() => setViewMode('list')}
               className={`inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
                 viewMode === 'list'
-                  ? 'bg-forest-600 text-white'
+                  ? 'bg-forest-600 text-white dark:bg-gold-500 dark:text-forest-900'
                   : 'text-cream-text2 hover:text-cream-text'
               }`}
               title="Flat paginated table"
@@ -1278,6 +1400,19 @@ export function AudioRecordingsView({
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>Refresh Storage</span>
           </button>
+
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={handleOpenAutoMatch}
+              disabled={loading}
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-3.5 py-2 text-sm disabled:opacity-50"
+              title="Find unlinked active recordings that match Mansaka dictionary headwords"
+            >
+              <Sparkles className="h-4 w-4 text-gold-600 dark:text-gold-400" aria-hidden="true" />
+              <span>Auto-Match Unlinked</span>
+            </button>
+          )}
 
           {!readOnly && (
             <button
@@ -1314,7 +1449,7 @@ export function AudioRecordingsView({
                     onClick={() => handleTogglePlay(item)}
                     className={`mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border transition-colors ${
                       isPlaying
-                        ? 'border-forest-500 bg-forest-600 text-white'
+                        ? 'border-forest-500 bg-forest-600 text-white dark:border-gold-400 dark:bg-gold-500 dark:text-forest-900'
                         : 'border-cream-border bg-cream-surface text-forest-700 hover:bg-gold-50'
                     }`}
                     aria-label={`${isPlaying ? 'Pause' : 'Play'} ${item.fileName}`}
@@ -1345,6 +1480,17 @@ export function AudioRecordingsView({
                     <div className="mt-0.5 font-mono text-[11px] text-cream-text2 break-all">
                       {item.assetPath}
                     </div>
+
+                    {isPlaying && (
+                      <div className="mt-2 pt-1 border-t border-forest-500/20">
+                        <AudioWaveformVisualizer
+                          isPlaying={isPlaying}
+                          currentTime={playCurrentTime}
+                          duration={playDuration || (info.durationSeconds ?? 0)}
+                          onSeek={handleSeekAudio}
+                        />
+                      </div>
+                    )}
                     <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] font-medium text-cream-text2 tabular-nums">
                       <span>Folder: {item.folderPath}</span>
                       <span>Duration: {formatAudioDuration(info.durationSeconds)}</span>
@@ -1904,6 +2050,17 @@ export function AudioRecordingsView({
                 </button>
               </div>
 
+              {playingPath === editingItem.assetPath && (
+                <div className="rounded-[14px] border border-cream-border bg-cream-tint/30 p-3">
+                  <AudioWaveformVisualizer
+                    isPlaying={true}
+                    currentTime={playCurrentTime}
+                    duration={playDuration || Number(editDuration) || 0}
+                    onSeek={handleSeekAudio}
+                  />
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label htmlFor="edit-speaker" className="block text-xs font-bold text-cream-text">
@@ -2154,6 +2311,168 @@ export function AudioRecordingsView({
         onConfirm={() => void handleConfirmDelete()}
         onCancel={() => setDeleteTarget(null)}
       />
+
+      {autoMatchOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/60 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="audio-automatch-title"
+        >
+          <div className="brand-modal flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden bg-cream-surface">
+            <div className="flex items-start justify-between gap-4 border-b border-cream-border/70 px-6 py-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-gold-400/50 bg-gold-50 text-gold-800 dark:bg-gold-500/20 dark:text-gold-400">
+                  <Sparkles className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="audio-automatch-title"
+                    className="font-display text-lg font-bold text-cream-text"
+                  >
+                    Batch Auto-Match Unlinked Audio
+                  </h2>
+                  <p className="text-xs text-cream-text2">
+                    Matches unlinked active recordings against Mansaka dictionary entries by filename or folder.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAutoMatchOpen(false)}
+                disabled={applyingAutoMatch}
+                className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-40"
+                aria-label="Close auto-match dialog"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              {autoMatchCandidates.length === 0 ? (
+                <div className="rounded-[18px] border border-cream-border bg-cream-tint/40 p-8 text-center space-y-2">
+                  <p className="text-sm font-bold text-cream-text">
+                    No automatic matches found right now.
+                  </p>
+                  <p className="text-xs text-cream-text2">
+                    All unlinked active recordings either lack matching Mansaka dictionary headwords or are already linked.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-cream-border bg-cream-tint/40 px-4 py-3 text-xs">
+                    <div className="font-bold text-cream-text">
+                      Found {autoMatchCandidates.length} potential match
+                      {autoMatchCandidates.length === 1 ? '' : 'es'} (
+                      {autoMatchCandidates.filter((c) => c.selected).length} selected)
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 font-semibold text-cream-text2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={autoMatchMakePrimary}
+                          onChange={(e) => setAutoMatchMakePrimary(e.target.checked)}
+                        />
+                        <span>Override existing Primary audio</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allSelected = autoMatchCandidates.every((c) => c.selected);
+                          setAutoMatchCandidates((prev) =>
+                            prev.map((c) => ({ ...c, selected: !allSelected }))
+                          );
+                        }}
+                        className="font-bold text-forest-600 dark:text-gold-400 hover:underline"
+                      >
+                        {autoMatchCandidates.every((c) => c.selected) ? 'Deselect All' : 'Select All'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-cream-border/60 rounded-[18px] border border-cream-border bg-cream-surface overflow-hidden">
+                    {autoMatchCandidates.map((item, idx) => (
+                      <label
+                        key={item.recording.assetPath}
+                        className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-gold-50/60"
+                      >
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={item.selected}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setAutoMatchCandidates((prev) =>
+                                prev.map((c, i) => (i === idx ? { ...c, selected: checked } : c))
+                              );
+                            }}
+                            className="mt-1"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="font-semibold text-cream-text break-all">
+                              {item.recording.fileName}
+                            </div>
+                            <div className="font-mono text-[11px] text-cream-text2 truncate">
+                              {item.recording.assetPath}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0">
+                          <div className="text-right">
+                            <div className="font-display text-sm font-bold text-forest-700 dark:text-gold-400">
+                              {item.vocabulary.mansakaWord}
+                            </div>
+                            <div className="text-[11px] text-cream-text2">
+                              {item.vocabulary.englishTranslation}
+                            </div>
+                          </div>
+                          <span className="rounded-[8px] border border-cream-border bg-cream-tint/60 px-2 py-0.5 font-mono text-[10px] font-bold text-cream-text2">
+                            {item.matchType === 'exact_filename'
+                              ? 'Exact'
+                              : item.matchType === 'folder_token'
+                                ? 'Folder'
+                                : 'Prefix'}
+                          </span>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 border-t border-cream-border/70 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setAutoMatchOpen(false)}
+                disabled={applyingAutoMatch}
+                className="brand-btn-secondary px-4 py-2 text-xs"
+              >
+                Cancel
+              </button>
+              {autoMatchCandidates.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleApplyAutoMatch()}
+                  disabled={
+                    applyingAutoMatch || autoMatchCandidates.every((c) => !c.selected)
+                  }
+                  className="brand-btn-gold inline-flex items-center gap-1.5 px-4 py-2 text-xs text-forest-900 disabled:opacity-50"
+                >
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {applyingAutoMatch
+                      ? 'Linking...'
+                      : `Link ${autoMatchCandidates.filter((c) => c.selected).length} Selected`}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

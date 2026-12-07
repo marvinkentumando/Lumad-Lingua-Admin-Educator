@@ -6,6 +6,7 @@ import {
   GraduationCap,
   Lock,
   RefreshCw,
+  ShieldCheck,
   Unlock,
 } from 'lucide-react';
 import type { AdminRole, AuditLogEntry, LumadDatabase, NavSection } from '../types/lumad';
@@ -24,6 +25,7 @@ interface OverviewViewProps {
   auditSyncError?: string | null;
   onRefreshAuditLogs?: () => void;
   onNavigate: (section: NavSection, filterId?: string) => void;
+  onOpenHealthAudit?: () => void;
 }
 
 export function OverviewView({
@@ -35,6 +37,7 @@ export function OverviewView({
   auditSyncError = null,
   onRefreshAuditLogs,
   onNavigate,
+  onOpenHealthAudit,
 }: OverviewViewProps) {
   const isAdmin = adminRole === 'admin';
 
@@ -326,7 +329,7 @@ export function OverviewView({
                             </>
                           )}
                           <span aria-hidden="true">·</span>
-                          <span className="font-mono font-bold text-gold-800">
+                          <span className="inline-flex items-center font-mono font-bold text-gold-700 dark:text-gold-400 bg-gold-500/10 px-1.5 py-0.5 rounded-[6px]">
                             {classroom.joinCode}
                           </span>
                         </div>
@@ -528,23 +531,35 @@ export function OverviewView({
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         <section className="brand-card overflow-hidden xl:col-span-7">
-          <div className="flex items-center justify-between border-b border-cream-border bg-cream-tint/45 px-5 py-4">
-            <div>
-              <h2 className="font-display text-lg font-semibold text-cream-text">
-                Curriculum Hierarchy
-              </h2>
-              <p className="mt-0.5 text-xs text-cream-text2">
-                Units ordered by sequence, showing lesson counts and unlock state.
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cream-border bg-cream-tint/45 px-5 py-4">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-cream-text">
+                  Curriculum Hierarchy
+                </h2>
+                <p className="mt-0.5 text-xs text-cream-text2">
+                  Units ordered by sequence, showing lesson counts and unlock state.
+                </p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                {onOpenHealthAudit && (
+                  <button
+                    type="button"
+                    onClick={onOpenHealthAudit}
+                    className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 text-gold-700 dark:text-gold-400" aria-hidden="true" />
+                    <span>Health Audit</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('lessons')}
+                  className="whitespace-nowrap shrink-0 text-xs font-bold text-forest-500 hover:text-forest-400"
+                >
+                  All lessons
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('lessons')}
-              className="whitespace-nowrap shrink-0 text-xs font-bold text-forest-500 hover:text-forest-400"
-            >
-              All lessons
-            </button>
-          </div>
           <div className="divide-y divide-cream-border/60">
             {sortedUnits.length === 0 ? (
               <div className="px-5 py-10 text-center text-sm text-cream-text2">

@@ -971,7 +971,7 @@ ${entries}
                       aria-current={item === safePage ? 'page' : undefined}
                       className={`min-w-[32px] rounded-[10px] border px-2.5 py-1.5 text-center font-bold tabular-nums transition-colors ${
                         item === safePage
-                          ? 'border-forest-600 bg-forest-600 text-white'
+                          ? 'border-forest-600 bg-forest-600 text-white dark:border-gold-400 dark:bg-gold-500 dark:text-forest-900'
                           : 'border-cream-border bg-cream-surface text-cream-text hover:bg-gold-50'
                       }`}
                     >

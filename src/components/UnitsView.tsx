@@ -1,5 +1,16 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { ArrowRight, Lock, Pencil, Plus, Search, Trash2, Unlock, Upload } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  Lock,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Unlock,
+  Upload,
+} from 'lucide-react';
 import type { LearningActivity, LearningUnit, Lesson } from '../types/lumad';
 import type { BulkUnitsImportResult } from '../lib/firestoreService';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -42,6 +53,7 @@ export function UnitsView({
   const [editingUnit, setEditingUnit] = useState<LearningUnit | null>(null);
   const [deletingUnit, setDeletingUnit] = useState<LearningUnit | null>(null);
   const [saving, setSaving] = useState(false);
+  const [reorderingUnitId, setReorderingUnitId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
@@ -114,6 +126,36 @@ export function UnitsView({
       await onUpdate(unit.unitId, { isUnlocked: !unit.isUnlocked });
     } catch {
       // Error surfaced via parent alert banner
+    }
+  };
+
+  const canReorder = !readOnly && !search.trim() && statusFilter === 'all';
+
+  const handleMoveUnit = async (index: number, direction: -1 | 1) => {
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= sortedUnits.length) return;
+    const current = sortedUnits[index];
+    const neighbor = sortedUnits[targetIdx];
+    const currentNum = current.unitNumber;
+    const neighborNum =
+      neighbor.unitNumber === currentNum
+        ? direction > 0
+          ? currentNum + 1
+          : Math.max(1, currentNum - 1)
+        : neighbor.unitNumber;
+
+    setReorderingUnitId(current.unitId);
+    try {
+      await Promise.all([
+        onUpdate(current.unitId, { unitNumber: neighborNum }),
+        onUpdate(neighbor.unitId, {
+          unitNumber: neighborNum === currentNum ? index + 1 : currentNum,
+        }),
+      ]);
+    } catch {
+      // Error surfaced via parent alert banner
+    } finally {
+      setReorderingUnitId(null);
     }
   };
 
@@ -260,7 +302,7 @@ export function UnitsView({
       ) : (
         <div className="brand-card overflow-hidden">
           <div className="divide-y divide-cream-border/70">
-            {sortedUnits.map((unit) => {
+            {sortedUnits.map((unit, idx) => {
               const counts = unitCountsById.get(unit.unitId) ?? { lessons: 0, activities: 0 };
               const unitLessons = { length: counts.lessons };
               const unitActivities = { length: counts.activities };
@@ -325,6 +367,30 @@ export function UnitsView({
                     </button>
                     {!readOnly && (
                       <>
+                        {canReorder && (
+                          <div className="inline-flex items-center gap-0.5 rounded-[12px] border border-cream-border bg-cream-tint/40 p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleMoveUnit(idx, -1)}
+                              disabled={idx === 0 || reorderingUnitId !== null}
+                              className="rounded-[9px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
+                              aria-label={`Move ${unit.title} earlier`}
+                              title="Move unit up"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleMoveUnit(idx, 1)}
+                              disabled={idx === sortedUnits.length - 1 || reorderingUnitId !== null}
+                              className="rounded-[9px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
+                              aria-label={`Move ${unit.title} later`}
+                              title="Move unit down"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEdit(unit)}

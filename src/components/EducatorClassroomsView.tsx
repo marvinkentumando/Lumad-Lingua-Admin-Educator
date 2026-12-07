@@ -141,6 +141,13 @@ export function EducatorClassroomsView({
   const [studentSearch, setStudentSearch] = useState('');
   const [enrollCandidateId, setEnrollCandidateId] = useState('');
   const [manualStudentUid, setManualStudentUid] = useState('');
+  const [bulkEnrollOpen, setBulkEnrollOpen] = useState(false);
+  const [bulkEnrollText, setBulkEnrollText] = useState('');
+  const [bulkEnrollResult, setBulkEnrollResult] = useState<{
+    enrolled: number;
+    alreadyEnrolled: number;
+    notFound: string[];
+  } | null>(null);
 
   const learnerUsers = useMemo(
     () =>
@@ -496,6 +503,94 @@ export function EducatorClassroomsView({
     }
   };
 
+  const handleBulkEnrollInRoster = async (classroom: Classroom) => {
+    const rawTokens = bulkEnrollText
+      .split(/[\r\n,;]+/)
+      .map((s) => s.trim().replace(/^["']|["']$/g, ''))
+      .filter(Boolean);
+
+    const tokens: string[] = [];
+    const seenToken = new Set<string>();
+    for (const token of rawTokens) {
+      const lower = token.toLowerCase();
+      if (lower === 'email' || lower === 'uid' || lower === 'userid' || lower === 'student_id') {
+        continue;
+      }
+      if (!seenToken.has(lower)) {
+        seenToken.add(lower);
+        tokens.push(token);
+      }
+    }
+
+    if (tokens.length === 0) {
+      setRosterError('Paste one or more learner emails or User IDs (one per line or comma-separated).');
+      return;
+    }
+
+    setRosterSaving(true);
+    setRosterError(null);
+    setBulkEnrollResult(null);
+
+    try {
+      const existingSet = new Set(classroom.studentIds);
+      const newlyAddedUids: string[] = [];
+      let alreadyEnrolled = 0;
+      const notFound: string[] = [];
+
+      for (const token of tokens) {
+        let resolvedUid = userMap.has(token) ? token : '';
+        if (!resolvedUid) {
+          const lower = token.toLowerCase();
+          const localMatch = learnerUsers.find(
+            (u) => u.email.trim().toLowerCase() === lower || u.userId === token
+          );
+          if (localMatch) {
+            resolvedUid = localMatch.userId;
+          } else if (onLookupLearner) {
+            const lookup = await onLookupLearner(token);
+            if (lookup.user) {
+              resolvedUid = lookup.user.userId;
+            }
+          }
+        }
+
+        if (!resolvedUid) {
+          notFound.push(token);
+          continue;
+        }
+        if (existingSet.has(resolvedUid)) {
+          alreadyEnrolled += 1;
+          continue;
+        }
+        existingSet.add(resolvedUid);
+        newlyAddedUids.push(resolvedUid);
+      }
+
+      if (newlyAddedUids.length > 0) {
+        await onUpdate(classroom.classId, {
+          studentIds: [...classroom.studentIds, ...newlyAddedUids],
+        });
+        onNotify?.(
+          `Enrolled ${newlyAddedUids.length} learner${newlyAddedUids.length === 1 ? '' : 's'} into "${classroom.name}".`
+        );
+      }
+
+      setBulkEnrollResult({
+        enrolled: newlyAddedUids.length,
+        alreadyEnrolled,
+        notFound,
+      });
+
+      if (newlyAddedUids.length > 0 && notFound.length === 0) {
+        setBulkEnrollText('');
+      }
+    } catch (err) {
+      setRosterError(err instanceof Error ? err.message : 'Unable to bulk enroll learners.');
+    } finally {
+      setRosterSaving(false);
+    }
+  };
+
   const handleRemoveFromRoster = async (classroom: Classroom, studentId: string) => {
     setRosterSaving(true);
     setRosterError(null);
@@ -548,6 +643,34 @@ export function EducatorClassroomsView({
     anchor.remove();
     URL.revokeObjectURL(url);
     onNotify?.(`Exported progress report for "${classroom.name}" to CSV.`);
+  };
+
+  const handleExportAllClassroomsCsv = () => {
+    const activeList = classrooms.filter((c: Classroom) => c.status !== 'archived');
+    const lines = [
+      'Classroom ID,Classroom Name,School or Center,School Year,Join Code,Enrolled Students Count,Assigned Units',
+      ...activeList.map((c: Classroom) =>
+        toCsvRow([
+          c.classId,
+          c.name,
+          c.schoolOrCenter,
+          c.schoolYear ?? '',
+          c.joinCode,
+          c.studentIds.length,
+          c.assignedUnitIds.join('; '),
+        ])
+      ),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `all-classrooms-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${activeList.length} classrooms summary to CSV.`);
   };
 
   const filteredModalStudents = useMemo(() => {
@@ -622,16 +745,27 @@ export function EducatorClassroomsView({
           )}
         </div>
 
-        {!adminGovernanceOnly && (
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={openCreate}
-            className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+            onClick={handleExportAllClassroomsCsv}
+            disabled={classrooms.length === 0}
+            className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm font-bold disabled:opacity-50"
           >
-            <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-            <span>New Classroom</span>
+            <Download className="h-4 w-4 text-forest-600" aria-hidden="true" />
+            <span>Export All CSV</span>
           </button>
-        )}
+          {!adminGovernanceOnly && (
+            <button
+              type="button"
+              onClick={openCreate}
+              className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+            >
+              <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+              <span>New Classroom</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {filteredClassrooms.length === 0 ? (
@@ -846,6 +980,9 @@ export function EducatorClassroomsView({
                     type="button"
                     onClick={() => {
                       setEnrollCandidateId('');
+                      setRosterError(null);
+                      setBulkEnrollResult(null);
+                      setBulkEnrollOpen(false);
                       setRosterClassId(classroom.classId);
                     }}
                     className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-1.5 text-xs text-forest-500"
@@ -1018,6 +1155,82 @@ export function EducatorClassroomsView({
                       <span>{rosterSaving ? 'Adding...' : 'Enroll'}</span>
                     </button>
                   </div>
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkEnrollOpen((prev) => !prev);
+                        setBulkEnrollResult(null);
+                        setRosterError(null);
+                      }}
+                      className="text-xs font-bold text-forest-600 dark:text-gold-400 hover:underline"
+                    >
+                      {bulkEnrollOpen ? 'Hide Bulk Enroll' : '+ Bulk Enroll via Paste / CSV'}
+                    </button>
+
+                    {bulkEnrollOpen && (
+                      <div className="mt-2 space-y-2.5 rounded-[16px] border border-cream-border bg-cream-tint/35 p-3.5">
+                        <label
+                          htmlFor="bulk-enroll-textarea"
+                          className="block text-xs font-bold text-cream-text"
+                        >
+                          Paste Student Emails or User IDs (one per line or comma-separated)
+                        </label>
+                        <textarea
+                          id="bulk-enroll-textarea"
+                          rows={4}
+                          value={bulkEnrollText}
+                          disabled={rosterSaving}
+                          onChange={(e) => {
+                            setBulkEnrollText(e.target.value);
+                            if (rosterError) setRosterError(null);
+                          }}
+                          placeholder={'learner1@school.edu\nlearner2@school.edu, uid_abc123'}
+                          className="brand-input w-full px-3 py-2 font-mono text-xs disabled:opacity-50"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-cream-text2">
+                            Registered learner accounts only; duplicates are skipped automatically.
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!bulkEnrollText.trim() || rosterSaving}
+                            onClick={() => void handleBulkEnrollInRoster(activeRosterClass)}
+                            className="brand-btn-gold inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-1.5 text-xs text-forest-900 disabled:opacity-50"
+                          >
+                            <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{rosterSaving ? 'Enrolling...' : 'Enroll All Listed'}</span>
+                          </button>
+                        </div>
+
+                        {bulkEnrollResult && (
+                          <div className="rounded-[12px] border border-cream-border bg-cream-surface px-3 py-2 text-xs space-y-1">
+                            <div className="font-bold text-cream-text">
+                              Enrolled: <span className="text-semantic-green-dark">{bulkEnrollResult.enrolled}</span>
+                              {bulkEnrollResult.alreadyEnrolled > 0 && (
+                                <span className="ml-2 text-cream-text2">
+                                  · Already enrolled: {bulkEnrollResult.alreadyEnrolled}
+                                </span>
+                              )}
+                              {bulkEnrollResult.notFound.length > 0 && (
+                                <span className="ml-2 text-terracotta">
+                                  · Not matched: {bulkEnrollResult.notFound.length}
+                                </span>
+                              )}
+                            </div>
+                            {bulkEnrollResult.notFound.length > 0 && (
+                              <div className="font-mono text-[11px] text-cream-text2 break-all">
+                                Unmatched: {bulkEnrollResult.notFound.slice(0, 8).join(', ')}
+                                {bulkEnrollResult.notFound.length > 8
+                                  ? ` (+${bulkEnrollResult.notFound.length - 8} more)`
+                                  : ''}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                   {rosterError && (
                     <p
                       className="mt-2 rounded-[12px] border border-semantic-red/30 bg-semantic-red/10 px-3 py-2 text-xs font-medium text-semantic-red-dark"
@@ -1027,7 +1240,7 @@ export function EducatorClassroomsView({
                     </p>
                   )}
                   <p className="mt-1.5 text-[11px] text-cream-text2">
-                    Share join code <span className="font-mono font-bold text-gold-800">{activeRosterClass.joinCode}</span> for learners to join from the mobile app, or enroll an existing student by exact Email or User ID.
+                    Share join code <span className="font-mono font-bold text-gold-700 dark:text-gold-400 bg-gold-500/10 px-1.5 py-0.5 rounded-[6px]">{activeRosterClass.joinCode}</span> for learners to join from the mobile app, or enroll an existing student by exact Email or User ID.
                   </p>
                 </div>
               )}
@@ -1067,7 +1280,7 @@ export function EducatorClassroomsView({
                             </div>
                             <div className="mt-0.5 text-xs text-cream-text2">
                               Lvl <span className="font-mono">{student.level}</span> ·{' '}
-                              <span className="font-mono text-gold-800 font-bold">
+                              <span className="font-mono text-gold-700 dark:text-gold-400 font-bold">
                                 {student.totalXp.toLocaleString()} XP
                               </span>{' '}
                               · <span className="font-mono">{student.streakDays}d</span> streak ·{' '}
