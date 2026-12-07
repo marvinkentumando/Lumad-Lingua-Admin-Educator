@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, CheckCircle2, Download, Eye, RefreshCw, Search, Star } from 'lucide-react';
+import {
+  ArrowRight,
+  ArrowUpDown,
+  CheckCircle2,
+  Download,
+  Eye,
+  RefreshCw,
+  Search,
+  Star,
+} from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -30,6 +39,7 @@ import type {
   PronunciationAttemptRecord,
   QuizAttemptRecord,
 } from '../types/lumad';
+import { PaginationBar } from './PaginationBar';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { ChartCardSkeleton } from './SkeletonLoaders';
 
@@ -46,6 +56,27 @@ interface AnalyticsDashboardViewProps {
 
 type DimensionTab = 'all' | 'progress' | 'quiz' | 'xp' | 'pronunciation';
 type TierFilter = 'all' | 'support' | 'mastered';
+type DateRangeFilter = 'all' | '7d' | '30d' | '90d';
+
+const ANALYTICS_PAGE_SIZE = 15;
+
+function useIsDarkMode(): boolean {
+  const [isDark, setIsDark] = useState(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const sync = () => setIsDark(root.classList.contains('dark'));
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
+
+  return isDark;
+}
 
 interface CustomTooltipPayloadItem {
   name?: string;
@@ -155,12 +186,34 @@ export function AnalyticsDashboardView({
   onNavigate,
   onNotify,
 }: AnalyticsDashboardViewProps) {
+  const isDark = useIsDarkMode();
+  const chartPalette = useMemo(
+    () => ({
+      grid: isDark ? '#2B422E' : '#E0CFA8',
+      axis: isDark ? '#A7C3AA' : '#7A5C3A',
+      primaryBar: isDark ? '#54B368' : '#1E3A22',
+      goldBar: isDark ? '#FFD347' : '#FFC200',
+      greenBar: isDark ? '#6EE787' : '#3DAF5C',
+      rightAxis: isDark ? '#6EE787' : '#227B3B',
+      errorLine: isDark ? '#F27E76' : '#C42B2B',
+      terracottaLine: isDark ? '#FF9466' : '#C84E1A',
+    }),
+    [isDark]
+  );
+
   const [classroomId, setClassroomId] = useState<string>('all');
   const [unitId, setUnitId] = useState<string>('all');
+  const [dateRange, setDateRange] = useState<DateRangeFilter>('all');
   const [dimensionTab, setDimensionTab] = useState<DimensionTab>('all');
   const [tierFilter, setTierFilter] = useState<TierFilter>('all');
   const [search, setSearch] = useState('');
   const [selectedUserId, setSelectedUserId] = useState<string | null>(initialFocusUserId ?? null);
+  const [lessonSortBy, setLessonSortBy] = useState<'order' | 'title' | 'completions' | 'rate' | 'stars'>('order');
+  const [lessonSortDir, setLessonSortDir] = useState<'asc' | 'desc'>('asc');
+  const [lessonPage, setLessonPage] = useState(1);
+  const [learnerSortBy, setLearnerSortBy] = useState<'mastery' | 'name' | 'xp' | 'completed'>('mastery');
+  const [learnerSortDir, setLearnerSortDir] = useState<'asc' | 'desc'>('asc');
+  const [learnerPage, setLearnerPage] = useState(1);
 
   const [quizAttempts, setQuizAttempts] = useState<QuizAttemptRecord[]>([]);
   const [pronunciationAttempts, setPronunciationAttempts] = useState<PronunciationAttemptRecord[]>([]);
@@ -242,13 +295,33 @@ export function AnalyticsDashboardView({
     [db.learning_units]
   );
 
+  const scopedQuizAttempts = useMemo(() => {
+    if (dateRange === 'all') return quizAttempts;
+    const days = dateRange === '7d' ? 7 : dateRange === '30d' ? 30 : 90;
+    const cutoff = Date.now() - days * 86_400_000;
+    return quizAttempts.filter((a) => {
+      const ts = new Date(a.createdAt).getTime();
+      return !Number.isNaN(ts) && ts >= cutoff;
+    });
+  }, [quizAttempts, dateRange]);
+
+  const scopedPronunciationAttempts = useMemo(() => {
+    if (dateRange === 'all') return pronunciationAttempts;
+    const days = dateRange === '7d' ? 7 : dateRange === '30d' ? 30 : 90;
+    const cutoff = Date.now() - days * 86_400_000;
+    return pronunciationAttempts.filter((a) => {
+      const ts = new Date(a.createdAt).getTime();
+      return !Number.isNaN(ts) && ts >= cutoff;
+    });
+  }, [pronunciationAttempts, dateRange]);
+
   const analytics = useMemo(
     () =>
       buildLearningAnalytics(db, {
         classroomId,
         unitId,
-        quizAttempts,
-        pronunciationAttempts,
+        quizAttempts: scopedQuizAttempts,
+        pronunciationAttempts: scopedPronunciationAttempts,
         configuredAlgorithm: configuredPronunciationAlgorithm,
         userRoles,
       }),
@@ -256,16 +329,36 @@ export function AnalyticsDashboardView({
       db,
       classroomId,
       unitId,
-      quizAttempts,
-      pronunciationAttempts,
+      scopedQuizAttempts,
+      scopedPronunciationAttempts,
       configuredPronunciationAlgorithm,
       userRoles,
     ]
   );
 
+  const sortedLessonMetrics = useMemo(() => {
+    if (lessonSortBy === 'order') {
+      return lessonSortDir === 'asc' ? analytics.lessonMetrics : [...analytics.lessonMetrics].reverse();
+    }
+    const dir = lessonSortDir === 'asc' ? 1 : -1;
+    return [...analytics.lessonMetrics].sort((a, b) => {
+      if (lessonSortBy === 'title') return a.title.localeCompare(b.title) * dir;
+      if (lessonSortBy === 'completions') return (a.completions - b.completions) * dir;
+      if (lessonSortBy === 'rate') return (a.completionRate - b.completionRate) * dir;
+      return ((a.avgStars ?? -1) - (b.avgStars ?? -1)) * dir;
+    });
+  }, [analytics.lessonMetrics, lessonSortBy, lessonSortDir]);
+
+  const totalLessonPages = Math.max(1, Math.ceil(sortedLessonMetrics.length / ANALYTICS_PAGE_SIZE));
+  const currentLessonPage = Math.min(lessonPage, totalLessonPages);
+  const paginatedLessonMetrics = useMemo(() => {
+    const start = (currentLessonPage - 1) * ANALYTICS_PAGE_SIZE;
+    return sortedLessonMetrics.slice(start, start + ANALYTICS_PAGE_SIZE);
+  }, [sortedLessonMetrics, currentLessonPage]);
+
   const filteredLearners = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return analytics.learnerRows.filter((row) => {
+    const filtered = analytics.learnerRows.filter((row) => {
       if (tierFilter === 'support' && row.overallMasteryPercentage >= 50) return false;
       if (tierFilter === 'mastered' && row.overallMasteryPercentage < 75) return false;
       if (!q) return true;
@@ -275,7 +368,30 @@ export function AnalyticsDashboardView({
         row.currentUnitTitle.toLowerCase().includes(q)
       );
     });
-  }, [analytics.learnerRows, tierFilter, search]);
+    const dir = learnerSortDir === 'asc' ? 1 : -1;
+    if (learnerSortBy === 'mastery') {
+      return [...filtered].sort((a, b) => (a.overallMasteryPercentage - b.overallMasteryPercentage) * dir);
+    }
+    if (learnerSortBy === 'name') {
+      return [...filtered].sort((a, b) => a.name.localeCompare(b.name) * dir);
+    }
+    if (learnerSortBy === 'xp') {
+      return [...filtered].sort((a, b) => (a.totalXp - b.totalXp) * dir);
+    }
+    return [...filtered].sort((a, b) => (a.completedLessons - b.completedLessons) * dir);
+  }, [analytics.learnerRows, tierFilter, search, learnerSortBy, learnerSortDir]);
+
+  const totalLearnerPages = Math.max(1, Math.ceil(filteredLearners.length / ANALYTICS_PAGE_SIZE));
+  const currentLearnerPage = Math.min(learnerPage, totalLearnerPages);
+  const paginatedLearners = useMemo(() => {
+    const start = (currentLearnerPage - 1) * ANALYTICS_PAGE_SIZE;
+    return filteredLearners.slice(start, start + ANALYTICS_PAGE_SIZE);
+  }, [filteredLearners, currentLearnerPage]);
+
+  useEffect(() => {
+    setLessonPage(1);
+    setLearnerPage(1);
+  }, [classroomId, unitId, dateRange, tierFilter, search, lessonSortBy, lessonSortDir, learnerSortBy, learnerSortDir]);
 
   const handleExportCsv = () => {
     const lines: string[] = [
@@ -367,9 +483,21 @@ export function AnalyticsDashboardView({
             </select>
           )}
 
+          <select
+            value={dateRange}
+            onChange={(e) => setDateRange(e.target.value as DateRangeFilter)}
+            aria-label="Filter quiz and speaking attempts by date range"
+            className="brand-input w-full px-3.5 py-2 text-xs font-semibold sm:w-auto"
+          >
+            <option value="all">All Time Attempts</option>
+            <option value="7d">Last 7 Days</option>
+            <option value="30d">Last 30 Days</option>
+            <option value="90d">Last 90 Days</option>
+          </select>
+
           <span className="font-mono text-xs font-medium text-cream-text2 tabular-nums">
             {analytics.scopedLearnerCount} learners · {analytics.progressRecordCount} with progress ·{' '}
-            {quizAttempts.length} quiz attempts · {pronunciationAttempts.length} speaking attempts
+            {scopedQuizAttempts.length} quiz attempts · {scopedPronunciationAttempts.length} speaking attempts
           </span>
         </div>
 
@@ -466,8 +594,9 @@ export function AnalyticsDashboardView({
               {formatStatValue(analytics.progressStats.mean, '%', 1)}
             </span>
             <span className="font-mono text-xs font-medium text-cream-text2 tabular-nums">
-              typical {formatStatValue(analytics.progressStats.median, '%', 1)} ·{' '}
-              {analytics.overallCompletionRatePct}% finished
+              {analytics.progressRecordCount > 0
+                ? `typical ${formatStatValue(analytics.progressStats.median, '%', 1)} · ${analytics.overallCompletionRatePct}% finished`
+                : 'No progress saved yet'}
             </span>
           </div>
         </div>
@@ -485,8 +614,11 @@ export function AnalyticsDashboardView({
                 {formatStatValue(analytics.quizPerformance.stats.mean, '%', 1)}
               </span>
               <span className="font-mono text-xs font-medium text-cream-text2 tabular-nums">
-                {analytics.quizPerformance.passRatePct}% passed ·{' '}
-                {analytics.meanStars !== null ? `${analytics.meanStars.toFixed(2)}★ avg` : '—'}
+                {analytics.quizPerformance.stats.count > 0
+                  ? `${analytics.quizPerformance.passRatePct}% passed · ${
+                      analytics.meanStars !== null ? `${analytics.meanStars.toFixed(2)}★ avg` : '—'
+                    }`
+                  : 'No quiz attempts yet'}
               </span>
             </div>
           )}
@@ -495,11 +627,13 @@ export function AnalyticsDashboardView({
         <div className="brand-card p-4 sm:p-5">
           <div className="text-xs font-bold text-cream-text2">Average Learner XP</div>
           <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-            <span className="font-display text-3xl font-bold text-gold-800 tabular-nums">
+            <span className="font-display text-3xl font-bold text-gold-800 dark:text-gold-400 tabular-nums">
               {formatStatValue(analytics.xpAnalytics.stats.mean, ' XP', 0)}
             </span>
             <span className="font-mono text-xs font-medium text-cream-text2 tabular-nums">
-              total {analytics.xpAnalytics.stats.sum.toLocaleString()} XP
+              {analytics.xpAnalytics.stats.count > 0
+                ? `total ${analytics.xpAnalytics.stats.sum.toLocaleString()} XP`
+                : 'No learners in scope'}
             </span>
           </div>
         </div>
@@ -541,7 +675,13 @@ export function AnalyticsDashboardView({
                 </p>
               </div>
 
-              <div className="mt-4 h-64 w-full">
+              <div
+                className="mt-4 h-64 w-full"
+                role="img"
+                aria-label={`Student mastery distribution across ${analytics.progressRecordCount} learners: ${analytics.masteryDistribution
+                  .map((b) => `${b.label} ${b.count}`)
+                  .join(', ')}`}
+              >
                 {analytics.progressRecordCount === 0 ? (
                   <div className="flex h-full items-center justify-center px-4 text-center text-xs text-cream-text2">
                     No learner progress saved for this selection yet.
@@ -552,9 +692,9 @@ export function AnalyticsDashboardView({
                       data={analytics.masteryDistribution}
                       margin={{ top: 10, right: 12, left: -16, bottom: 0 }}
                     >
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.45} />
-                      <XAxis dataKey="range" stroke="#7A5C3A" tick={{ fontSize: 11 }} />
-                      <YAxis stroke="#7A5C3A" tick={{ fontSize: 11 }} allowDecimals={false} />
+                      <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} opacity={0.45} />
+                      <XAxis dataKey="range" stroke={chartPalette.axis} tick={{ fontSize: 11 }} />
+                      <YAxis stroke={chartPalette.axis} tick={{ fontSize: 11 }} allowDecimals={false} />
                       <Tooltip content={<AnalyticsTooltip titleKey="label" suffix=" learners" />} />
                       <Bar dataKey="count" name="Learners" radius={[8, 8, 0, 0]} maxBarSize={52}>
                         {analytics.masteryDistribution.map((entry) => (
@@ -590,7 +730,11 @@ export function AnalyticsDashboardView({
                 </p>
               </div>
 
-              <div className="mt-4 h-72 w-full">
+              <div
+                className="mt-4 h-72 w-full"
+                role="img"
+                aria-label={`Unit progress comparison across ${analytics.unitMetrics.length} units`}
+              >
                 {analytics.unitMetrics.length === 0 ? (
                   <div className="flex h-full items-center justify-center px-4 text-center text-xs text-cream-text2">
                     No learning units created yet.
@@ -601,22 +745,22 @@ export function AnalyticsDashboardView({
                       data={analytics.unitMetrics}
                       margin={{ top: 10, right: 12, left: -16, bottom: 0 }}
                     >
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.45} />
-                      <XAxis dataKey="shortLabel" stroke="#7A5C3A" tick={{ fontSize: 11 }} />
-                      <YAxis stroke="#7A5C3A" tick={{ fontSize: 11 }} domain={[0, 100]} unit="%" />
+                      <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} opacity={0.45} />
+                      <XAxis dataKey="shortLabel" stroke={chartPalette.axis} tick={{ fontSize: 11 }} />
+                      <YAxis stroke={chartPalette.axis} tick={{ fontSize: 11 }} domain={[0, 100]} unit="%" />
                       <Tooltip content={<AnalyticsTooltip titleKey="title" suffix="%" />} />
                       <Legend wrapperStyle={{ fontSize: '12px', fontWeight: 700 }} />
                       <Bar
                         dataKey="completionRate"
                         name="Completed"
-                        fill="#1E3A22"
+                        fill={chartPalette.primaryBar}
                         radius={[6, 6, 0, 0]}
                         maxBarSize={28}
                       />
                       <Bar
                         dataKey="masteryRate"
                         name="Star Mastery"
-                        fill="#FFC200"
+                        fill={chartPalette.goldBar}
                         radius={[6, 6, 0, 0]}
                         maxBarSize={28}
                       />
@@ -624,9 +768,9 @@ export function AnalyticsDashboardView({
                         type="monotone"
                         dataKey="errorRate"
                         name="Needs Review (<3★)"
-                        stroke="#C42B2B"
+                        stroke={chartPalette.errorLine}
                         strokeWidth={2.5}
-                        dot={{ r: 4, fill: '#C42B2B' }}
+                        dot={{ r: 4, fill: chartPalette.errorLine }}
                         activeDot={{ r: 6 }}
                       />
                     </ComposedChart>
@@ -664,6 +808,8 @@ export function AnalyticsDashboardView({
               <div className="mt-4 overflow-x-auto pb-2">
                 <div
                   className="h-72"
+                  role="img"
+                  aria-label={`Lesson completion and 3-star mastery chart across ${analytics.lessonMetrics.length} lessons`}
                   style={{
                     minWidth:
                       analytics.lessonMetrics.length > 8
@@ -676,22 +822,22 @@ export function AnalyticsDashboardView({
                       data={analytics.lessonMetrics}
                       margin={{ top: 10, right: 16, left: -16, bottom: 8 }}
                     >
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.45} />
-                      <XAxis dataKey="shortLabel" stroke="#7A5C3A" tick={{ fontSize: 11 }} interval={0} />
-                      <YAxis stroke="#7A5C3A" tick={{ fontSize: 11 }} domain={[0, 100]} unit="%" />
+                      <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} opacity={0.45} />
+                      <XAxis dataKey="shortLabel" stroke={chartPalette.axis} tick={{ fontSize: 11 }} interval={0} />
+                      <YAxis stroke={chartPalette.axis} tick={{ fontSize: 11 }} domain={[0, 100]} unit="%" />
                       <Tooltip content={<AnalyticsTooltip titleKey="title" suffix="%" />} />
                       <Legend wrapperStyle={{ fontSize: '12px', fontWeight: 700 }} />
                       <Bar
                         dataKey="completionRate"
                         name="Completed"
-                        fill="#3DAF5C"
+                        fill={chartPalette.greenBar}
                         radius={[6, 6, 0, 0]}
                         maxBarSize={26}
                       />
                       <Bar
                         dataKey="perfectRate"
                         name="Full 3 Stars"
-                        fill="#1E3A22"
+                        fill={chartPalette.primaryBar}
                         radius={[6, 6, 0, 0]}
                         maxBarSize={26}
                       />
@@ -699,9 +845,9 @@ export function AnalyticsDashboardView({
                         type="monotone"
                         dataKey="errorRate"
                         name="Needs Review (<3★)"
-                        stroke="#C84E1A"
+                        stroke={chartPalette.terracottaLine}
                         strokeWidth={2}
-                        dot={{ r: 3, fill: '#C84E1A' }}
+                        dot={{ r: 3, fill: chartPalette.terracottaLine }}
                       />
                     </ComposedChart>
                   </ResponsiveContainer>
@@ -729,21 +875,85 @@ export function AnalyticsDashboardView({
               <table className="w-full min-w-[580px] border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
-                    <th className="px-4 py-3">Lesson</th>
-                    <th className="px-4 py-3 text-right whitespace-nowrap">Completed Learners</th>
-                    <th className="px-4 py-3 text-right whitespace-nowrap">Completion Rate</th>
-                    <th className="px-4 py-3 text-right whitespace-nowrap">Mean Star Rating</th>
+                    <th className="px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (lessonSortBy !== 'title') {
+                            setLessonSortBy('title');
+                            setLessonSortDir('asc');
+                          } else {
+                            setLessonSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                      >
+                        <span>Lesson</span>
+                        <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (lessonSortBy !== 'completions') {
+                            setLessonSortBy('completions');
+                            setLessonSortDir('desc');
+                          } else {
+                            setLessonSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                      >
+                        <span>Completed Learners</span>
+                        <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (lessonSortBy !== 'rate') {
+                            setLessonSortBy('rate');
+                            setLessonSortDir('desc');
+                          } else {
+                            setLessonSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                      >
+                        <span>Completion Rate</span>
+                        <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (lessonSortBy !== 'stars') {
+                            setLessonSortBy('stars');
+                            setLessonSortDir('desc');
+                          } else {
+                            setLessonSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                      >
+                        <span>Mean Star Rating</span>
+                        <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-cream-border/60">
-                  {analytics.lessonMetrics.length === 0 ? (
+                  {sortedLessonMetrics.length === 0 ? (
                     <tr>
                       <td colSpan={4} className="px-4 py-10 text-center text-xs text-cream-text2">
                         No lessons found for this selection.
                       </td>
                     </tr>
                   ) : (
-                    analytics.lessonMetrics.map((metric) => (
+                    paginatedLessonMetrics.map((metric) => (
                       <tr key={metric.lessonId} className="transition-colors hover:bg-gold-50">
                         <td className="px-4 py-3">
                           <div className="font-display text-sm font-semibold text-cream-text">
@@ -755,9 +965,9 @@ export function AnalyticsDashboardView({
                           {metric.completions} / {analytics.scopedLearnerCount}
                         </td>
                         <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-forest-500 tabular-nums">
-                          {metric.completionRate}%
+                          {analytics.progressRecordCount > 0 ? `${metric.completionRate}%` : '—'}
                         </td>
-                        <td className="px-4 py-3 text-right font-mono text-xs font-bold text-gold-800 tabular-nums">
+                        <td className="px-4 py-3 text-right font-mono text-xs font-bold text-gold-800 dark:text-gold-400 tabular-nums">
                           {metric.avgStars !== null ? `${metric.avgStars.toFixed(1)} / 3.0` : '—'}
                         </td>
                       </tr>
@@ -766,6 +976,18 @@ export function AnalyticsDashboardView({
                 </tbody>
               </table>
             </div>
+            {totalLessonPages > 1 && (
+              <div className="border-t border-cream-border bg-cream-tint/20 p-3">
+                <PaginationBar
+                  currentPage={currentLessonPage}
+                  totalPages={totalLessonPages}
+                  totalItems={sortedLessonMetrics.length}
+                  pageSize={ANALYTICS_PAGE_SIZE}
+                  itemLabel="lessons"
+                  onPageChange={setLessonPage}
+                />
+              </div>
+            )}
           </section>
         </>
       )}
@@ -787,7 +1009,11 @@ export function AnalyticsDashboardView({
               </p>
             </div>
 
-            <div className="mt-4 h-60 w-full">
+            <div
+              className="mt-4 h-60 w-full"
+              role="img"
+              aria-label={`Quiz score breakdown across ${analytics.quizPerformance.stats.count} scored attempts`}
+            >
               {analytics.quizPerformance.stats.count === 0 ? (
                 <div className="flex h-full items-center justify-center px-4 text-center text-xs text-cream-text2">
                   Quiz score bands will appear here once learners finish quizzes or lessons.
@@ -798,9 +1024,9 @@ export function AnalyticsDashboardView({
                     data={analytics.quizPerformance.scoreBands}
                     margin={{ top: 10, right: 12, left: -16, bottom: 0 }}
                   >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.45} />
-                    <XAxis dataKey="range" stroke="#7A5C3A" tick={{ fontSize: 11 }} />
-                    <YAxis stroke="#7A5C3A" tick={{ fontSize: 11 }} allowDecimals={false} />
+                    <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} opacity={0.45} />
+                    <XAxis dataKey="range" stroke={chartPalette.axis} tick={{ fontSize: 11 }} />
+                    <YAxis stroke={chartPalette.axis} tick={{ fontSize: 11 }} allowDecimals={false} />
                     <Tooltip content={<AnalyticsTooltip titleKey="label" suffix=" attempts" />} />
                     <Bar dataKey="count" name="Attempts" radius={[8, 8, 0, 0]} maxBarSize={48}>
                       {analytics.quizPerformance.scoreBands.map((b) => (
@@ -816,13 +1042,17 @@ export function AnalyticsDashboardView({
               <div className="flex items-center justify-between gap-2 py-2">
                 <span className="font-semibold text-cream-text2">Passed (70%+ or 2+ stars)</span>
                 <span className="font-mono font-bold text-semantic-green-dark tabular-nums">
-                  {analytics.quizPerformance.passRatePct}%
+                  {analytics.quizPerformance.stats.count > 0
+                    ? `${analytics.quizPerformance.passRatePct}%`
+                    : '—'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 py-2">
                 <span className="font-semibold text-cream-text2">Perfect Score (100% or 3 stars)</span>
                 <span className="font-mono font-bold text-cream-text tabular-nums">
-                  {analytics.quizPerformance.perfectRatePct}%
+                  {analytics.quizPerformance.stats.count > 0
+                    ? `${analytics.quizPerformance.perfectRatePct}%`
+                    : '—'}
                 </span>
               </div>
             </div>
@@ -843,21 +1073,25 @@ export function AnalyticsDashboardView({
                 Every attempted lesson earned 3 stars with no paused learners.
               </div>
             ) : (
-              <div className="mt-4 h-68 w-full">
+              <div
+                className="mt-4 h-68 w-full"
+                role="img"
+                aria-label={`Horizontal bar chart of ${analytics.commonErrorLessons.length} lessons needing review`}
+              >
                 <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                   <BarChart
                     data={analytics.commonErrorLessons}
                     layout="vertical"
                     margin={{ top: 4, right: 16, left: 4, bottom: 4 }}
                   >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.45} />
-                    <XAxis type="number" domain={[0, 100]} unit="%" stroke="#7A5C3A" tick={{ fontSize: 11 }} />
-                    <YAxis type="category" dataKey="shortLabel" width={54} stroke="#7A5C3A" tick={{ fontSize: 11 }} />
+                    <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} opacity={0.45} />
+                    <XAxis type="number" domain={[0, 100]} unit="%" stroke={chartPalette.axis} tick={{ fontSize: 11 }} />
+                    <YAxis type="category" dataKey="shortLabel" width={54} stroke={chartPalette.axis} tick={{ fontSize: 11 }} />
                     <Tooltip content={<AnalyticsTooltip titleKey="title" suffix="%" />} />
                     <Bar
                       dataKey="errorRate"
                       name="Below 3 Stars (%)"
-                      fill="#C42B2B"
+                      fill={chartPalette.errorLine}
                       radius={[0, 6, 6, 0]}
                       maxBarSize={18}
                     />
@@ -877,16 +1111,20 @@ export function AnalyticsDashboardView({
               </p>
             </div>
 
-            <div className="mt-4 h-48 w-full">
+            <div
+              className="mt-4 h-48 w-full"
+              role="img"
+              aria-label="Exercise format distribution inside challenging lessons"
+            >
               <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                 <BarChart
                   data={analytics.activityFormatErrors}
                   layout="vertical"
                   margin={{ top: 4, right: 16, left: 2, bottom: 4 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.45} />
-                  <XAxis type="number" domain={[0, 100]} unit="%" stroke="#7A5C3A" tick={{ fontSize: 11 }} />
-                  <YAxis type="category" dataKey="shortLabel" width={92} stroke="#7A5C3A" tick={{ fontSize: 11 }} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} opacity={0.45} />
+                  <XAxis type="number" domain={[0, 100]} unit="%" stroke={chartPalette.axis} tick={{ fontSize: 11 }} />
+                  <YAxis type="category" dataKey="shortLabel" width={92} stroke={chartPalette.axis} tick={{ fontSize: 11 }} />
                   <Tooltip content={<AnalyticsTooltip titleKey="label" suffix="%" />} />
                   <Bar
                     dataKey="errorSharePct"
@@ -930,7 +1168,11 @@ export function AnalyticsDashboardView({
               </p>
             </div>
 
-            <div className="mt-4 h-68 w-full">
+            <div
+              className="mt-4 h-68 w-full"
+              role="img"
+              aria-label="XP groups versus average mastery comparison chart"
+            >
               {analytics.scopedLearnerCount === 0 ? (
                 <div className="flex h-full items-center justify-center px-4 text-center text-xs text-cream-text2">
                   No learner XP data available for this selection yet.
@@ -941,17 +1183,17 @@ export function AnalyticsDashboardView({
                     data={analytics.xpAnalytics.xpBands}
                     margin={{ top: 10, right: 12, left: -14, bottom: 0 }}
                   >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.45} />
-                    <XAxis dataKey="range" stroke="#7A5C3A" tick={{ fontSize: 11 }} />
-                    <YAxis yAxisId="left" stroke="#7A5C3A" tick={{ fontSize: 11 }} allowDecimals={false} />
-                    <YAxis yAxisId="right" orientation="right" stroke="#227B3B" tick={{ fontSize: 11 }} domain={[0, 100]} unit="%" />
+                    <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} opacity={0.45} />
+                    <XAxis dataKey="range" stroke={chartPalette.axis} tick={{ fontSize: 11 }} />
+                    <YAxis yAxisId="left" stroke={chartPalette.axis} tick={{ fontSize: 11 }} allowDecimals={false} />
+                    <YAxis yAxisId="right" orientation="right" stroke={chartPalette.rightAxis} tick={{ fontSize: 11 }} domain={[0, 100]} unit="%" />
                     <Tooltip content={<AnalyticsTooltip titleKey="label" suffix="%" />} />
                     <Legend wrapperStyle={{ fontSize: '12px', fontWeight: 700 }} />
                     <Bar
                       yAxisId="left"
                       dataKey="learners"
                       name="Learners"
-                      fill="#FFC200"
+                      fill={chartPalette.goldBar}
                       radius={[6, 6, 0, 0]}
                       maxBarSize={42}
                     />
@@ -960,9 +1202,9 @@ export function AnalyticsDashboardView({
                       type="monotone"
                       dataKey="avgMasteryPct"
                       name="Average Mastery"
-                      stroke="#1E3A22"
+                      stroke={chartPalette.primaryBar}
                       strokeWidth={3}
-                      dot={{ r: 4, fill: '#1E3A22' }}
+                      dot={{ r: 4, fill: chartPalette.primaryBar }}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>
@@ -988,7 +1230,11 @@ export function AnalyticsDashboardView({
               </span>
             </div>
 
-            <div className="mt-4 h-68 w-full">
+            <div
+              className="mt-4 h-68 w-full"
+              role="img"
+              aria-label={`Scatter plot comparing total XP and mastery percentage for ${analytics.xpAnalytics.scatterPoints.length} learners`}
+            >
               {analytics.xpAnalytics.scatterPoints.length === 0 ? (
                 <div className="flex h-full items-center justify-center px-4 text-center text-xs text-cream-text2">
                   Need learners with both XP and lesson progress to compare how XP relates to mastery.
@@ -996,12 +1242,12 @@ export function AnalyticsDashboardView({
               ) : (
                 <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                   <ScatterChart margin={{ top: 12, right: 20, left: -12, bottom: 8 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.45} />
+                    <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} opacity={0.45} />
                     <XAxis
                       type="number"
                       dataKey="totalXp"
                       name="Total XP"
-                      stroke="#7A5C3A"
+                      stroke={chartPalette.axis}
                       tick={{ fontSize: 11 }}
                     />
                     <YAxis
@@ -1010,7 +1256,7 @@ export function AnalyticsDashboardView({
                       name="Mastery %"
                       domain={[0, 100]}
                       unit="%"
-                      stroke="#7A5C3A"
+                      stroke={chartPalette.axis}
                       tick={{ fontSize: 11 }}
                     />
                     <ZAxis type="number" dataKey="completedLessons" range={[60, 260]} />
@@ -1018,7 +1264,7 @@ export function AnalyticsDashboardView({
                     <Scatter
                       name="Learners"
                       data={analytics.xpAnalytics.scatterPoints}
-                      fill="#1E3A22"
+                      fill={chartPalette.primaryBar}
                     />
                   </ScatterChart>
                 </ResponsiveContainer>
@@ -1088,15 +1334,19 @@ export function AnalyticsDashboardView({
                 <h3 className="text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
                   Score Distribution
                 </h3>
-                <div className="mt-3 h-56 w-full">
+                <div
+                  className="mt-3 h-56 w-full"
+                  role="img"
+                  aria-label={`Pronunciation score distribution across ${analytics.pronunciationAnalytics.stats.count} speaking attempts`}
+                >
                   <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 240 }}>
                     <BarChart
                       data={analytics.pronunciationAnalytics.accuracyBands}
                       margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
                     >
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.45} />
-                      <XAxis dataKey="range" stroke="#7A5C3A" tick={{ fontSize: 11 }} />
-                      <YAxis stroke="#7A5C3A" tick={{ fontSize: 11 }} allowDecimals={false} />
+                      <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} opacity={0.45} />
+                      <XAxis dataKey="range" stroke={chartPalette.axis} tick={{ fontSize: 11 }} />
+                      <YAxis stroke={chartPalette.axis} tick={{ fontSize: 11 }} allowDecimals={false} />
                       <Tooltip content={<AnalyticsTooltip titleKey="label" suffix=" attempts" />} />
                       <Bar dataKey="count" name="Attempts" radius={[8, 8, 0, 0]} maxBarSize={44}>
                         {analytics.pronunciationAnalytics.accuracyBands.map((b) => (
@@ -1220,13 +1470,77 @@ export function AnalyticsDashboardView({
           <table className="w-full min-w-[780px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
-                <th className="px-3 py-3 sm:px-4">Learner</th>
+                <th className="px-3 py-3 sm:px-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (learnerSortBy !== 'name') {
+                        setLearnerSortBy('name');
+                        setLearnerSortDir('asc');
+                      } else {
+                        setLearnerSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                  >
+                    <span>Learner</span>
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </th>
                 <th className="px-3 py-3 sm:px-4">Current Lesson</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">XP</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">Completed</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (learnerSortBy !== 'xp') {
+                        setLearnerSortBy('xp');
+                        setLearnerSortDir('desc');
+                      } else {
+                        setLearnerSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                  >
+                    <span>XP</span>
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </th>
+                <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (learnerSortBy !== 'completed') {
+                        setLearnerSortBy('completed');
+                        setLearnerSortDir('desc');
+                      } else {
+                        setLearnerSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                  >
+                    <span>Completed</span>
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </th>
                 <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">Avg Stars</th>
                 <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">Below 3★</th>
-                <th className="px-3 py-3 sm:px-4">Mastery</th>
+                <th className="px-3 py-3 sm:px-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (learnerSortBy !== 'mastery') {
+                        setLearnerSortBy('mastery');
+                        setLearnerSortDir('asc');
+                      } else {
+                        setLearnerSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                  >
+                    <span>Mastery</span>
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </th>
                 <th className="px-3 py-3 text-right whitespace-nowrap sm:px-4">Action</th>
               </tr>
             </thead>
@@ -1240,6 +1554,7 @@ export function AnalyticsDashboardView({
                       onClick={() => {
                         setClassroomId('all');
                         setUnitId('all');
+                        setDateRange('all');
                         setTierFilter('all');
                         setSearch('');
                       }}
@@ -1250,7 +1565,7 @@ export function AnalyticsDashboardView({
                   </td>
                 </tr>
               ) : (
-                filteredLearners.map((row) => (
+                paginatedLearners.map((row) => (
                   <tr key={row.userId} className="transition-colors hover:bg-gold-50">
                     <td className="px-3 py-3 sm:px-4">
                       <div className="font-semibold text-cream-text">{row.name}</div>
@@ -1264,7 +1579,7 @@ export function AnalyticsDashboardView({
                       <div className="font-semibold text-cream-text">{row.currentUnitTitle}</div>
                       <div className="max-w-[200px] truncate">{row.currentLessonTitle}</div>
                     </td>
-                    <td className="px-3 py-3 text-right font-mono text-xs font-bold text-gold-800 tabular-nums whitespace-nowrap sm:px-4">
+                    <td className="px-3 py-3 text-right font-mono text-xs font-bold text-gold-800 dark:text-gold-400 tabular-nums whitespace-nowrap sm:px-4">
                       {row.totalXp.toLocaleString()} XP
                     </td>
                     <td className="px-3 py-3 text-right font-mono text-xs font-medium text-cream-text tabular-nums whitespace-nowrap sm:px-4">
@@ -1311,6 +1626,18 @@ export function AnalyticsDashboardView({
             </tbody>
           </table>
         </div>
+        {totalLearnerPages > 1 && (
+          <div className="border-t border-cream-border bg-cream-tint/20 p-3">
+            <PaginationBar
+              currentPage={currentLearnerPage}
+              totalPages={totalLearnerPages}
+              totalItems={filteredLearners.length}
+              pageSize={ANALYTICS_PAGE_SIZE}
+              itemLabel="learners"
+              onPageChange={setLearnerPage}
+            />
+          </div>
+        )}
       </section>
 
       {(() => {
@@ -1395,7 +1722,7 @@ export function AnalyticsDashboardView({
                             <div className="flex items-center gap-2">
                               <CheckCircle2
                                 className={`h-4 w-4 shrink-0 ${
-                                  completed ? 'text-semantic-green' : 'text-cream-border'
+                                  completed ? 'text-semantic-green-dark' : 'text-cream-border'
                                 }`}
                                 aria-hidden="true"
                               />
@@ -1417,7 +1744,7 @@ export function AnalyticsDashboardView({
                                 key={n}
                                 className={`h-4 w-4 ${
                                   n <= stars
-                                    ? 'fill-gold-500 text-gold-700'
+                                    ? 'fill-gold-500 text-gold-800 dark:text-gold-400'
                                     : 'text-cream-border'
                                 }`}
                                 aria-hidden="true"

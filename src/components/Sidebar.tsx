@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
+  Activity,
+  BarChart3,
   BookA,
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
   GraduationCap,
   History,
   Layers,
@@ -48,8 +53,9 @@ export function Sidebar({
   totalUsersCount,
   userRoles,
 }: SidebarProps) {
-  const [collapsed, setCollapsed] = useState(true);
-  const isCollapsed = collapsed && !mobileOpen;
+  const [pinnedExpanded, setPinnedExpanded] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const isCollapsed = !(pinnedExpanded || hovered) && !mobileOpen;
 
   const activeEducatorClassrooms = db.classrooms.filter((c) => c.status !== 'archived');
   const activeEducatorLearnerIds = new Set(
@@ -145,19 +151,14 @@ export function Sidebar({
             label: 'System',
             items: [
               {
-                id: 'system_settings',
-                label: 'System Settings',
-                icon: SlidersHorizontal,
-              },
-              {
                 id: 'sentiment_dashboard',
-                label: 'Sentiment Dashboard',
+                label: 'Sentiment Analytics',
                 icon: Smile,
               },
               {
-                id: 'audit_logs',
-                label: 'Audit Log',
-                icon: History,
+                id: 'sentiment_logs',
+                label: 'Sentiment Logs & Feed',
+                icon: Activity,
               },
             ],
           },
@@ -220,7 +221,11 @@ export function Sidebar({
 
   const navContent = (
     <div className="flex h-full flex-col border-r border-forest-600 bg-forest-700 text-forest-50 select-none">
-      <div className={`flex items-center border-b border-forest-500/70 px-4 py-4 ${isCollapsed ? 'justify-center' : 'justify-between'}`}>
+      <div
+        className={`flex items-center border-b border-forest-500/70 ${
+          isCollapsed ? 'flex-col gap-2 px-2 py-3.5' : 'justify-between px-4 py-4'
+        }`}
+      >
         {!isCollapsed && (
           <div className="flex items-center gap-3 min-w-0">
             <img
@@ -247,11 +252,26 @@ export function Sidebar({
         <div className="flex items-center gap-1">
           <button
             type="button"
+            onClick={() => setPinnedExpanded((prev) => !prev)}
+            aria-expanded={!isCollapsed}
+            aria-label={pinnedExpanded ? 'Collapse navigation sidebar' : 'Pin sidebar expanded'}
+            title={pinnedExpanded ? 'Collapse sidebar' : 'Expand sidebar'}
+            className="hidden lg:inline-flex rounded-[10px] p-1.5 text-forest-100 hover:bg-forest-500 hover:text-gold-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500"
+          >
+            {pinnedExpanded ? (
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={onCloseMobile}
-            className="rounded-[12px] p-1.5 text-forest-100 hover:bg-forest-500 hover:text-gold-50 lg:hidden"
+            className="rounded-[12px] p-1.5 text-forest-100 hover:bg-forest-500 hover:text-gold-50 lg:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500"
             aria-label="Close navigation menu"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -278,6 +298,8 @@ export function Sidebar({
                         onCloseMobile();
                       }}
                       title={isCollapsed ? item.label : undefined}
+                      aria-label={item.label}
+                      aria-current={active ? 'page' : undefined}
                       className={`flex items-center rounded-[16px] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 ${
                         isCollapsed
                           ? `justify-center p-3 ${
@@ -324,10 +346,10 @@ export function Sidebar({
   return (
     <>
       <aside
-        onMouseEnter={() => setCollapsed(false)}
-        onMouseLeave={() => setCollapsed(true)}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
         className={`hidden shrink-0 lg:block lg:sticky lg:top-0 lg:h-screen transition-all duration-300 ${
-          collapsed ? 'lg:w-20' : 'lg:w-64'
+          isCollapsed ? 'lg:w-20' : 'lg:w-64'
         }`}
       >
         {navContent}

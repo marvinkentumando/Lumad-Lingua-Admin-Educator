@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AdminRole } from '../types/lumad';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import { validateStrongPassword } from './AuthActionView';
 
 interface AccountModalProps {
@@ -71,6 +72,7 @@ export function AccountModal({
 
   const [sendingReset, setSendingReset] = useState(false);
   const [copiedUid, setCopiedUid] = useState(false);
+  const modalRef = useRef<HTMLDivElement | null>(null);
 
   const hasPasswordProvider = providers.includes('password');
 
@@ -85,14 +87,11 @@ export function AccountModal({
     }
   }, [open, displayName]);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
+  useFocusTrap({
+    open,
+    containerRef: modalRef,
+    onEscape: onClose,
+  });
 
   if (!open) return null;
 
@@ -203,10 +202,12 @@ export function AccountModal({
         aria-hidden="true"
       />
       <div
+        ref={modalRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="account-modal-title"
-        className="brand-modal relative z-10 w-full max-w-xl max-h-[90vh] overflow-y-auto bg-cream-surface p-6 sm:p-7"
+        className="brand-modal relative z-10 w-full max-w-xl max-h-[90vh] overflow-y-auto bg-cream-surface p-6 sm:p-7 outline-none"
       >
         <div className="flex items-start justify-between gap-4 border-b border-cream-border pb-4">
           <div>
@@ -248,7 +249,7 @@ export function AccountModal({
               >
                 <span>{uid}</span>
                 {copiedUid ? (
-                  <Check className="h-3.5 w-3.5 text-semantic-green" aria-hidden="true" />
+                  <Check className="h-3.5 w-3.5 text-semantic-green-dark" aria-hidden="true" />
                 ) : (
                   <Copy className="h-3.5 w-3.5 text-cream-text3" aria-hidden="true" />
                 )}
@@ -299,12 +300,16 @@ export function AccountModal({
 
           {/* Profile Form */}
           <form onSubmit={handleProfileSubmit} className="space-y-3 border-b border-cream-border/70 pb-5">
-            <div className="flex items-center gap-2 text-sm font-bold text-cream-text">
+            <label
+              htmlFor="acc-display-name"
+              className="flex items-center gap-2 text-sm font-bold text-cream-text"
+            >
               <UserIcon className="h-4 w-4 text-forest-600" aria-hidden="true" />
-              <h3>Display Name</h3>
-            </div>
+              <span>Display Name</span>
+            </label>
             <div className="flex flex-wrap items-center gap-2.5">
               <input
+                id="acc-display-name"
                 type="text"
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   BarChart3,
   Check,
   Copy,
@@ -27,6 +28,7 @@ import {
   type LearnerLookupResult,
 } from '../lib/educatorLearnerHelpers';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PaginationBar } from './PaginationBar';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
 interface EducatorLearnersViewProps {
@@ -71,6 +73,8 @@ export function EducatorLearnersView({
   const [classroomFilter, setClassroomFilter] = useState<string>('all');
   const [schoolYearFilter, setSchoolYearFilter] = useState<string>('all');
   const [supportFilter, setSupportFilter] = useState<'all' | 'needs_support' | 'on_track'>('all');
+  const [sortBy, setSortBy] = useState<'default' | 'name' | 'xp' | 'mastery'>('default');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -145,7 +149,7 @@ export function EducatorLearnersView({
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allLearnerRows.filter((row) => {
+    const filtered = allLearnerRows.filter((row) => {
       if (
         classroomFilter !== 'all' &&
         !row.enrolledClassrooms.some((c) => c.classId === classroomFilter)
@@ -165,11 +169,32 @@ export function EducatorLearnersView({
         row.enrolledClassrooms.some((c) => c.name.toLowerCase().includes(q))
       );
     });
-  }, [allLearnerRows, search, classroomFilter, schoolYearFilter, supportFilter]);
+
+    if (sortBy === 'default') return filtered;
+    const dir = sortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'name') {
+        return a.user.name.localeCompare(b.user.name) * dir;
+      }
+      if (sortBy === 'xp') {
+        return (a.user.totalXp - b.user.totalXp) * dir;
+      }
+      return (a.mastery - b.mastery) * dir;
+    });
+  }, [allLearnerRows, search, classroomFilter, schoolYearFilter, supportFilter, sortBy, sortDir]);
+
+  const toggleSort = (column: 'name' | 'xp' | 'mastery') => {
+    if (sortBy !== column) {
+      setSortBy(column);
+      setSortDir(column === 'name' ? 'asc' : 'desc');
+      return;
+    }
+    setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+  };
 
   useEffect(() => {
     setPage(1);
-  }, [search, classroomFilter, schoolYearFilter, supportFilter]);
+  }, [search, classroomFilter, schoolYearFilter, supportFilter, sortBy, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -349,10 +374,10 @@ export function EducatorLearnersView({
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-display text-3xl font-bold text-semantic-green-dark tabular-nums">
-              {summaryStats.avgMastery}%
+              {summaryStats.total > 0 ? `${summaryStats.avgMastery}%` : '—'}
             </span>
             <span className="text-xs font-mono font-medium text-cream-text2 tabular-nums">
-              {lessons.length} lessons
+              {summaryStats.total > 0 ? `${lessons.length} lessons` : 'No learners'}
             </span>
           </div>
         </div>
@@ -383,9 +408,13 @@ export function EducatorLearnersView({
             <span className="font-display text-3xl font-bold text-gold-800 tabular-nums">
               {summaryStats.activeStreaksCount}
             </span>
-            <span className="inline-flex items-center gap-1 text-xs font-mono font-medium text-cream-text2">
+            <span className="inline-flex items-center gap-1 text-xs font-mono font-medium text-cream-text2 tabular-nums">
               <Flame className="h-3.5 w-3.5 text-gold-600" aria-hidden="true" />
-              <span>{summaryStats.total > 0 ? Math.round((summaryStats.activeStreaksCount / summaryStats.total) * 100) : 0}% active</span>
+              <span>
+                {summaryStats.total > 0
+                  ? `${Math.round((summaryStats.activeStreaksCount / summaryStats.total) * 100)}% active`
+                  : 'No learners'}
+              </span>
             </span>
           </div>
         </div>
@@ -558,10 +587,37 @@ export function EducatorLearnersView({
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-cream-border bg-cream-tint/55 text-[11px] font-extrabold uppercase tracking-[0.8px] text-cream-text2">
-                  <th className="px-4 py-3">Learner</th>
+                  <th className="px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('name')}
+                      className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                    >
+                      <span>Learner</span>
+                      <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </th>
                   <th className="px-4 py-3">Classrooms</th>
-                  <th className="px-4 py-3">Progress &amp; Streak</th>
-                  <th className="px-4 py-3">Mastery</th>
+                  <th className="px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('xp')}
+                      className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                    >
+                      <span>Progress &amp; Streak</span>
+                      <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </th>
+                  <th className="px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('mastery')}
+                      className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                    >
+                      <span>Mastery</span>
+                      <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </th>
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
@@ -696,36 +752,16 @@ export function EducatorLearnersView({
             </table>
           </div>
 
-          {totalPages > 1 && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-cream-border bg-cream-tint/35 px-4 py-3 text-xs text-cream-text2">
-              <span>
-                Showing {(currentPage - 1) * PAGE_SIZE + 1}–
-                {Math.min(currentPage * PAGE_SIZE, filteredRows.length)} of {filteredRows.length}{' '}
-                learners
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={currentPage <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="brand-btn-secondary px-3 py-1 text-xs disabled:opacity-50"
-                >
-                  Previous
-                </button>
-                <span className="font-mono font-semibold text-cream-text tabular-nums">
-                  {currentPage} / {totalPages}
-                </span>
-                <button
-                  type="button"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="brand-btn-secondary px-3 py-1 text-xs disabled:opacity-50"
-                >
-                  Next
-                </button>
-              </div>
-            </div>
-          )}
+          <div className="border-t border-cream-border bg-cream-tint/20 p-3">
+            <PaginationBar
+              currentPage={currentPage}
+              totalPages={totalPages}
+              totalItems={filteredRows.length}
+              pageSize={PAGE_SIZE}
+              itemLabel="learners"
+              onPageChange={setPage}
+            />
+          </div>
         </div>
       )}
 
@@ -734,6 +770,7 @@ export function EducatorLearnersView({
         open={enrollDrawerOpen}
         title="Enroll Learner in Classroom"
         subtitle="Add an existing student by exact Email or User ID"
+        hasUnsavedChanges={Boolean(enrollIdentifier.trim())}
         onClose={() => setEnrollDrawerOpen(false)}
       >
         <form onSubmit={handleEnrollSubmit} className="space-y-4">

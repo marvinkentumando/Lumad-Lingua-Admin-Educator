@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   Code,
@@ -26,9 +27,10 @@ import type { VocabularyAudioReference, VocabularyEntry, VocabularyExample } fro
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { VocabularyCsvImportModal } from './VocabularyCsvImportModal';
-import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
 import { toCsvRow } from '../lib/csvExport';
 import { AudioAssetSelect } from './AudioAssetSelect';
+import { useAudioPlayback } from '../lib/useAudioPlayback';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface VocabularyViewProps {
   vocabulary: VocabularyEntry[];
@@ -94,20 +96,29 @@ export function VocabularyView({
   const [posFilter, setPosFilter] = useState<string>('all');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(15);
+  const [sortBy, setSortBy] = useState<'headword' | 'english' | 'pos' | 'default'>('default');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingWord, setEditingWord] = useState<VocabularyEntry | null>(null);
+  const [initialFormSnapshot, setInitialFormSnapshot] = useState('');
   const [deletingWord, setDeletingWord] = useState<VocabularyEntry | null>(null);
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [speakingKey, setSpeakingKey] = useState<string | null>(null);
   const [pendingAudioPath, setPendingAudioPath] = useState('');
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const { playingId: speakingKey, playAudio } = useAudioPlayback();
 
   const [flutterModalOpen, setFlutterModalOpen] = useState(false);
   const [copiedFlutter, setCopiedFlutter] = useState(false);
+  const flutterModalRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap({
+    open: flutterModalOpen,
+    containerRef: flutterModalRef,
+    onEscape: () => setFlutterModalOpen(false),
+  });
 
   useEffect(() => {
     if (!search.trim()) {
@@ -246,15 +257,6 @@ ${entries}
   };
 
 
-  useEffect(() => {
-    return () => {
-      audioRef.current?.pause();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    };
-  }, []);
-
   const [formState, setFormState] = useState<VocabularyEntry>({
     wordId: '',
     mansakaWord: '',
@@ -268,6 +270,8 @@ ${entries}
     audioRecordings: [],
     notes: '',
   });
+
+  const isFormDirty = drawerOpen && JSON.stringify(formState) !== initialFormSnapshot;
 
   const basePartOfSpeechOptions = useMemo(
     () =>
@@ -295,9 +299,19 @@ ${entries}
     [vocabulary]
   );
 
+  const handleToggleSort = (field: 'headword' | 'english' | 'pos') => {
+    if (sortBy === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(field);
+      setSortDir('asc');
+    }
+    setCurrentPage(1);
+  };
+
   const filteredVocabulary = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
-    return vocabulary.filter((v) => {
+    const list = vocabulary.filter((v) => {
       if (posFilter !== 'all' && v.partOfSpeech !== posFilter) return false;
       if (!q) return true;
       const examples = getVocabularyExamples(v);
@@ -315,7 +329,25 @@ ${entries}
         v.wordId.toLowerCase().includes(q)
       );
     });
-  }, [vocabulary, debouncedSearch, posFilter]);
+
+    if (sortBy === 'default') return list;
+    const mult = sortDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      const valA =
+        sortBy === 'headword'
+          ? a.mansakaWord
+          : sortBy === 'english'
+            ? a.englishTranslation
+            : a.partOfSpeech;
+      const valB =
+        sortBy === 'headword'
+          ? b.mansakaWord
+          : sortBy === 'english'
+            ? b.englishTranslation
+            : b.partOfSpeech;
+      return valA.localeCompare(valB) * mult;
+    });
+  }, [vocabulary, debouncedSearch, posFilter, sortBy, sortDir]);
 
   const totalItems = filteredVocabulary.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
@@ -357,7 +389,7 @@ ${entries}
       nextNum += 1;
       nextWordId = `word_${String(nextNum).padStart(3, '0')}`;
     }
-    setFormState({
+    const initial: VocabularyEntry = {
       wordId: nextWordId,
       mansakaWord: '',
       englishTranslation: '',
@@ -369,7 +401,9 @@ ${entries}
       audioUrl: '',
       audioRecordings: [],
       notes: '',
-    });
+    };
+    setFormState(initial);
+    setInitialFormSnapshot(JSON.stringify(initial));
     setDrawerOpen(true);
   };
 
@@ -382,7 +416,7 @@ ${entries}
       normalizeVocabularyAudioRefs(entry.audioRecordings, entry.audioUrl),
       entry.audioUrl
     );
-    setFormState({
+    const initial: VocabularyEntry = {
       ...entry,
       examples:
         existingExamples.length > 0
@@ -391,66 +425,22 @@ ${entries}
       audioUrl: syncedAudio.audioUrl,
       audioRecordings: syncedAudio.audioRecordings,
       notes: entry.notes ?? '',
-    });
+    };
+    setFormState(initial);
+    setInitialFormSnapshot(JSON.stringify(initial));
     setDrawerOpen(true);
   };
 
   const handlePlayAudio = (entry: VocabularyEntry, overridePath?: string) => {
     const rawTarget = (overridePath ?? entry.audioUrl).trim();
     const activeKey = `${entry.wordId}::${rawTarget}`;
-    audioRef.current?.pause();
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-
-    const speakFallback = () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        const utterance = new SpeechSynthesisUtterance(entry.mansakaWord);
-        utterance.rate = 0.85;
-        utterance.onend = () => setSpeakingKey(null);
-        utterance.onerror = () => setSpeakingKey(null);
-        setSpeakingKey(activeKey);
-        window.speechSynthesis.speak(utterance);
-      }
-    };
-
-    const path = resolveSupabaseAudioUrl(rawTarget);
-    if (!path) {
-      speakFallback();
-      return;
-    }
-
-    if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('/')) {
-      const audio = new Audio(path);
-      audioRef.current = audio;
-      setSpeakingKey(activeKey);
-      audio.onended = () => setSpeakingKey(null);
-      audio.onerror = () => {
-        setSpeakingKey(null);
-        speakFallback();
-      };
-      void audio.play().catch(() => {
-        setSpeakingKey(null);
-        speakFallback();
-      });
-    } else {
-      speakFallback();
-    }
+    playAudio(rawTarget, entry.mansakaWord, activeKey);
   };
 
   const handlePreviewPath = (rawPath: string) => {
     const clean = rawPath.trim();
     if (!clean) return;
-    const key = `preview::${clean}`;
-    audioRef.current?.pause();
-    const resolved = resolveSupabaseAudioUrl(clean);
-    if (!resolved) return;
-    const audio = new Audio(resolved);
-    audioRef.current = audio;
-    setSpeakingKey(key);
-    audio.onended = () => setSpeakingKey(null);
-    audio.onerror = () => setSpeakingKey(null);
-    void audio.play().catch(() => setSpeakingKey(null));
+    playAudio(clean, '', `preview::${clean}`);
   };
 
   const handleAddRecordingToForm = (makePrimary = false) => {
@@ -711,9 +701,36 @@ ${entries}
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
-                <th className="px-4 py-3">Headword (Mansaka)</th>
-                <th className="px-4 py-3">Translation (English)</th>
-                <th className="px-4 py-3">Part of Speech</th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('headword')}
+                    className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                  >
+                    <span>Headword (Mansaka)</span>
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('english')}
+                    className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                  >
+                    <span>Translation (English)</span>
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('pos')}
+                    className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                  >
+                    <span>Part of Speech</span>
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </th>
                 <th className="px-4 py-3">Example Usage</th>
                 <th className="px-4 py-3">Audio</th>
                 {!readOnly && <th className="px-4 py-3 text-right">Actions</th>}
@@ -1009,6 +1026,7 @@ ${entries}
         }
         subtitle={editingWord ? `ID: ${editingWord.wordId}` : 'New Dictionary Entry'}
         copyId={editingWord?.wordId}
+        hasUnsavedChanges={isFormDirty}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -1441,12 +1459,27 @@ ${entries}
       />
 
       {flutterModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-forest-950/60 p-4 backdrop-blur-xs">
-          <div className="brand-card w-full max-w-3xl space-y-4 p-6 shadow-2xl bg-cream-surface">
-            <div className="flex items-center justify-between border-b border-cream-border pb-3">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/60 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="flutter-dart-export-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setFlutterModalOpen(false);
+          }}
+        >
+          <div
+            ref={flutterModalRef}
+            tabIndex={-1}
+            className="brand-modal w-full max-w-3xl space-y-4 p-6 shadow-2xl bg-cream-surface outline-none"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-cream-border pb-3">
               <div>
-                <h3 className="font-display text-base font-bold text-cream-text flex items-center gap-2">
-                  <Code className="h-5 w-5 text-forest-600" />
+                <h3
+                  id="flutter-dart-export-title"
+                  className="font-display text-base font-bold text-cream-text flex items-center gap-2"
+                >
+                  <Code className="h-5 w-5 text-forest-600 dark:text-gold-400" aria-hidden="true" />
                   <span>Export Flutter Code (Dart)</span>
                 </h3>
                 <p className="text-xs text-cream-text2">
@@ -1456,9 +1489,10 @@ ${entries}
               <button
                 type="button"
                 onClick={() => setFlutterModalOpen(false)}
-                className="rounded-full p-1 text-cream-text2 hover:bg-cream-tint hover:text-cream-text"
+                aria-label="Close Flutter code export modal"
+                className="rounded-full p-1.5 text-cream-text2 hover:bg-cream-tint hover:text-cream-text"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
@@ -1468,22 +1502,22 @@ ${entries}
               </pre>
             </div>
 
-            <div className="flex items-center justify-between border-t border-cream-border pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-cream-border pt-4">
               <span className="text-xs font-semibold text-cream-text2">
                 Ready to paste into your Flutter app (lib/models/vocabulary_entry.dart).
               </span>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={handleDownloadFlutter}
-                  className="brand-btn-secondary px-4 py-2 text-xs"
+                  className="brand-btn-secondary whitespace-nowrap px-4 py-2 text-xs"
                 >
                   Download .dart File
                 </button>
                 <button
                   type="button"
                   onClick={handleCopyFlutter}
-                  className="brand-btn-primary px-4 py-2 text-xs"
+                  className="brand-btn-primary whitespace-nowrap px-4 py-2 text-xs"
                 >
                   {copiedFlutter ? 'Copied to Clipboard!' : 'Copy Code'}
                 </button>

@@ -24,6 +24,9 @@ interface UnitsViewProps {
   readOnly?: boolean;
   onCreate: (unit: LearningUnit) => Promise<void>;
   onUpdate: (unitId: string, patch: Partial<LearningUnit>) => Promise<void>;
+  onBatchUpdate?: (
+    updates: Array<{ id: string; patch: Partial<LearningUnit> }>
+  ) => Promise<void>;
   onDelete: (unitId: string) => Promise<void>;
   onOpenUnitLessons: (unitId: string) => void;
   onDeleteAll?: () => Promise<number>;
@@ -31,6 +34,7 @@ interface UnitsViewProps {
     units: LearningUnit[],
     mode: 'skipExisting' | 'overwriteExisting'
   ) => Promise<BulkUnitsImportResult>;
+  onNotify?: (message: string) => void;
 }
 
 export function UnitsView({
@@ -40,10 +44,12 @@ export function UnitsView({
   readOnly = false,
   onCreate,
   onUpdate,
+  onBatchUpdate,
   onDelete,
   onOpenUnitLessons,
   onDeleteAll,
   onImportUnits,
+  onNotify,
 }: UnitsViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
@@ -51,11 +57,14 @@ export function UnitsView({
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [importUnitsModalOpen, setImportUnitsModalOpen] = useState(false);
   const [editingUnit, setEditingUnit] = useState<LearningUnit | null>(null);
+  const [initialFormSnapshot, setInitialFormSnapshot] = useState<string>('');
   const [deletingUnit, setDeletingUnit] = useState<LearningUnit | null>(null);
   const [saving, setSaving] = useState(false);
+  const [togglingUnitId, setTogglingUnitId] = useState<string | null>(null);
   const [reorderingUnitId, setReorderingUnitId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [formState, setFormState] = useState<LearningUnit>({
     unitId: '',
@@ -65,6 +74,8 @@ export function UnitsView({
     category: '',
     isUnlocked: true,
   });
+
+  const isFormDirty = drawerOpen && JSON.stringify(formState) !== initialFormSnapshot;
 
   const sortedUnits = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -101,31 +112,42 @@ export function UnitsView({
   const openCreate = () => {
     const nextNum =
       units.length > 0 ? Math.max(...units.map((u) => u.unitNumber)) + 1 : 1;
-    setEditingUnit(null);
-    setFormError(null);
-    setFormState({
+    const initial: LearningUnit = {
       unitId: `unit_${String(nextNum).padStart(2, '0')}`,
       unitNumber: nextNum,
       title: '',
       description: '',
       category: 'Foundations',
       isUnlocked: true,
-    });
+    };
+    setEditingUnit(null);
+    setFormError(null);
+    setFormState(initial);
+    setInitialFormSnapshot(JSON.stringify(initial));
     setDrawerOpen(true);
   };
 
   const openEdit = (unit: LearningUnit) => {
+    const initial = { ...unit };
     setEditingUnit(unit);
     setFormError(null);
-    setFormState({ ...unit });
+    setFormState(initial);
+    setInitialFormSnapshot(JSON.stringify(initial));
     setDrawerOpen(true);
   };
 
   const handleToggleLock = async (unit: LearningUnit) => {
+    setActionError(null);
+    setTogglingUnitId(unit.unitId);
     try {
       await onUpdate(unit.unitId, { isUnlocked: !unit.isUnlocked });
-    } catch {
-      // Error surfaced via parent alert banner
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to update unit lock status.';
+      setActionError(msg);
+      onNotify?.(msg);
+    } finally {
+      setTogglingUnitId(null);
     }
   };
 
@@ -143,17 +165,25 @@ export function UnitsView({
           ? currentNum + 1
           : Math.max(1, currentNum - 1)
         : neighbor.unitNumber;
+    const swappedCurrent = neighborNum;
+    const swappedNeighbor = neighborNum === currentNum ? index + 1 : currentNum;
 
+    setActionError(null);
     setReorderingUnitId(current.unitId);
     try {
-      await Promise.all([
-        onUpdate(current.unitId, { unitNumber: neighborNum }),
-        onUpdate(neighbor.unitId, {
-          unitNumber: neighborNum === currentNum ? index + 1 : currentNum,
-        }),
-      ]);
-    } catch {
-      // Error surfaced via parent alert banner
+      if (onBatchUpdate) {
+        await onBatchUpdate([
+          { id: current.unitId, patch: { unitNumber: swappedCurrent } },
+          { id: neighbor.unitId, patch: { unitNumber: swappedNeighbor } },
+        ]);
+      } else {
+        await onUpdate(current.unitId, { unitNumber: swappedCurrent });
+        await onUpdate(neighbor.unitId, { unitNumber: swappedNeighbor });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reorder learning units.';
+      setActionError(msg);
+      onNotify?.(msg);
     } finally {
       setReorderingUnitId(null);
     }
@@ -282,6 +312,28 @@ export function UnitsView({
         )}
       </div>
 
+      {actionError && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-4 py-3 text-sm font-medium text-semantic-red-dark"
+          role="alert"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-xs font-bold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {!readOnly && units.length > 1 && !canReorder && (
+        <p className="text-xs font-medium text-cream-text2">
+          Clear search and set status filter to <span className="font-bold">All</span> to reorder units.
+        </p>
+      )}
+
       {sortedUnits.length === 0 ? (
         <div className="brand-card px-6 py-12 text-center">
           <p className="text-sm text-cream-text2">
@@ -351,10 +403,15 @@ export function UnitsView({
                     {!readOnly && (
                       <button
                         type="button"
-                        onClick={() => handleToggleLock(unit)}
-                        className="brand-btn-secondary whitespace-nowrap px-3 py-1.5 text-xs"
+                        onClick={() => void handleToggleLock(unit)}
+                        disabled={togglingUnitId === unit.unitId}
+                        className="brand-btn-secondary whitespace-nowrap px-3 py-1.5 text-xs disabled:opacity-50"
                       >
-                        {unit.isUnlocked ? 'Lock Unit' : 'Unlock Unit'}
+                        {togglingUnitId === unit.unitId
+                          ? 'Updating...'
+                          : unit.isUnlocked
+                            ? 'Lock Unit'
+                            : 'Unlock Unit'}
                       </button>
                     )}
                     <button
@@ -424,6 +481,7 @@ export function UnitsView({
           editingUnit ? `ID: ${editingUnit.unitId}` : 'New Curriculum Unit'
         }
         copyId={editingUnit?.unitId}
+        hasUnsavedChanges={isFormDirty}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">

@@ -14,6 +14,7 @@ import {
 } from 'firebase/auth';
 import { Database, MailCheck, ShieldAlert, X } from 'lucide-react';
 import { AuthActionView, type PendingAuthAction } from './components/AuthActionView';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ForcePasswordChangeView } from './components/ForcePasswordChangeView';
 import { Sidebar } from './components/Sidebar';
@@ -59,6 +60,12 @@ const OverviewView = lazy(() =>
 const SentimentDashboardView = lazy(() =>
   import('./components/SentimentDashboardView').then((m) => ({ default: m.SentimentDashboardView }))
 );
+const SentimentOverviewView = lazy(() =>
+  import('./components/SentimentOverviewView').then((m) => ({ default: m.SentimentOverviewView }))
+);
+const SentimentCommunityView = lazy(() =>
+  import('./components/SentimentCommunityView').then((m) => ({ default: m.SentimentCommunityView }))
+);
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
@@ -83,6 +90,7 @@ import {
 import { auth, googleProvider } from './lib/firebase';
 import { lookupLearnerByIdentifier } from './lib/educatorLearnerHelpers';
 import {
+  batchUpdateFirestoreDocuments,
   bulkDeleteActivities,
   bulkDeleteLessons,
   bulkDeleteUnits,
@@ -202,8 +210,20 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     subtitle: 'Configure the Mansaka pronunciation algorithm, sentiment analysis model, and Apify scraper integration.',
   },
   sentiment_dashboard: {
-    title: 'Sentiment Dashboard & Dictionaries',
-    subtitle: 'Real-time learner sentiment logs, metrics, and remote classification keywords.',
+    title: 'Sentiment Overview',
+    subtitle: 'High-level sentiment metrics, classification trends, and real-time simulator.',
+  },
+  sentiment_logs: {
+    title: 'Sentiment Live Logs',
+    subtitle: 'Comprehensive real-time learner sentiment log stream with advanced filters and CSV export.',
+  },
+  sentiment_keywords: {
+    title: 'Bulk Keywords & Datasets',
+    subtitle: 'Curate positive, negative, and neutral keyword dictionaries for sentiment classification.',
+  },
+  sentiment_benchmarks: {
+    title: 'Benchmarks & Community Feed',
+    subtitle: 'Evaluate sentiment classification models against benchmark datasets and monitor Apify Facebook feeds.',
   },
   audit_logs: {
     title: 'Audit Log',
@@ -215,6 +235,9 @@ const EDUCATOR_RESTRICTED_SECTIONS = new Set<NavSection>([
   'users',
   'system_settings',
   'sentiment_dashboard',
+  'sentiment_logs',
+  'sentiment_keywords',
+  'sentiment_benchmarks',
   'audit_logs',
 ]);
 
@@ -292,16 +315,46 @@ const VALID_NAV_SECTIONS = new Set<NavSection>([
   'classrooms',
   'system_settings',
   'sentiment_dashboard',
+  'sentiment_logs',
+  'sentiment_keywords',
+  'sentiment_benchmarks',
   'audit_logs',
 ]);
 
-function parseSectionFromHash(): NavSection {
-  if (typeof window === 'undefined') return 'overview';
-  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim() as NavSection;
-  return VALID_NAV_SECTIONS.has(raw) ? raw : 'overview';
+function parseRouteFromHash(): { section: NavSection; filterId?: string } {
+  if (typeof window === 'undefined') return { section: 'overview' };
+  const rawHash = window.location.hash.replace(/^#\/?/, '');
+  const [sectionRaw, queryRaw] = rawHash.split('?');
+  const cleanSection = (sectionRaw ?? '').trim() as NavSection;
+  const section = VALID_NAV_SECTIONS.has(cleanSection) ? cleanSection : 'overview';
+  const params = new URLSearchParams(queryRaw ?? '');
+  const filterId =
+    section === 'lessons'
+      ? params.get('unit') ?? undefined
+      : section === 'learning_activities'
+        ? params.get('lesson') ?? undefined
+        : section === 'analytics_dashboard'
+          ? params.get('focus') ?? undefined
+          : undefined;
+  return { section, filterId: filterId?.trim() || undefined };
+}
+
+function buildRouteHash(section: NavSection, filterId?: string): string {
+  const cleanFilter = filterId?.trim();
+  if (section === 'lessons' && cleanFilter && cleanFilter !== 'all') {
+    return `#/${section}?unit=${encodeURIComponent(cleanFilter)}`;
+  }
+  if (section === 'learning_activities' && cleanFilter && cleanFilter !== 'all') {
+    return `#/${section}?lesson=${encodeURIComponent(cleanFilter)}`;
+  }
+  if (section === 'analytics_dashboard' && cleanFilter) {
+    return `#/${section}?focus=${encodeURIComponent(cleanFilter)}`;
+  }
+  return `#/${section}`;
 }
 
 export default function App() {
+  const initialRoute = useMemo(() => parseRouteFromHash(), []);
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [adminRole, setAdminRole] = useState<AdminRole>('learner');
@@ -316,10 +369,23 @@ export default function App() {
   const [permissionBlocked, setPermissionBlocked] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
-  const [activeSection, setActiveSection] = useState<NavSection>(() => parseSectionFromHash());
-  const [unitFilterForLessons, setUnitFilterForLessons] = useState<string>('all');
-  const [lessonFilterForActivities, setLessonFilterForActivities] = useState<string>('all');
-  const [analyticsFocusUserId, setAnalyticsFocusUserId] = useState<string | undefined>(undefined);
+  const [activeSection, setActiveSection] = useState<NavSection>(initialRoute.section);
+  const [unitFilterForLessons, setUnitFilterForLessons] = useState<string>(
+    initialRoute.section === 'lessons' && initialRoute.filterId ? initialRoute.filterId : 'all'
+  );
+  const [lessonFilterForActivities, setLessonFilterForActivities] = useState<string>(
+    initialRoute.section === 'learning_activities' && initialRoute.filterId
+      ? initialRoute.filterId
+      : 'all'
+  );
+  const [analyticsFocusUserId, setAnalyticsFocusUserId] = useState<string | undefined>(
+    initialRoute.section === 'analytics_dashboard' ? initialRoute.filterId : undefined
+  );
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [pendingNavConfirm, setPendingNavConfirm] = useState<{
+    section: NavSection;
+    filterId?: string;
+  } | null>(null);
   const [portabilityOpen, setPortabilityOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
@@ -628,13 +694,20 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleHashNavigation = () => {
-      const next = parseSectionFromHash();
-      if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(next)) {
+      const next = parseRouteFromHash();
+      if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(next.section)) {
         setActiveSection('overview');
         window.history.replaceState(null, '', '#/overview');
         return;
       }
-      setActiveSection(next);
+      if (next.section === 'lessons') {
+        setUnitFilterForLessons(next.filterId ?? 'all');
+      } else if (next.section === 'learning_activities') {
+        setLessonFilterForActivities(next.filterId ?? 'all');
+      } else if (next.section === 'analytics_dashboard') {
+        setAnalyticsFocusUserId(next.filterId);
+      }
+      setActiveSection(next.section);
     };
     window.addEventListener('hashchange', handleHashNavigation);
     window.addEventListener('popstate', handleHashNavigation);
@@ -1458,7 +1531,7 @@ export default function App() {
   const toNavSection = (collection: CollectionName): NavSection =>
     collection === 'user_progress' ? 'analytics_dashboard' : collection;
 
-  const handleNavigate = (section: NavSection, filterId?: string) => {
+  const commitNavigate = (section: NavSection, filterId?: string) => {
     const resolvedSection: NavSection =
       (section as string) === 'user_progress' ? 'analytics_dashboard' : section;
     if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(resolvedSection)) {
@@ -1477,11 +1550,25 @@ export default function App() {
     }
     setActiveSection(resolvedSection);
     if (typeof window !== 'undefined') {
-      const targetHash = `#/${resolvedSection}`;
+      const targetHash = buildRouteHash(resolvedSection, filterId);
       if (window.location.hash !== targetHash) {
         window.history.pushState(null, '', targetHash);
       }
     }
+  };
+
+  const handleNavigate = (section: NavSection, filterId?: string) => {
+    const resolvedSection: NavSection =
+      (section as string) === 'user_progress' ? 'analytics_dashboard' : section;
+    if (
+      activeSection === 'system_settings' &&
+      settingsDirty &&
+      resolvedSection !== 'system_settings'
+    ) {
+      setPendingNavConfirm({ section: resolvedSection, filterId });
+      return;
+    }
+    commitNavigate(resolvedSection, filterId);
   };
 
   const handleLookupLearner = useCallback(
@@ -1580,6 +1667,30 @@ export default function App() {
         details: { changedFields: Object.keys(patch as Record<string, unknown>) },
       });
       showToast(`${label} updated.`);
+    } catch (err) {
+      const parsed = parseErrorMessage(err);
+      throw new Error(parsed.message);
+    }
+  };
+
+  const handleBatchUpdate = async <K extends CollectionName>(
+    collection: K,
+    updates: Array<{ id: string; patch: Partial<LumadDatabase[K][number]> }>,
+    label: string
+  ) => {
+    try {
+      await batchUpdateFirestoreDocuments(collection, updates);
+      logAdminEvent({
+        action: 'update',
+        collection,
+        targetId: updates.map((u) => u.id).join(','),
+        summary: `Reordered ${label} (${updates.length} items)`,
+        notificationTitle: `${label} reordered`,
+        notificationMessage: `Updated ordering for ${updates.length} ${label.toLowerCase()} items.`,
+        category: 'curriculum',
+        targetSection: toNavSection(collection),
+      });
+      showToast(`${label} order updated.`);
     } catch (err) {
       const parsed = parseErrorMessage(err);
       throw new Error(parsed.message);
@@ -2224,6 +2335,17 @@ export default function App() {
       ? 'My Classrooms'
       : meta.title;
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const roleSuffix =
+      currentUser && adminRole !== 'learner'
+        ? activeRole === 'educator'
+          ? 'Lumad Lingua Educator'
+          : 'Lumad Lingua Admin'
+        : 'Lumad Lingua Portal';
+    document.title = currentUser && db ? `${sectionTitle} — ${roleSuffix}` : roleSuffix;
+  }, [sectionTitle, activeRole, adminRole, currentUser, db]);
+
   const sectionSubtitle =
     activeSection === 'overview' && isEducatorView
       ? 'Classroom cohorts, student mastery tracking, and read-only Mansaka curriculum reference.'
@@ -2847,10 +2969,14 @@ export default function App() {
                     onUpdate={(id, patch) =>
                       handleUpdate('learning_units', id, patch, 'Learning unit')
                     }
+                    onBatchUpdate={(updates) =>
+                      handleBatchUpdate('learning_units', updates, 'Learning unit')
+                    }
                     onDelete={(id) => handleDelete('learning_units', id, 'Learning unit')}
                     onOpenUnitLessons={(unitId) => handleNavigate('lessons', unitId)}
                     onDeleteAll={handleBulkDeleteUnits}
                     onImportUnits={handleBulkImportUnits}
+                    onNotify={showToast}
                   />
                 )}
 
@@ -2864,6 +2990,9 @@ export default function App() {
                     readOnly={isEducatorView}
                     onCreate={(lesson: Lesson) => handleCreate('lessons', lesson, 'Lesson')}
                     onUpdate={(id, patch) => handleUpdate('lessons', id, patch, 'Lesson')}
+                    onBatchUpdate={(updates) =>
+                      handleBatchUpdate('lessons', updates, 'Lesson')
+                    }
                     onDelete={(id) => handleDelete('lessons', id, 'Lesson')}
                     onOpenLessonActivities={(lessonId) =>
                       handleNavigate('learning_activities', lessonId)
@@ -2889,11 +3018,15 @@ export default function App() {
                     onUpdate={(id, patch) =>
                       handleUpdate('learning_activities', id, patch, 'Learning activity')
                     }
+                    onBatchUpdate={(updates) =>
+                      handleBatchUpdate('learning_activities', updates, 'Learning activity')
+                    }
                     onDelete={(id) =>
                       handleDelete('learning_activities', id, 'Learning activity')
                     }
                     onBulkImport={handleBulkImportActivities}
                     onDeleteAll={handleBulkDeleteActivities}
+                    onNotify={showToast}
                   />
                 )}
 
@@ -3004,6 +3137,7 @@ export default function App() {
                   <SettingsView
                     settings={appSettings}
                     onSave={handleSaveSettings}
+                    onDirtyChange={setSettingsDirty}
                     onAuditTokenEvent={(evt) =>
                       logAdminEvent({
                         action: 'settings_update',
@@ -3021,7 +3155,32 @@ export default function App() {
                 )}
 
                 {activeSection === 'sentiment_dashboard' && activeRole === 'admin' && (
-                  <SentimentDashboardView
+                  <SentimentOverviewView
+                    sentimentModel={appSettings.sentimentAnalysisModel}
+                    logs={[]}
+                    datasets={[]}
+                    onAuditEvent={(evt) =>
+                      logAdminEvent({
+                        action: 'sentiment_action',
+                        collection: 'sentiment_analysis',
+                        targetId: evt.targetId,
+                        summary: evt.summary,
+                        notificationTitle:
+                          evt.status === 'failed'
+                            ? 'Sentiment analysis issue'
+                            : 'Sentiment analysis updated',
+                        notificationMessage: evt.summary,
+                        category: 'sentiment',
+                        targetSection: 'sentiment_dashboard',
+                        status: evt.status ?? 'success',
+                        details: evt.details,
+                      })
+                    }
+                  />
+                )}
+
+                {activeSection === 'sentiment_logs' && activeRole === 'admin' && (
+                  <SentimentCommunityView
                     apifyEnabled={appSettings.apifyEnabled}
                     sentimentModel={appSettings.sentimentAnalysisModel}
                     onOpenSettings={() => handleNavigate('system_settings')}
@@ -3037,7 +3196,7 @@ export default function App() {
                             : 'Sentiment analysis updated',
                         notificationMessage: evt.summary,
                         category: 'sentiment',
-                        targetSection: 'sentiment_dashboard',
+                        targetSection: 'sentiment_logs',
                         status: evt.status ?? 'success',
                         details: evt.details,
                       })
@@ -3122,6 +3281,22 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingNavConfirm)}
+        title="Discard unsaved settings?"
+        description="You have unsaved changes in System Settings. Leaving this screen will discard those pending changes."
+        confirmLabel="Leave Without Saving"
+        onConfirm={() => {
+          const target = pendingNavConfirm;
+          setPendingNavConfirm(null);
+          setSettingsDirty(false);
+          if (target) {
+            commitNavigate(target.section, target.filterId);
+          }
+        }}
+        onCancel={() => setPendingNavConfirm(null)}
+      />
 
       {toast && (
         <div

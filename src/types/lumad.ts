@@ -61,6 +61,7 @@ export interface Lesson {
 export interface LearningActivity {
   activityId: string;
   lessonId: string;
+  activityOrder?: number;
   type: ActivityType;
   questionText: string;
   options: string[];
@@ -190,6 +191,9 @@ export type NavSection =
   | 'classrooms'
   | 'system_settings'
   | 'sentiment_dashboard'
+  | 'sentiment_logs'
+  | 'sentiment_keywords'
+  | 'sentiment_benchmarks'
   | 'audit_logs';
 
 export type AdminRole = 'admin' | 'educator' | 'learner';

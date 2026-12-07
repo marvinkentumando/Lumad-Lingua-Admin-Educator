@@ -29,8 +29,10 @@ import type {
 } from '../types/lumad';
 import { buildLessonFlashcardsCsvTemplate, parseFlashcardsCsv } from '../lib/csvFlashcards';
 import { deriveAutoFlashcards } from '../lib/lessonFlashcards';
-import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
+import { useAudioPlayback } from '../lib/useAudioPlayback';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import { AudioAssetSelect } from './AudioAssetSelect';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface LessonFlashcardsModalProps {
   open: boolean;
@@ -91,48 +93,46 @@ export function LessonFlashcardsModal({
   const [formError, setFormError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [playingId, setPlayingId] = useState<string | null>(null);
   const [dictLimit, setDictLimit] = useState(60);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const fallbackTimerRef = useRef<number | null>(null);
+  const [initialCardsSnapshot, setInitialCardsSnapshot] = useState('[]');
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
   const initializedLessonIdRef = useRef<string | null>(null);
+  const { playingId, playAudio, stopAudio } = useAudioPlayback();
 
-  useEffect(() => {
-    return () => {
-      if (fallbackTimerRef.current !== null) {
-        window.clearTimeout(fallbackTimerRef.current);
-        fallbackTimerRef.current = null;
-      }
-      audioRef.current?.pause();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    };
-  }, []);
+  const isDirty = open && JSON.stringify(cards) !== initialCardsSnapshot;
+
+  const requestClose = () => {
+    if (saving) return;
+    if (isDirty) {
+      setDiscardConfirmOpen(true);
+      return;
+    }
+    onClose();
+  };
+
+  useFocusTrap({
+    open: Boolean(open && lesson) && !discardConfirmOpen,
+    containerRef: modalRef,
+    onEscape: requestClose,
+  });
 
   useEffect(() => {
     if (!open || !lesson) {
       initializedLessonIdRef.current = null;
-      if (fallbackTimerRef.current !== null) {
-        window.clearTimeout(fallbackTimerRef.current);
-        fallbackTimerRef.current = null;
-      }
-      audioRef.current?.pause();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-      setPlayingId(null);
+      stopAudio();
+      setDiscardConfirmOpen(false);
       return;
     }
     if (initializedLessonIdRef.current === lesson.lessonId) {
       return;
     }
     initializedLessonIdRef.current = lesson.lessonId;
-    setCards(
-      Array.isArray(lesson.flashcards)
-        ? lesson.flashcards.map((c) => ({ ...c }))
-        : []
-    );
+    const initialCards = Array.isArray(lesson.flashcards)
+      ? lesson.flashcards.map((c) => ({ ...c }))
+      : [];
+    setCards(initialCards);
+    setInitialCardsSnapshot(JSON.stringify(initialCards));
     setEditingCardId(null);
     setDraft(createEmptyCard());
     setRightTab('editor');
@@ -145,18 +145,8 @@ export function LessonFlashcardsModal({
     setImportStatus(null);
     setFormError(null);
     setSaveError(null);
-  }, [open, lesson]);
-
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [open, saving, onClose]);
+    setDiscardConfirmOpen(false);
+  }, [open, lesson, stopAudio]);
 
   const lessonActivities = useMemo(() => {
     if (!lesson) return [];
@@ -204,43 +194,8 @@ export function LessonFlashcardsModal({
   if (!open || !lesson) return null;
 
   const playCardAudio = (audioPath?: string, fallbackText?: string, key?: string) => {
-    if (fallbackTimerRef.current !== null) {
-      window.clearTimeout(fallbackTimerRef.current);
-      fallbackTimerRef.current = null;
-    }
-    audioRef.current?.pause();
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-
     const activeKey = key ?? audioPath ?? fallbackText ?? 'audio';
-    setPlayingId(activeKey);
-
-    const speakFallback = () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window && fallbackText) {
-        const utterance = new SpeechSynthesisUtterance(fallbackText);
-        utterance.rate = 0.88;
-        utterance.onend = () => setPlayingId(null);
-        utterance.onerror = () => setPlayingId(null);
-        window.speechSynthesis.speak(utterance);
-      } else {
-        fallbackTimerRef.current = window.setTimeout(() => {
-          fallbackTimerRef.current = null;
-          setPlayingId(null);
-        }, 600);
-      }
-    };
-
-    const resolved = resolveSupabaseAudioUrl(audioPath ?? '');
-    if (resolved && (resolved.startsWith('http://') || resolved.startsWith('https://'))) {
-      const audio = new Audio(resolved);
-      audioRef.current = audio;
-      audio.onended = () => setPlayingId(null);
-      audio.onerror = () => speakFallback();
-      void audio.play().catch(() => speakFallback());
-    } else {
-      speakFallback();
-    }
+    playAudio(audioPath, fallbackText ?? '', activeKey);
   };
 
   const handleStartNewCard = () => {
@@ -475,21 +430,29 @@ export function LessonFlashcardsModal({
   };
 
   return (
+    <>
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/60 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="lesson-flashcards-editor-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) requestClose();
+      }}
     >
-      <div className="brand-modal flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden bg-cream-surface">
+      <div
+        ref={modalRef}
+        tabIndex={-1}
+        className="brand-modal flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden bg-cream-surface outline-none"
+      >
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-cream-border/70 px-6 py-4">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-gold-300 bg-gold-100 text-gold-800">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-gold-300 bg-gold-100 text-gold-800 dark:bg-gold-500/20 dark:text-gold-400">
               <Layers className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-bold text-forest-500">
+              <div className="text-xs font-bold text-forest-500 dark:text-gold-400">
                 {unit ? `Unit ${unit.unitNumber} · ` : ''}
                 Lesson #{lesson.lessonOrder} · {cards.length} flashcard{cards.length === 1 ? '' : 's'} in deck
               </div>
@@ -504,7 +467,7 @@ export function LessonFlashcardsModal({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={saving}
             className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-40"
             aria-label="Close flashcard editor"
@@ -536,7 +499,7 @@ export function LessonFlashcardsModal({
                       className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs text-forest-500"
                       title="Add flashcards auto-detected from lesson activities and dictionary"
                     >
-                      <Sparkles className="h-3.5 w-3.5 text-gold-700" aria-hidden="true" />
+                      <Sparkles className="h-3.5 w-3.5 text-gold-800 dark:text-gold-400" aria-hidden="true" />
                       <span>Auto-Detect ({autoDetectedCards.length})</span>
                     </button>
                   )}
@@ -667,9 +630,15 @@ export function LessonFlashcardsModal({
             {/* Right Column: Card Editor Form & Dictionary Picker */}
             <div className="lg:col-span-6">
               <div className="rounded-[20px] border border-cream-border bg-cream-bg/60 overflow-hidden">
-                <div className="flex border-b border-cream-border/70 bg-cream-tint/40">
+                <div
+                  role="tablist"
+                  aria-label="Flashcard editor tools"
+                  className="flex max-w-full overflow-x-auto border-b border-cream-border/70 bg-cream-tint/40"
+                >
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={rightTab === 'editor'}
                     onClick={() => setRightTab('editor')}
                     className={`flex-1 flex items-center justify-center gap-1.5 border-b-2 px-2.5 py-3 text-xs font-bold transition-colors whitespace-nowrap ${
                       rightTab === 'editor'
@@ -682,6 +651,8 @@ export function LessonFlashcardsModal({
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={rightTab === 'dictionary'}
                     onClick={() => setRightTab('dictionary')}
                     className={`flex-1 flex items-center justify-center gap-1.5 border-b-2 px-2.5 py-3 text-xs font-bold transition-colors whitespace-nowrap ${
                       rightTab === 'dictionary'
@@ -694,6 +665,8 @@ export function LessonFlashcardsModal({
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={rightTab === 'import'}
                     onClick={() => setRightTab('import')}
                     className={`flex-1 flex items-center justify-center gap-1.5 border-b-2 px-2.5 py-3 text-xs font-bold transition-colors whitespace-nowrap ${
                       rightTab === 'import'
@@ -706,6 +679,8 @@ export function LessonFlashcardsModal({
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={rightTab === 'preview'}
                     onClick={() => {
                       setPreviewIndex(0);
                       setPreviewFlipped(false);
@@ -1292,7 +1267,7 @@ export function LessonFlashcardsModal({
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               disabled={saving}
               className="brand-btn-secondary px-4 py-2 text-sm disabled:opacity-50"
             >
@@ -1310,5 +1285,19 @@ export function LessonFlashcardsModal({
         </div>
       </div>
     </div>
+
+    <ConfirmDialog
+      open={discardConfirmOpen}
+      title="Discard Unsaved Flashcard Changes?"
+      description="You have unsaved edits to this lesson's flashcard deck. Closing now will discard your changes."
+      confirmLabel="Discard Changes"
+      cancelLabel="Keep Editing"
+      onConfirm={() => {
+        setDiscardConfirmOpen(false);
+        onClose();
+      }}
+      onCancel={() => setDiscardConfirmOpen(false)}
+    />
+    </>
   );
 }

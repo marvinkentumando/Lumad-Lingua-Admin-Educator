@@ -62,6 +62,9 @@ import {
 import { classifyLanguage } from '../lib/mansakaClassifier';
 import { parseCsvMatrix } from '../lib/csvVocabulary';
 import { FeedCardSkeleton, TableRowsSkeleton } from './SkeletonLoaders';
+import { PaginationBar } from './PaginationBar';
+import { SentimentBulkKeywordModal } from './SentimentBulkKeywordModal';
+import { SentimentBenchmarkModal } from './SentimentBenchmarkModal';
 import {
   ResponsiveContainer,
   LineChart,
@@ -295,9 +298,28 @@ function parseFullDictionaryFile(rawText: string): ParsedFullDictionary | null {
   return null;
 }
 
+function useIsDarkMode(): boolean {
+  const [isDark, setIsDark] = useState(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const sync = () => setIsDark(root.classList.contains('dark'));
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
+
+  return isDark;
+}
+
 interface SentimentDashboardViewProps {
   apifyEnabled?: boolean;
   sentimentModel?: SentimentAnalysisModel;
+  initialTab?: 'logs' | 'metrics' | 'datasets' | 'simulator' | 'community_feed';
   onOpenSettings?: () => void;
   onAuditEvent?: (event: {
     summary: string;
@@ -307,13 +329,18 @@ interface SentimentDashboardViewProps {
   }) => void;
 }
 
+const LOGS_PAGE_SIZE = 25;
+const BENCHMARKS_PAGE_SIZE = 25;
+
 export function SentimentDashboardView({
   apifyEnabled = true,
   sentimentModel = 'ensemble',
+  initialTab = 'simulator',
   onOpenSettings,
   onAuditEvent,
 }: SentimentDashboardViewProps) {
-  const [activeTab, setActiveTab] = useState<'logs' | 'metrics' | 'datasets' | 'simulator' | 'community_feed'>('logs');
+  const isDark = useIsDarkMode();
+  const [activeTab, setActiveTab] = useState<'logs' | 'metrics' | 'datasets' | 'simulator' | 'community_feed'>(initialTab);
   const [logs, setLogs] = useState<SentimentLog[]>([]);
   const [datasets, setDatasets] = useState<SentimentDataset[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(true);
@@ -397,6 +424,26 @@ export function SentimentDashboardView({
   const [newBmDialect, setNewBmDialect] = useState<'Mansaka' | 'Mixed Mansaka'>('Mansaka');
   const [newBmTranslation, setNewBmTranslation] = useState('');
   const [newBmDomain, setNewBmDomain] = useState<'Community' | 'Cultural Heritage' | 'Education' | 'Everyday Life'>('Community');
+  const [logsPage, setLogsPage] = useState(1);
+  const [benchmarksPage, setBenchmarksPage] = useState(1);
+
+  const chartPalette = useMemo(
+    () => ({
+      grid: isDark ? '#2B422E' : '#E0CFA8',
+      axis: isDark ? '#A7C3AA' : '#536A56',
+      tooltipBg: isDark ? '#0E1B10' : '#FFFDF8',
+      tooltipBorder: isDark ? '#28462D' : '#E0CFA8',
+      tooltipText: isDark ? '#F4F9F4' : '#1A0E05',
+      positive: isDark ? '#4ADE80' : '#227B3B',
+      neutral: isDark ? '#FBBF24' : '#B88500',
+      negative: isDark ? '#F87171' : '#C42B2B',
+      ensemble: isDark ? '#54B368' : '#234c38',
+      naiveBayes: isDark ? '#FBBF24' : '#d97706',
+      svm: isDark ? '#60A5FA' : '#2563eb',
+      logistic: isDark ? '#C084FC' : '#7c3aed',
+    }),
+    [isDark]
+  );
 
   const pollTimerRef = useRef<number | null>(null);
   const successTimerRef = useRef<number | null>(null);
@@ -406,6 +453,14 @@ export function SentimentDashboardView({
   useEffect(() => {
     setEvalModel(sentimentModel);
   }, [sentimentModel]);
+
+  useEffect(() => {
+    setLogsPage(1);
+  }, [searchQuery, sentimentFilter, languageFilter, algorithmFilter, logSortBy]);
+
+  useEffect(() => {
+    setBenchmarksPage(1);
+  }, [evalDialectFilter, evalOutcomeFilter, evalSearchQuery, evalModel]);
 
   const showTempSuccess = (msg: string, durationMs = 4000) => {
     if (successTimerRef.current !== null) {
@@ -521,6 +576,16 @@ export function SentimentDashboardView({
       );
     });
   }, [activeTab, activeModelEval.predictions, evalOutcomeFilter, evalSearchQuery]);
+
+  const totalBenchmarkPages = Math.max(
+    1,
+    Math.ceil(displayedPredictions.length / BENCHMARKS_PAGE_SIZE)
+  );
+  const safeBenchmarksPage = Math.min(benchmarksPage, totalBenchmarkPages);
+  const paginatedPredictions = useMemo(() => {
+    const start = (safeBenchmarksPage - 1) * BENCHMARKS_PAGE_SIZE;
+    return displayedPredictions.slice(start, start + BENCHMARKS_PAGE_SIZE);
+  }, [displayedPredictions, safeBenchmarksPage]);
 
   const classifiedFacebookPosts = useMemo(() => {
     if (activeTab !== 'community_feed') return [];
@@ -1193,6 +1258,13 @@ export function SentimentDashboardView({
     });
   }, [logs, sentimentFilter, languageFilter, algorithmFilter, searchQuery, logSortBy]);
 
+  const totalLogPages = Math.max(1, Math.ceil(filteredLogs.length / LOGS_PAGE_SIZE));
+  const safeLogsPage = Math.min(logsPage, totalLogPages);
+  const paginatedLogs = useMemo(() => {
+    const start = (safeLogsPage - 1) * LOGS_PAGE_SIZE;
+    return filteredLogs.slice(start, start + LOGS_PAGE_SIZE);
+  }, [filteredLogs, safeLogsPage]);
+
   // Run sentiment simulator against active dataset (or current editor preview)
   const handleRunSimulator = async () => {
     if (!simText.trim()) return;
@@ -1773,11 +1845,17 @@ export function SentimentDashboardView({
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-1 rounded-[16px] border border-cream-border bg-cream-tint p-1">
+        <div
+          role="tablist"
+          aria-label="Sentiment dashboard sections"
+          className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-[16px] border border-cream-border bg-cream-tint p-1"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'logs'}
             onClick={() => setActiveTab('logs')}
-            className={`rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
               activeTab === 'logs'
                 ? 'bg-cream-surface text-cream-text shadow-xs'
                 : 'text-cream-text2 hover:text-cream-text'
@@ -1787,20 +1865,24 @@ export function SentimentDashboardView({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'metrics'}
             onClick={() => setActiveTab('metrics')}
-            className={`flex items-center gap-1.5 rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
+            className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
               activeTab === 'metrics'
                 ? 'bg-cream-surface text-cream-text shadow-xs'
                 : 'text-cream-text2 hover:text-cream-text'
             }`}
           >
-            <BarChart3 className="h-3.5 w-3.5 text-forest-700" />
+            <BarChart3 className="h-3.5 w-3.5 text-forest-700" aria-hidden="true" />
             <span>Model Evaluation &amp; Metrics</span>
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'simulator'}
             onClick={() => setActiveTab('simulator')}
-            className={`rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
               activeTab === 'simulator'
                 ? 'bg-cream-surface text-cream-text shadow-xs'
                 : 'text-cream-text2 hover:text-cream-text'
@@ -1810,8 +1892,10 @@ export function SentimentDashboardView({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'datasets'}
             onClick={() => setActiveTab('datasets')}
-            className={`rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
               activeTab === 'datasets'
                 ? 'bg-cream-surface text-cream-text shadow-xs'
                 : 'text-cream-text2 hover:text-cream-text'
@@ -1821,8 +1905,10 @@ export function SentimentDashboardView({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'community_feed'}
             onClick={() => setActiveTab('community_feed')}
-            className={`rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 rounded-[12px] px-4 py-2 text-xs font-bold transition-colors ${
               activeTab === 'community_feed'
                 ? 'bg-cream-surface text-cream-text shadow-xs'
                 : 'text-cream-text2 hover:text-cream-text'
@@ -1938,13 +2024,13 @@ export function SentimentDashboardView({
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-cream-text2">Total Analyzed</span>
             <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-forest-500/10 text-forest-700">
-              <Activity className="h-5 w-5" />
+              <Activity className="h-5 w-5" aria-hidden="true" />
             </div>
           </div>
           {loadingLogs ? (
             <div className="mt-3 h-9 w-20 animate-pulse rounded-lg bg-cream-tint" />
           ) : (
-            <p className="mt-3 font-display text-3xl font-extrabold text-cream-text">
+            <p className="mt-3 font-display text-3xl font-extrabold text-cream-text tabular-nums">
               {totalAnalyzed}
             </p>
           )}
@@ -1954,21 +2040,21 @@ export function SentimentDashboardView({
         <div className="brand-card p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-cream-text2">Avg Confidence</span>
-            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-gold-500/10 text-gold-700">
-              <BarChart2 className="h-5 w-5" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-gold-500/10 text-gold-800">
+              <BarChart2 className="h-5 w-5" aria-hidden="true" />
             </div>
           </div>
           {loadingLogs ? (
             <div className="mt-3 h-9 w-20 animate-pulse rounded-lg bg-cream-tint" />
           ) : (
-            <p className="mt-3 font-display text-3xl font-extrabold text-cream-text">
-              {avgConfidence}%
+            <p className="mt-3 font-display text-3xl font-extrabold text-cream-text tabular-nums">
+              {totalAnalyzed > 0 ? `${avgConfidence}%` : '—'}
             </p>
           )}
           <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-cream-border/50">
             <div
               className={`h-full rounded-full ${loadingLogs ? 'w-1/2 animate-pulse bg-cream-tint' : 'bg-gold-500'}`}
-              style={loadingLogs ? undefined : { width: `${avgConfidence}%` }}
+              style={loadingLogs ? undefined : { width: `${totalAnalyzed > 0 ? avgConfidence : 0}%` }}
             />
           </div>
         </div>
@@ -1976,52 +2062,58 @@ export function SentimentDashboardView({
         <div className="brand-card p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-cream-text2">Positive Sentiment</span>
-            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-semantic-green/10 text-semantic-green">
-              <Smile className="h-5 w-5" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-semantic-green/10 text-semantic-green-dark">
+              <Smile className="h-5 w-5" aria-hidden="true" />
             </div>
           </div>
           {loadingLogs ? (
             <div className="mt-3 h-9 w-20 animate-pulse rounded-lg bg-cream-tint" />
           ) : (
-            <p className="mt-3 font-display text-3xl font-extrabold text-semantic-green">
-              {positivePct}%
+            <p className="mt-3 font-display text-3xl font-extrabold text-semantic-green-dark tabular-nums">
+              {totalAnalyzed > 0 ? `${positivePct}%` : '—'}
             </p>
           )}
-          <p className="mt-1 text-xs text-cream-text2">{sentimentCounts.positive} positive texts</p>
+          <p className="mt-1 text-xs text-cream-text2 tabular-nums">
+            {totalAnalyzed > 0 ? `${sentimentCounts.positive} positive texts` : 'No logs recorded'}
+          </p>
         </div>
 
         <div className="brand-card p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-cream-text2">Negative Sentiment</span>
             <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-semantic-red/10 text-semantic-red-dark">
-              <Frown className="h-5 w-5" />
+              <Frown className="h-5 w-5" aria-hidden="true" />
             </div>
           </div>
           {loadingLogs ? (
             <div className="mt-3 h-9 w-20 animate-pulse rounded-lg bg-cream-tint" />
           ) : (
-            <p className="mt-3 font-display text-3xl font-extrabold text-semantic-red-dark">
-              {negativePct}%
+            <p className="mt-3 font-display text-3xl font-extrabold text-semantic-red-dark tabular-nums">
+              {totalAnalyzed > 0 ? `${negativePct}%` : '—'}
             </p>
           )}
-          <p className="mt-1 text-xs text-cream-text2">{sentimentCounts.negative} negative texts</p>
+          <p className="mt-1 text-xs text-cream-text2 tabular-nums">
+            {totalAnalyzed > 0 ? `${sentimentCounts.negative} negative texts` : 'No logs recorded'}
+          </p>
         </div>
 
         <div className="brand-card p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-cream-text2">Neutral Sentiment</span>
-            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-gold-500/10 text-gold-700">
-              <Meh className="h-5 w-5" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-gold-500/10 text-gold-800">
+              <Meh className="h-5 w-5" aria-hidden="true" />
             </div>
           </div>
           {loadingLogs ? (
             <div className="mt-3 h-9 w-20 animate-pulse rounded-lg bg-cream-tint" />
           ) : (
-            <p className="mt-3 font-display text-3xl font-extrabold text-gold-700">
-              {neutralPct}%
+            <p className="mt-3 font-display text-3xl font-extrabold text-gold-800 tabular-nums">
+              {totalAnalyzed > 0 ? `${neutralPct}%` : '—'}
             </p>
           )}
-          <p className="mt-1 text-xs text-cream-text2">{sentimentCounts.neutral} neutral texts</p>
+          <p className="mt-1 text-xs text-cream-text2 tabular-nums">
+            {totalAnalyzed > 0 ? `${sentimentCounts.neutral} neutral texts` : 'No logs recorded'}
+          </p>
         </div>
       </div>
 
@@ -2030,19 +2122,26 @@ export function SentimentDashboardView({
         <div className="flex items-center justify-between">
           <div>
             <h3 className="font-display text-base font-bold text-cream-text flex items-center gap-2">
-              <BarChart2 className="h-5 w-5 text-forest-700" />
+              <BarChart2 className="h-5 w-5 text-forest-700" aria-hidden="true" />
               <span>Community Sentiment Trends Over Time</span>
             </h3>
             <p className="text-xs text-cream-text2">
               Chronological tracking of positive, negative, and neutral sentiment polarity from sentiment logs.
             </p>
           </div>
-          <span className="text-xs font-bold font-mono text-cream-text2 bg-cream-tint px-2.5 py-1 rounded-[10px]">
+          <span className="text-xs font-bold font-mono text-cream-text2 bg-cream-tint px-2.5 py-1 rounded-[10px] tabular-nums">
             {trendData.length} timeline points
           </span>
         </div>
 
-        <div className="h-72 w-full pt-2">
+        <figure
+          role="img"
+          aria-label={`Community sentiment trend chart across ${trendData.length} dates: ${sentimentCounts.positive} positive, ${sentimentCounts.neutral} neutral, and ${sentimentCounts.negative} negative logs total.`}
+          className="h-72 w-full pt-2"
+        >
+          <figcaption className="sr-only">
+            Chronological line chart showing {sentimentCounts.positive} positive, {sentimentCounts.neutral} neutral, and {sentimentCounts.negative} negative logged entries across {trendData.length} dates.
+          </figcaption>
           {loadingLogs ? (
             <div className="h-full w-full animate-pulse rounded-[14px] bg-cream-tint/60" />
           ) : trendData.length === 0 ? (
@@ -2052,17 +2151,17 @@ export function SentimentDashboardView({
           ) : (
             <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 270 }}>
               <LineChart data={trendData} margin={{ top: 10, right: 20, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" opacity={0.4} />
-                <XAxis dataKey="date" stroke="#3D5A42" tick={{ fontSize: 11 }} />
-                <YAxis stroke="#3D5A42" tick={{ fontSize: 11 }} allowDecimals={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} opacity={0.5} />
+                <XAxis dataKey="date" stroke={chartPalette.axis} tick={{ fontSize: 11, fill: chartPalette.axis }} />
+                <YAxis stroke={chartPalette.axis} tick={{ fontSize: 11, fill: chartPalette.axis }} allowDecimals={false} />
                 <Tooltip
                   contentStyle={{
-                    backgroundColor: '#FAF7F0',
-                    borderColor: '#E0CFA8',
+                    backgroundColor: chartPalette.tooltipBg,
+                    borderColor: chartPalette.tooltipBorder,
                     borderRadius: '12px',
                     fontSize: '12px',
                     fontWeight: 700,
-                    color: '#1B3B2B',
+                    color: chartPalette.tooltipText,
                   }}
                 />
                 <Legend wrapperStyle={{ fontSize: '12px', fontWeight: 'bold' }} />
@@ -2070,33 +2169,33 @@ export function SentimentDashboardView({
                   type="monotone"
                   dataKey="positive"
                   name="Positive"
-                  stroke="#2E7D32"
+                  stroke={chartPalette.positive}
                   strokeWidth={3}
-                  dot={{ r: 4, fill: '#2E7D32' }}
+                  dot={{ r: 4, fill: chartPalette.positive }}
                   activeDot={{ r: 6 }}
                 />
                 <Line
                   type="monotone"
                   dataKey="neutral"
                   name="Neutral"
-                  stroke="#D4A373"
+                  stroke={chartPalette.neutral}
                   strokeWidth={3}
-                  dot={{ r: 4, fill: '#D4A373' }}
+                  dot={{ r: 4, fill: chartPalette.neutral }}
                   activeDot={{ r: 6 }}
                 />
                 <Line
                   type="monotone"
                   dataKey="negative"
                   name="Negative"
-                  stroke="#C62828"
+                  stroke={chartPalette.negative}
                   strokeWidth={3}
-                  dot={{ r: 4, fill: '#C62828' }}
+                  dot={{ r: 4, fill: chartPalette.negative }}
                   activeDot={{ r: 6 }}
                 />
               </LineChart>
             </ResponsiveContainer>
           )}
-        </div>
+        </figure>
       </div>
 
       {/* Tab 1: Live Logs */}
@@ -2105,12 +2204,13 @@ export function SentimentDashboardView({
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3 min-w-0 w-full sm:w-auto sm:flex-1 sm:min-w-[260px]">
               <div className="relative w-full sm:flex-1 sm:max-w-sm sm:min-w-[220px]">
-                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3" />
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cream-text3" aria-hidden="true" />
                 <input
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search sentiment text or sender..."
+                  aria-label="Search sentiment text or sender"
                   className="brand-input w-full py-2 pl-10 pr-3 text-sm"
                 />
               </div>
@@ -2118,6 +2218,7 @@ export function SentimentDashboardView({
               <select
                 value={sentimentFilter}
                 onChange={(e) => setSentimentFilter(e.target.value)}
+                aria-label="Filter by detected sentiment"
                 className="brand-input px-3.5 py-2 text-sm font-medium"
               >
                 <option value="all">All Sentiments ({logs.length})</option>
@@ -2129,6 +2230,7 @@ export function SentimentDashboardView({
               <select
                 value={languageFilter}
                 onChange={(e) => setLanguageFilter(e.target.value)}
+                aria-label="Filter by language classification"
                 className="brand-input px-3.5 py-2 text-sm font-medium"
               >
                 <option value="all">All Languages</option>
@@ -2216,14 +2318,14 @@ export function SentimentDashboardView({
                     </td>
                   </tr>
                 ) : (
-                  filteredLogs.map((log, index) => {
+                  paginatedLogs.map((log, index) => {
                     const sent = log.detectedSentiment;
                     const badgeClass =
                       sent === 'positive'
-                        ? 'bg-semantic-green/10 text-semantic-green border-semantic-green/30'
+                        ? 'bg-semantic-green/10 text-semantic-green-dark border-semantic-green/30'
                         : sent === 'negative'
                           ? 'bg-semantic-red/10 text-semantic-red-dark border-semantic-red/30'
-                          : 'bg-gold-500/10 text-gold-700 border-gold-500/30';
+                          : 'bg-gold-500/10 text-gold-800 border-gold-500/30';
                     return (
                       <tr key={log.id ?? index} className="hover:bg-cream-tint/40 transition-colors">
                         <td className="max-w-xs px-4 py-3.5 font-medium text-cream-text truncate" title={log.text ?? log.inputText}>
@@ -2235,7 +2337,7 @@ export function SentimentDashboardView({
                             {sent}
                           </span>
                         </td>
-                        <td className="px-4 py-3.5 text-right font-mono text-xs font-bold text-cream-text">
+                        <td className="px-4 py-3.5 text-right font-mono text-xs font-bold text-cream-text tabular-nums">
                           {Math.round((log.confidenceScore ?? 0) * 100)}%
                         </td>
                         <td className="px-4 py-3.5 text-xs font-semibold">
@@ -2257,7 +2359,7 @@ export function SentimentDashboardView({
                         <td className="px-4 py-3.5 text-xs text-cream-text2 truncate max-w-[120px]" title={log.userEmail}>
                           {log.userEmail}
                         </td>
-                        <td className="px-4 py-3.5 text-right font-mono text-xs text-cream-text3 whitespace-nowrap">
+                        <td className="px-4 py-3.5 text-right font-mono text-xs text-cream-text3 whitespace-nowrap tabular-nums">
                           {log.createdAt ? new Date(log.createdAt).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Just now'}
                         </td>
                       </tr>
@@ -2267,6 +2369,15 @@ export function SentimentDashboardView({
               </tbody>
             </table>
           </div>
+
+          <PaginationBar
+            currentPage={safeLogsPage}
+            totalPages={totalLogPages}
+            totalItems={filteredLogs.length}
+            pageSize={LOGS_PAGE_SIZE}
+            itemLabel="logs"
+            onPageChange={setLogsPage}
+          />
         </div>
       )}
 
@@ -2537,19 +2648,31 @@ export function SentimentDashboardView({
                 </div>
               </div>
 
-              <div className="h-[270px] w-full pt-2">
+              <figure
+                role="img"
+                aria-label={`Multi-model benchmark bar chart comparing Ensemble, Naive Bayes, SVM, and Logistic Regression across Accuracy, Precision, Recall, Macro F1, and Weighted F1 over ${activeModelEval.totalSamples} test samples.`}
+                className="h-[270px] w-full pt-2"
+              >
+                <figcaption className="sr-only">
+                  {comparisonChartData
+                    .map(
+                      (row) =>
+                        `${row.metric}: Ensemble ${row.Ensemble}%, Naive Bayes ${row['Naive Bayes']}%, SVM ${row.SVM}%, Logistic Regression ${row['Logistic Regression']}%`
+                    )
+                    .join('; ')}
+                </figcaption>
                 <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 480, height: 270 }}>
                   <BarChart data={comparisonChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e8e2d5" vertical={false} />
+                    <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} vertical={false} />
                     <XAxis
                       dataKey="metric"
-                      stroke="#8c8273"
-                      fontSize={11}
+                      stroke={chartPalette.axis}
+                      tick={{ fontSize: 11, fill: chartPalette.axis }}
                       tickLine={false}
                     />
                     <YAxis
-                      stroke="#8c8273"
-                      fontSize={11}
+                      stroke={chartPalette.axis}
+                      tick={{ fontSize: 11, fill: chartPalette.axis }}
                       domain={[0, 100]}
                       tickFormatter={(val) => `${val}%`}
                       tickLine={false}
@@ -2557,21 +2680,22 @@ export function SentimentDashboardView({
                     <Tooltip
                       formatter={(val) => [`${val}%`, '']}
                       contentStyle={{
-                        backgroundColor: '#ffffff',
-                        border: '1px solid #d4ccb8',
+                        backgroundColor: chartPalette.tooltipBg,
+                        border: `1px solid ${chartPalette.tooltipBorder}`,
                         borderRadius: '12px',
                         fontSize: '12px',
+                        color: chartPalette.tooltipText,
                         boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
                       }}
                     />
                     <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                    <Bar dataKey="Ensemble" fill="#234c38" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="Naive Bayes" fill="#d97706" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="SVM" fill="#2563eb" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="Logistic Regression" fill="#7c3aed" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="Ensemble" fill={chartPalette.ensemble} radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="Naive Bayes" fill={chartPalette.naiveBayes} radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="SVM" fill={chartPalette.svm} radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="Logistic Regression" fill={chartPalette.logistic} radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
-              </div>
+              </figure>
             </div>
 
             {/* Model Profile & Architecture Details */}
@@ -2657,19 +2781,19 @@ export function SentimentDashboardView({
                       <th className="px-3 py-2.5 text-right">F1-Score</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-cream-border">
+                  <tbody className="divide-y divide-cream-border tabular-nums">
                     {/* Positive Class */}
                     <tr className="hover:bg-cream-tint/30">
                       <td className="px-3 py-3">
-                        <span className="inline-flex items-center gap-1.5 font-bold text-semantic-green">
-                          <Smile className="h-4 w-4" />
+                        <span className="inline-flex items-center gap-1.5 font-bold text-semantic-green-dark">
+                          <Smile className="h-4 w-4" aria-hidden="true" />
                           <span>Positive</span>
                         </span>
                       </td>
                       <td className="px-2.5 py-3 text-center font-mono font-semibold text-cream-text">
                         {activeModelEval.perClass.positive.support}
                       </td>
-                      <td className="px-2.5 py-3 text-center font-mono text-semantic-green font-bold">
+                      <td className="px-2.5 py-3 text-center font-mono text-semantic-green-dark font-bold">
                         {activeModelEval.perClass.positive.tp}
                       </td>
                       <td className="px-2.5 py-3 text-center font-mono text-cream-text3">
@@ -2693,7 +2817,7 @@ export function SentimentDashboardView({
                     <tr className="hover:bg-cream-tint/30">
                       <td className="px-3 py-3">
                         <span className="inline-flex items-center gap-1.5 font-bold text-semantic-red-dark">
-                          <Frown className="h-4 w-4" />
+                          <Frown className="h-4 w-4" aria-hidden="true" />
                           <span>Negative</span>
                         </span>
                       </td>
@@ -2723,15 +2847,15 @@ export function SentimentDashboardView({
                     {/* Neutral Class */}
                     <tr className="hover:bg-cream-tint/30">
                       <td className="px-3 py-3">
-                        <span className="inline-flex items-center gap-1.5 font-bold text-gold-700">
-                          <Meh className="h-4 w-4" />
+                        <span className="inline-flex items-center gap-1.5 font-bold text-gold-800">
+                          <Meh className="h-4 w-4" aria-hidden="true" />
                           <span>Neutral</span>
                         </span>
                       </td>
                       <td className="px-2.5 py-3 text-center font-mono font-semibold text-cream-text">
                         {activeModelEval.perClass.neutral.support}
                       </td>
-                      <td className="px-2.5 py-3 text-center font-mono text-gold-700 font-bold">
+                      <td className="px-2.5 py-3 text-center font-mono text-gold-800 font-bold">
                         {activeModelEval.perClass.neutral.tp}
                       </td>
                       <td className="px-2.5 py-3 text-center font-mono text-cream-text3">
@@ -2753,7 +2877,7 @@ export function SentimentDashboardView({
                   </tbody>
 
                   {/* Summary Footer */}
-                  <tfoot className="border-t-2 border-cream-border bg-cream-tint/40 font-semibold text-cream-text">
+                  <tfoot className="border-t-2 border-cream-border bg-cream-tint/40 font-semibold text-cream-text tabular-nums">
                     <tr>
                       <td className="px-3 py-2.5 font-bold">Macro Average</td>
                       <td className="px-2.5 py-2.5 text-center font-mono">{activeModelEval.totalSamples}</td>
@@ -2795,21 +2919,21 @@ export function SentimentDashboardView({
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-center text-xs">
+                <table className="w-full text-center text-xs tabular-nums">
                   <thead>
                     <tr className="text-[11px] font-bold uppercase tracking-wider text-cream-text2">
                       <th className="p-2 text-left text-cream-text3">Actual \ Pred</th>
-                      <th className="p-2 text-semantic-green">Pred Positive</th>
+                      <th className="p-2 text-semantic-green-dark">Pred Positive</th>
                       <th className="p-2 text-semantic-red-dark">Pred Negative</th>
-                      <th className="p-2 text-gold-700">Pred Neutral</th>
+                      <th className="p-2 text-gold-800">Pred Neutral</th>
                       <th className="p-2 text-cream-text font-bold">Class Recall</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-cream-border">
                     {/* Actual Positive Row */}
                     <tr>
-                      <td className="p-2 text-left font-bold text-semantic-green flex items-center gap-1.5 pt-3">
-                        <Smile className="h-3.5 w-3.5" />
+                      <td className="p-2 text-left font-bold text-semantic-green-dark flex items-center gap-1.5 pt-3">
+                        <Smile className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Actual Pos</span>
                       </td>
                       {/* Pos -> Pos (TP) */}
@@ -2906,8 +3030,8 @@ export function SentimentDashboardView({
 
                     {/* Actual Neutral Row */}
                     <tr>
-                      <td className="p-2 text-left font-bold text-gold-700 flex items-center gap-1.5 pt-3">
-                        <Meh className="h-3.5 w-3.5" />
+                      <td className="p-2 text-left font-bold text-gold-800 flex items-center gap-1.5 pt-3">
+                        <Meh className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Actual Neu</span>
                       </td>
                       {/* Neu -> Pos (FP) */}
@@ -2975,20 +3099,26 @@ export function SentimentDashboardView({
               <div className="flex flex-wrap items-center gap-2.5">
                 {/* Search */}
                 <div className="relative min-w-[200px]">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" />
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" aria-hidden="true" />
                   <input
                     type="text"
                     value={evalSearchQuery}
                     onChange={(e) => setEvalSearchQuery(e.target.value)}
                     placeholder="Search sentence or gloss..."
+                    aria-label="Search benchmark sentence or English gloss"
                     className="brand-input w-full pl-8 pr-3 py-1.5 text-xs"
                   />
                 </div>
 
                 {/* Outcome Filter Buttons */}
-                <div className="inline-flex items-center gap-1 rounded-[12px] border border-cream-border bg-cream-tint p-0.5 text-xs font-semibold">
+                <div
+                  role="group"
+                  aria-label="Filter benchmark predictions by outcome"
+                  className="inline-flex flex-wrap items-center gap-1 rounded-[12px] border border-cream-border bg-cream-tint p-0.5 text-xs font-semibold"
+                >
                   <button
                     type="button"
+                    aria-pressed={evalOutcomeFilter === 'all'}
                     onClick={() => setEvalOutcomeFilter('all')}
                     className={`rounded-[10px] px-3 py-1 transition-colors ${
                       evalOutcomeFilter === 'all'
@@ -3000,6 +3130,7 @@ export function SentimentDashboardView({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={evalOutcomeFilter === 'correct'}
                     onClick={() => setEvalOutcomeFilter('correct')}
                     className={`rounded-[10px] px-3 py-1 transition-colors ${
                       evalOutcomeFilter === 'correct'
@@ -3011,6 +3142,7 @@ export function SentimentDashboardView({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={evalOutcomeFilter === 'incorrect'}
                     onClick={() => setEvalOutcomeFilter('incorrect')}
                     className={`rounded-[10px] px-3 py-1 transition-colors ${
                       evalOutcomeFilter === 'incorrect'
@@ -3047,7 +3179,7 @@ export function SentimentDashboardView({
                       </td>
                     </tr>
                   ) : (
-                    displayedPredictions.map((pred) => (
+                    paginatedPredictions.map((pred) => (
                       <tr key={pred.item.id} className="hover:bg-cream-tint/25">
                         <td className="px-3.5 py-3 max-w-md">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -3083,15 +3215,15 @@ export function SentimentDashboardView({
                           <span
                             className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
                               pred.item.groundTruth === 'positive'
-                                ? 'bg-semantic-green/15 text-semantic-green'
+                                ? 'bg-semantic-green/15 text-semantic-green-dark'
                                 : pred.item.groundTruth === 'negative'
                                 ? 'bg-semantic-red/15 text-semantic-red-dark'
-                                : 'bg-gold-500/15 text-gold-700'
+                                : 'bg-gold-500/15 text-gold-800'
                             }`}
                           >
-                            {pred.item.groundTruth === 'positive' && <Smile className="h-3 w-3" />}
-                            {pred.item.groundTruth === 'negative' && <Frown className="h-3 w-3" />}
-                            {pred.item.groundTruth === 'neutral' && <Meh className="h-3 w-3" />}
+                            {pred.item.groundTruth === 'positive' && <Smile className="h-3 w-3" aria-hidden="true" />}
+                            {pred.item.groundTruth === 'negative' && <Frown className="h-3 w-3" aria-hidden="true" />}
+                            {pred.item.groundTruth === 'neutral' && <Meh className="h-3 w-3" aria-hidden="true" />}
                             <span className="capitalize">{pred.item.groundTruth}</span>
                           </span>
                         </td>
@@ -3099,30 +3231,30 @@ export function SentimentDashboardView({
                           <span
                             className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
                               pred.predicted === 'positive'
-                                ? 'bg-semantic-green/15 text-semantic-green'
+                                ? 'bg-semantic-green/15 text-semantic-green-dark'
                                 : pred.predicted === 'negative'
                                 ? 'bg-semantic-red/15 text-semantic-red-dark'
-                                : 'bg-gold-500/15 text-gold-700'
+                                : 'bg-gold-500/15 text-gold-800'
                             }`}
                           >
-                            {pred.predicted === 'positive' && <Smile className="h-3 w-3" />}
-                            {pred.predicted === 'negative' && <Frown className="h-3 w-3" />}
-                            {pred.predicted === 'neutral' && <Meh className="h-3 w-3" />}
+                            {pred.predicted === 'positive' && <Smile className="h-3 w-3" aria-hidden="true" />}
+                            {pred.predicted === 'negative' && <Frown className="h-3 w-3" aria-hidden="true" />}
+                            {pred.predicted === 'neutral' && <Meh className="h-3 w-3" aria-hidden="true" />}
                             <span className="capitalize">{pred.predicted}</span>
                           </span>
                         </td>
-                        <td className="px-3 py-3 text-right font-mono text-xs font-semibold text-cream-text">
+                        <td className="px-3 py-3 text-right font-mono text-xs font-semibold text-cream-text tabular-nums">
                           {(pred.confidence * 100).toFixed(0)}%
                         </td>
                         <td className="px-3 py-3 text-center whitespace-nowrap">
                           {pred.isCorrect ? (
                             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                              <Check className="h-3 w-3" />
+                              <Check className="h-3 w-3" aria-hidden="true" />
                               <span>Correct</span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 rounded-full bg-semantic-red/15 px-2.5 py-0.5 text-[10px] font-bold text-semantic-red-dark">
-                              <XCircle className="h-3 w-3" />
+                              <XCircle className="h-3 w-3" aria-hidden="true" />
                               <span>Misclassified</span>
                             </span>
                           )}
@@ -3147,6 +3279,15 @@ export function SentimentDashboardView({
                 </tbody>
               </table>
             </div>
+
+            <PaginationBar
+              currentPage={safeBenchmarksPage}
+              totalPages={totalBenchmarkPages}
+              totalItems={displayedPredictions.length}
+              pageSize={BENCHMARKS_PAGE_SIZE}
+              itemLabel="benchmark cases"
+              onPageChange={setBenchmarksPage}
+            />
           </div>
         </div>
       )}
@@ -3156,7 +3297,7 @@ export function SentimentDashboardView({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="brand-card space-y-4 p-6">
             <h3 className="font-display text-lg font-bold text-cream-text flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-gold-600" />
+              <Sparkles className="h-5 w-5 text-gold-600" aria-hidden="true" />
               <span>Test Sentiment Analyzer</span>
             </h3>
             <p className="text-xs text-cream-text2">
@@ -3164,8 +3305,11 @@ export function SentimentDashboardView({
             </p>
 
             <div>
-              <label className="block text-xs font-bold text-cream-text mb-1">Input Text / Learner Feedback</label>
+              <label htmlFor="sim-feedback-input" className="block text-xs font-bold text-cream-text mb-1">
+                Input Text / Learner Feedback
+              </label>
               <textarea
+                id="sim-feedback-input"
                 rows={4}
                 value={simText}
                 onChange={(e) => setSimText(e.target.value)}
@@ -3176,8 +3320,11 @@ export function SentimentDashboardView({
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-bold text-cream-text mb-1">Language Classification</label>
+                <label htmlFor="sim-language-select" className="block text-xs font-bold text-cream-text mb-1">
+                  Language Classification
+                </label>
                 <select
+                  id="sim-language-select"
                   value={simLang}
                   onChange={(e) => setSimLang(e.target.value as 'auto' | 'Mansaka' | 'Mixed Mansaka')}
                   className="brand-input w-full p-2.5 text-sm"
@@ -3231,9 +3378,9 @@ export function SentimentDashboardView({
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-bold text-cream-text2">Detected Sentiment</span>
                           <span className={`px-3 py-1 rounded-full text-xs font-bold uppercase ${
-                            simResult.detectedSentiment === 'positive' ? 'bg-semantic-green/20 text-semantic-green' :
+                            simResult.detectedSentiment === 'positive' ? 'bg-semantic-green/20 text-semantic-green-dark' :
                             simResult.detectedSentiment === 'negative' ? 'bg-semantic-red/20 text-semantic-red-dark' :
-                            'bg-gold-500/20 text-gold-700'
+                            'bg-gold-500/20 text-gold-800'
                           }`}>
                             {simResult.detectedSentiment}
                           </span>
@@ -3241,7 +3388,7 @@ export function SentimentDashboardView({
 
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-bold text-cream-text2">Confidence Score</span>
-                          <span className="font-mono font-bold text-sm text-cream-text">
+                          <span className="font-mono font-bold text-sm text-cream-text tabular-nums">
                             {Math.round(simResult.confidenceScore * 100)}%
                           </span>
                         </div>
@@ -3295,6 +3442,7 @@ export function SentimentDashboardView({
                 value={selectedDatasetId}
                 onChange={(e) => setSelectedDatasetId(e.target.value)}
                 disabled={hasUnsavedDictChanges}
+                aria-label="Select remote sentiment dictionary"
                 title={hasUnsavedDictChanges ? 'Save changes to Firestore before switching dictionaries' : undefined}
                 className="brand-input px-3.5 py-2 text-sm font-medium disabled:opacity-60"
               >
@@ -3310,12 +3458,13 @@ export function SentimentDashboardView({
                 <button
                   type="button"
                   onClick={() => setTemplateMenuOpen(!templateMenuOpen)}
+                  aria-expanded={templateMenuOpen}
                   className="brand-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
                   title="Download dictionary template for uploading"
                 >
-                  <Download className="h-3.5 w-3.5 text-forest-700" />
+                  <Download className="h-3.5 w-3.5 text-forest-700" aria-hidden="true" />
                   <span>Download Template</span>
-                  <ChevronDown className={`h-3 w-3 text-cream-text2 transition-transform ${templateMenuOpen ? 'rotate-180' : ''}`} />
+                  <ChevronDown className={`h-3 w-3 text-cream-text2 transition-transform ${templateMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
                 </button>
 
                 {templateMenuOpen && (
@@ -3334,7 +3483,7 @@ export function SentimentDashboardView({
                         onClick={() => handleDownloadCsvTemplate('two_column')}
                         className="w-full flex items-start gap-2.5 rounded-[10px] p-2 text-left text-xs font-medium text-cream-text hover:bg-forest-50 hover:text-forest-900 transition-colors"
                       >
-                        <FileText className="h-4 w-4 text-forest-600 mt-0.5 shrink-0" />
+                        <FileText className="h-4 w-4 text-forest-600 mt-0.5 shrink-0" aria-hidden="true" />
                         <div>
                           <div className="font-semibold text-xs text-forest-900">CSV Template (2-Column)</div>
                           <div className="text-[10px] text-cream-text2">word, sentiment (positive/negative/neutral)</div>
@@ -3345,7 +3494,7 @@ export function SentimentDashboardView({
                         onClick={() => handleDownloadCsvTemplate('three_column')}
                         className="w-full flex items-start gap-2.5 rounded-[10px] p-2 text-left text-xs font-medium text-cream-text hover:bg-forest-50 hover:text-forest-900 transition-colors"
                       >
-                        <FileText className="h-4 w-4 text-gold-600 mt-0.5 shrink-0" />
+                        <FileText className="h-4 w-4 text-gold-600 mt-0.5 shrink-0" aria-hidden="true" />
                         <div>
                           <div className="font-semibold text-xs text-forest-900">CSV Template (3-Column)</div>
                           <div className="text-[10px] text-cream-text2">positive, negative, neutral side-by-side</div>
@@ -3356,7 +3505,7 @@ export function SentimentDashboardView({
                         onClick={handleDownloadJsonTemplate}
                         className="w-full flex items-start gap-2.5 rounded-[10px] p-2 text-left text-xs font-medium text-cream-text hover:bg-forest-50 hover:text-forest-900 transition-colors"
                       >
-                        <Database className="h-4 w-4 text-forest-700 mt-0.5 shrink-0" />
+                        <Database className="h-4 w-4 text-forest-700 mt-0.5 shrink-0" aria-hidden="true" />
                         <div>
                           <div className="font-semibold text-xs text-forest-900">JSON Dictionary (Full Schema)</div>
                           <div className="text-[10px] text-cream-text2">Structured object with metadata and lists</div>
@@ -3368,16 +3517,18 @@ export function SentimentDashboardView({
               </div>
 
               <label
+                htmlFor="import-full-dict-input"
                 className="brand-btn-secondary inline-flex cursor-pointer items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
                 title="Import dictionary from JSON file or 2-column CSV (word, sentiment)"
               >
-                <Upload className="h-3.5 w-3.5" />
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Import Dict</span>
                 <input
+                  id="import-full-dict-input"
                   type="file"
                   accept=".json,.csv,.txt"
                   onChange={handleFullDictionaryImport}
-                  className="hidden"
+                  className="sr-only"
                 />
               </label>
 
@@ -3388,7 +3539,7 @@ export function SentimentDashboardView({
                 className="brand-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
                 title="Export current dictionary to JSON"
               >
-                <Download className="h-3.5 w-3.5" />
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Export JSON</span>
               </button>
 
@@ -3398,7 +3549,7 @@ export function SentimentDashboardView({
                 disabled={savingDataset || !editingDataset}
                 className="brand-btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-50"
               >
-                <Save className="h-4 w-4" />
+                <Save className="h-4 w-4" aria-hidden="true" />
                 <span>{savingDataset ? 'Saving...' : 'Save to Firestore'}</span>
               </button>
             </div>
@@ -3408,8 +3559,11 @@ export function SentimentDashboardView({
             <div className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-cream-text mb-1">Dataset Name</label>
+                  <label htmlFor="dataset-name-input" className="block text-xs font-bold text-cream-text mb-1">
+                    Dataset Name
+                  </label>
                   <input
+                    id="dataset-name-input"
                     type="text"
                     value={editingDataset.name}
                     onChange={(e) => setEditingDataset({ ...editingDataset, name: e.target.value })}
@@ -3417,8 +3571,11 @@ export function SentimentDashboardView({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-cream-text mb-1">Description</label>
+                  <label htmlFor="dataset-desc-input" className="block text-xs font-bold text-cream-text mb-1">
+                    Description
+                  </label>
                   <input
+                    id="dataset-desc-input"
                     type="text"
                     value={editingDataset.description}
                     onChange={(e) => setEditingDataset({ ...editingDataset, description: e.target.value })}
@@ -3432,31 +3589,33 @@ export function SentimentDashboardView({
                 {/* Positive Keywords */}
                 <div className="rounded-[16px] border border-semantic-green/30 bg-semantic-green/5 p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="font-display text-sm font-bold text-semantic-green flex items-center gap-1.5">
-                      <Smile className="h-4 w-4" />
+                    <h4 className="font-display text-sm font-bold text-semantic-green-dark flex items-center gap-1.5">
+                      <Smile className="h-4 w-4" aria-hidden="true" />
                       <span>Positive Keywords ({editingDataset.keywordsPositive?.length ?? 0})</span>
                     </h4>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => handleDownloadCategoryTemplate('positive')}
-                        className="inline-flex items-center gap-1 rounded-[10px] border border-semantic-green/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-green hover:bg-white transition-colors"
+                        className="inline-flex items-center gap-1 rounded-[10px] border border-semantic-green/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-green-dark hover:bg-white transition-colors"
                         title="Download positive keywords template CSV"
                       >
-                        <Download className="h-3 w-3" />
+                        <Download className="h-3 w-3" aria-hidden="true" />
                         <span>Template</span>
                       </button>
                       <label
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-semantic-green/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-green hover:bg-white transition-colors"
+                        htmlFor="upload-positive-keywords-input"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-semantic-green/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-green-dark hover:bg-white transition-colors"
                         title="Upload positive keywords from CSV, TXT, or JSON file"
                       >
-                        <Upload className="h-3 w-3" />
+                        <Upload className="h-3 w-3" aria-hidden="true" />
                         <span>Upload</span>
                         <input
+                          id="upload-positive-keywords-input"
                           type="file"
                           accept=".csv,.txt,.json"
                           onChange={(e) => handleCategoryFileUpload(e, 'positive')}
-                          className="hidden"
+                          className="sr-only"
                         />
                       </label>
                       <button
@@ -3470,7 +3629,7 @@ export function SentimentDashboardView({
                         className="inline-flex items-center gap-1 rounded-[10px] border border-forest-500/30 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-forest-800 hover:bg-white transition-colors"
                         title="Paste bulk positive keywords"
                       >
-                        <FileText className="h-3 w-3" />
+                        <FileText className="h-3 w-3" aria-hidden="true" />
                         <span>Paste</span>
                       </button>
                     </div>
@@ -3481,6 +3640,7 @@ export function SentimentDashboardView({
                       value={newPosKeyword}
                       onChange={(e) => setNewPosKeyword(e.target.value)}
                       placeholder="Add keyword..."
+                      aria-label="Add positive keyword"
                       className="brand-input flex-1 px-3 py-1.5 text-xs"
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && newPosKeyword.trim()) {
@@ -3492,9 +3652,10 @@ export function SentimentDashboardView({
                     <button
                       type="button"
                       onClick={() => addSingleKeyword('positive', newPosKeyword)}
+                      aria-label="Add positive keyword button"
                       className="brand-btn-primary px-3 py-1.5 text-xs"
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-1">
@@ -3503,6 +3664,7 @@ export function SentimentDashboardView({
                         {kw}
                         <button
                           type="button"
+                          aria-label={`Remove positive keyword ${kw}`}
                           onClick={() => {
                             setEditingDataset({
                               ...editingDataset,
@@ -3511,7 +3673,7 @@ export function SentimentDashboardView({
                           }}
                           className="hover:text-semantic-red-dark"
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
                         </button>
                       </span>
                     ))}
@@ -3522,7 +3684,7 @@ export function SentimentDashboardView({
                 <div className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/5 p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-display text-sm font-bold text-semantic-red-dark flex items-center gap-1.5">
-                      <AlertCircle className="h-4 w-4" />
+                      <AlertCircle className="h-4 w-4" aria-hidden="true" />
                       <span>Negative Keywords ({editingDataset.keywordsNegative?.length ?? 0})</span>
                     </h4>
                     <div className="flex items-center gap-1.5">
@@ -3532,20 +3694,22 @@ export function SentimentDashboardView({
                         className="inline-flex items-center gap-1 rounded-[10px] border border-semantic-red/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-red-dark hover:bg-white transition-colors"
                         title="Download negative keywords template CSV"
                       >
-                        <Download className="h-3 w-3" />
+                        <Download className="h-3 w-3" aria-hidden="true" />
                         <span>Template</span>
                       </button>
                       <label
+                        htmlFor="upload-negative-keywords-input"
                         className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-semantic-red/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-red-dark hover:bg-white transition-colors"
                         title="Upload negative keywords from CSV, TXT, or JSON file"
                       >
-                        <Upload className="h-3 w-3" />
+                        <Upload className="h-3 w-3" aria-hidden="true" />
                         <span>Upload</span>
                         <input
+                          id="upload-negative-keywords-input"
                           type="file"
                           accept=".csv,.txt,.json"
                           onChange={(e) => handleCategoryFileUpload(e, 'negative')}
-                          className="hidden"
+                          className="sr-only"
                         />
                       </label>
                       <button
@@ -3559,7 +3723,7 @@ export function SentimentDashboardView({
                         className="inline-flex items-center gap-1 rounded-[10px] border border-semantic-red/30 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-semantic-red-dark hover:bg-white transition-colors"
                         title="Paste bulk negative keywords"
                       >
-                        <FileText className="h-3 w-3" />
+                        <FileText className="h-3 w-3" aria-hidden="true" />
                         <span>Paste</span>
                       </button>
                     </div>
@@ -3570,6 +3734,7 @@ export function SentimentDashboardView({
                       value={newNegKeyword}
                       onChange={(e) => setNewNegKeyword(e.target.value)}
                       placeholder="Add keyword..."
+                      aria-label="Add negative keyword"
                       className="brand-input flex-1 px-3 py-1.5 text-xs"
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && newNegKeyword.trim()) {
@@ -3581,9 +3746,10 @@ export function SentimentDashboardView({
                     <button
                       type="button"
                       onClick={() => addSingleKeyword('negative', newNegKeyword)}
+                      aria-label="Add negative keyword button"
                       className="brand-btn-primary px-3 py-1.5 text-xs bg-semantic-red text-white hover:bg-semantic-red-dark"
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-1">
@@ -3592,6 +3758,7 @@ export function SentimentDashboardView({
                         {kw}
                         <button
                           type="button"
+                          aria-label={`Remove negative keyword ${kw}`}
                           onClick={() => {
                             setEditingDataset({
                               ...editingDataset,
@@ -3600,7 +3767,7 @@ export function SentimentDashboardView({
                           }}
                           className="hover:text-forest-900"
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
                         </button>
                       </span>
                     ))}
@@ -3610,31 +3777,33 @@ export function SentimentDashboardView({
                 {/* Neutral Keywords */}
                 <div className="rounded-[16px] border border-gold-500/30 bg-gold-500/5 p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="font-display text-sm font-bold text-gold-700 flex items-center gap-1.5">
-                      <BarChart2 className="h-4 w-4" />
+                    <h4 className="font-display text-sm font-bold text-gold-800 flex items-center gap-1.5">
+                      <BarChart2 className="h-4 w-4" aria-hidden="true" />
                       <span>Neutral Keywords ({editingDataset.keywordsNeutral?.length ?? 0})</span>
                     </h4>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => handleDownloadCategoryTemplate('neutral')}
-                        className="inline-flex items-center gap-1 rounded-[10px] border border-gold-500/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-gold-700 hover:bg-white transition-colors"
+                        className="inline-flex items-center gap-1 rounded-[10px] border border-gold-500/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-gold-800 hover:bg-white transition-colors"
                         title="Download neutral keywords template CSV"
                       >
-                        <Download className="h-3 w-3" />
+                        <Download className="h-3 w-3" aria-hidden="true" />
                         <span>Template</span>
                       </button>
                       <label
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-gold-500/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-gold-700 hover:bg-white transition-colors"
+                        htmlFor="upload-neutral-keywords-input"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-gold-500/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-gold-800 hover:bg-white transition-colors"
                         title="Upload neutral keywords from CSV, TXT, or JSON file"
                       >
-                        <Upload className="h-3 w-3" />
+                        <Upload className="h-3 w-3" aria-hidden="true" />
                         <span>Upload</span>
                         <input
+                          id="upload-neutral-keywords-input"
                           type="file"
                           accept=".csv,.txt,.json"
                           onChange={(e) => handleCategoryFileUpload(e, 'neutral')}
-                          className="hidden"
+                          className="sr-only"
                         />
                       </label>
                       <button
@@ -3648,7 +3817,7 @@ export function SentimentDashboardView({
                         className="inline-flex items-center gap-1 rounded-[10px] border border-gold-500/30 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-gold-800 hover:bg-white transition-colors"
                         title="Paste bulk neutral keywords"
                       >
-                        <FileText className="h-3 w-3" />
+                        <FileText className="h-3 w-3" aria-hidden="true" />
                         <span>Paste</span>
                       </button>
                     </div>
@@ -3659,6 +3828,7 @@ export function SentimentDashboardView({
                       value={newNeuKeyword}
                       onChange={(e) => setNewNeuKeyword(e.target.value)}
                       placeholder="Add keyword..."
+                      aria-label="Add neutral keyword"
                       className="brand-input flex-1 px-3 py-1.5 text-xs"
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && newNeuKeyword.trim()) {
@@ -3670,9 +3840,10 @@ export function SentimentDashboardView({
                     <button
                       type="button"
                       onClick={() => addSingleKeyword('neutral', newNeuKeyword)}
+                      aria-label="Add neutral keyword button"
                       className="brand-btn-primary px-3 py-1.5 text-xs bg-gold-600 hover:bg-gold-700"
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-1">
@@ -3681,6 +3852,7 @@ export function SentimentDashboardView({
                         {kw}
                         <button
                           type="button"
+                          aria-label={`Remove neutral keyword ${kw}`}
                           onClick={() => {
                             setEditingDataset({
                               ...editingDataset,
@@ -3689,7 +3861,7 @@ export function SentimentDashboardView({
                           }}
                           className="hover:text-semantic-red-dark"
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
                         </button>
                       </span>
                     ))}
@@ -3984,7 +4156,7 @@ export function SentimentDashboardView({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5 min-w-0 w-full sm:w-auto sm:flex-1 sm:min-w-[260px]">
                   <div className="relative w-full sm:flex-1 sm:min-w-[200px] sm:max-w-md">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" />
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" aria-hidden="true" />
                     <input
                       type="text"
                       value={feedSearchQuery}
@@ -3993,6 +4165,7 @@ export function SentimentDashboardView({
                         setVisibleFeedCount(50);
                       }}
                       placeholder="Filter loaded posts by author or text..."
+                      aria-label="Filter loaded posts by author or text"
                       className="brand-input w-full py-2 pl-8 pr-3 text-xs"
                     />
                   </div>
@@ -4175,340 +4348,42 @@ export function SentimentDashboardView({
         </div>
       )}
 
-      {/* Bulk Keyword Upload & Paste Modal */}
-      {bulkModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-forest-950/60 p-4 backdrop-blur-xs">
-          <div className="brand-card w-full max-w-xl space-y-4 p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-cream-border pb-3">
-              <div>
-                <h3 className="font-display text-base font-bold text-cream-text flex items-center gap-2">
-                  <FileText className="h-4 w-4 text-forest-700" />
-                  <span>Bulk Keyword Import / Paste</span>
-                </h3>
-                <p className="text-xs text-cream-text2">
-                  Add multiple keywords via text pasting or file upload into the active dictionary.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setBulkModalOpen(false);
-                  setBulkModalText('');
-                }}
-                className="rounded-full p-1 text-cream-text2 hover:bg-cream-tint hover:text-cream-text"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <SentimentBulkKeywordModal
+        open={bulkModalOpen}
+        category={bulkModalCategory}
+        onCategoryChange={setBulkModalCategory}
+        mode={bulkModalMode}
+        onModeChange={setBulkModalMode}
+        text={bulkModalText}
+        onTextChange={setBulkModalText}
+        detectedCount={parseKeywordTokens(bulkModalText, bulkModalCategory).length}
+        onDownloadTemplate={handleDownloadCategoryTemplate}
+        onApply={handleApplyBulkKeywords}
+        onClose={() => {
+          setBulkModalOpen(false);
+          setBulkModalText('');
+        }}
+      />
 
-            {/* Target Category Selector */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-cream-text">Target Polarity Category</label>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <button
-                  type="button"
-                  onClick={() => setBulkModalCategory('positive')}
-                  className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
-                    bulkModalCategory === 'positive'
-                      ? 'border-semantic-green bg-semantic-green/15 text-semantic-green'
-                      : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
-                  }`}
-                >
-                  <Smile className="h-3.5 w-3.5" />
-                  <span>Positive</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBulkModalCategory('negative')}
-                  className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
-                    bulkModalCategory === 'negative'
-                      ? 'border-semantic-red bg-semantic-red/15 text-semantic-red-dark'
-                      : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
-                  }`}
-                >
-                  <AlertCircle className="h-3.5 w-3.5" />
-                  <span>Negative</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBulkModalCategory('neutral')}
-                  className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
-                    bulkModalCategory === 'neutral'
-                      ? 'border-gold-500 bg-gold-500/15 text-gold-700'
-                      : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
-                  }`}
-                >
-                  <BarChart2 className="h-3.5 w-3.5" />
-                  <span>Neutral</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Mode: Append vs Replace */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-cream-text">Import Mode</label>
-              <div className="flex gap-4 text-xs font-medium text-cream-text">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="bulkMode"
-                    value="append"
-                    checked={bulkModalMode === 'append'}
-                    onChange={() => setBulkModalMode('append')}
-                    className="text-forest-600 focus:ring-forest-500"
-                  />
-                  <span>Append to existing (skip duplicates)</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="bulkMode"
-                    value="replace"
-                    checked={bulkModalMode === 'replace'}
-                    onChange={() => setBulkModalMode('replace')}
-                    className="text-semantic-red focus:ring-semantic-red"
-                  />
-                  <span className="text-semantic-red-dark font-semibold">Replace category entirely</span>
-                </label>
-              </div>
-            </div>
-
-            {/* Paste Textarea & File Loader */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-bold text-cream-text">
-                  Paste Keywords or JSON Array
-                </label>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadCategoryTemplate(bulkModalCategory)}
-                    className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-gold-700 hover:text-gold-900 hover:underline"
-                    title={`Download ${bulkModalCategory} template CSV`}
-                  >
-                    <Download className="h-3 w-3" />
-                    <span>Download Template</span>
-                  </button>
-                  <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-forest-700 hover:underline">
-                    <Upload className="h-3 w-3" />
-                    <span>Load file</span>
-                    <input
-                      type="file"
-                      accept=".csv,.txt,.json"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          const reader = new FileReader();
-                          reader.onload = (ev) => {
-                            setBulkModalText(String(ev.target?.result ?? ''));
-                          };
-                          reader.readAsText(file);
-                        }
-                        e.target.value = '';
-                      }}
-                      className="hidden"
-                    />
-                  </label>
-                  <span className="text-[11px] font-bold text-cream-text2">
-                    Tokens detected: {parseKeywordTokens(bulkModalText, bulkModalCategory).length}
-                  </span>
-                </div>
-              </div>
-              <textarea
-                value={bulkModalText}
-                onChange={(e) => setBulkModalText(e.target.value)}
-                rows={6}
-                placeholder="Example: comma-separated or newline-separated&#10;mabuhay, salamat, maayo, madayaw, pangarap&#10;&#10;Or lines:&#10;malipayon&#10;masadya&#10;&#10;Or JSON array:&#10;[&quot;keyword1&quot;, &quot;keyword2&quot;]"
-                className="brand-input w-full p-2.5 font-mono text-xs leading-relaxed"
-              />
-            </div>
-
-            {/* Modal Actions */}
-            <div className="flex items-center justify-end gap-2.5 border-t border-cream-border pt-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setBulkModalOpen(false);
-                  setBulkModalText('');
-                }}
-                className="brand-btn-secondary px-4 py-2 text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleApplyBulkKeywords}
-                disabled={parseKeywordTokens(bulkModalText, bulkModalCategory).length === 0}
-                className="brand-btn-primary px-4 py-2 text-xs disabled:opacity-50"
-              >
-                Apply to {bulkModalCategory.toUpperCase()} ({parseKeywordTokens(bulkModalText, bulkModalCategory).length} words)
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Add Custom Benchmark Sentence Modal */}
-      {benchmarkModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-forest-950/60 p-4 backdrop-blur-xs">
-          <div className="brand-card w-full max-w-lg space-y-4 p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-cream-border pb-3">
-              <div>
-                <h3 className="font-display text-base font-bold text-cream-text flex items-center gap-2">
-                  <Database className="h-4 w-4 text-forest-700" />
-                  <span>Add Benchmark Test Sentence</span>
-                </h3>
-                <p className="text-xs text-cream-text2">
-                  Add an annotated ground-truth sentence to evaluate against classifier algorithms.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setBenchmarkModalOpen(false);
-                  setNewBmText('');
-                  setNewBmTranslation('');
-                }}
-                className="rounded-full p-1 text-cream-text2 hover:bg-cream-tint hover:text-cream-text"
-                aria-label="Close modal"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3.5">
-              {/* Sentence Input */}
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-cream-text">
-                  Mansaka or Mixed Mansaka Sentence <span className="text-semantic-red">*</span>
-                </label>
-                <textarea
-                  value={newBmText}
-                  onChange={(e) => setNewBmText(e.target.value)}
-                  rows={2}
-                  placeholder="e.g. Madayaw an akong naagihan koman sa eskwelahan"
-                  className="brand-input w-full p-2.5 text-xs"
-                />
-              </div>
-
-              {/* Translation */}
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-cream-text">
-                  English Gloss / Translation
-                </label>
-                <input
-                  type="text"
-                  value={newBmTranslation}
-                  onChange={(e) => setNewBmTranslation(e.target.value)}
-                  placeholder="e.g. I had a wonderful experience at school today"
-                  className="brand-input w-full px-3 py-2 text-xs"
-                />
-              </div>
-
-              {/* Ground Truth Polarity */}
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-cream-text">
-                  Ground Truth Polarity Label
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setNewBmGroundTruth('positive')}
-                    className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
-                      newBmGroundTruth === 'positive'
-                        ? 'border-semantic-green bg-semantic-green/15 text-semantic-green'
-                        : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
-                    }`}
-                  >
-                    <Smile className="h-3.5 w-3.5" />
-                    <span>Positive</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewBmGroundTruth('negative')}
-                    className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
-                      newBmGroundTruth === 'negative'
-                        ? 'border-semantic-red bg-semantic-red/15 text-semantic-red-dark'
-                        : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
-                    }`}
-                  >
-                    <Frown className="h-3.5 w-3.5" />
-                    <span>Negative</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewBmGroundTruth('neutral')}
-                    className={`flex items-center justify-center gap-1.5 rounded-[12px] border px-3 py-2 text-xs font-bold transition-all ${
-                      newBmGroundTruth === 'neutral'
-                        ? 'border-gold-500 bg-gold-500/15 text-gold-700'
-                        : 'border-cream-border bg-cream-surface text-cream-text2 hover:text-cream-text'
-                    }`}
-                  >
-                    <Meh className="h-3.5 w-3.5" />
-                    <span>Neutral</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Dialect and Domain */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <label className="block text-xs font-bold text-cream-text">Dialect Register</label>
-                  <select
-                    value={newBmDialect}
-                    onChange={(e) => setNewBmDialect(e.target.value as 'Mansaka' | 'Mixed Mansaka')}
-                    className="brand-input w-full px-3 py-2 text-xs font-medium"
-                  >
-                    <option value="Mansaka">Pure Mansaka</option>
-                    <option value="Mixed Mansaka">Mixed Mansaka</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="block text-xs font-bold text-cream-text">Domain</label>
-                  <select
-                    value={newBmDomain}
-                    onChange={(e) =>
-                      setNewBmDomain(
-                        e.target.value as 'Community' | 'Cultural Heritage' | 'Education' | 'Everyday Life'
-                      )
-                    }
-                    className="brand-input w-full px-3 py-2 text-xs font-medium"
-                  >
-                    <option value="Community">Community</option>
-                    <option value="Cultural Heritage">Cultural Heritage</option>
-                    <option value="Education">Education</option>
-                    <option value="Everyday Life">Everyday Life</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* Modal Actions */}
-            <div className="flex items-center justify-end gap-2.5 border-t border-cream-border pt-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setBenchmarkModalOpen(false);
-                  setNewBmText('');
-                  setNewBmTranslation('');
-                }}
-                className="brand-btn-secondary px-4 py-2 text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleAddCustomBenchmark}
-                disabled={!newBmText.trim()}
-                className="brand-btn-primary px-4 py-2 text-xs disabled:opacity-50"
-              >
-                Add to Benchmark Suite
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <SentimentBenchmarkModal
+        open={benchmarkModalOpen}
+        text={newBmText}
+        onTextChange={setNewBmText}
+        translation={newBmTranslation}
+        onTranslationChange={setNewBmTranslation}
+        groundTruth={newBmGroundTruth}
+        onGroundTruthChange={setNewBmGroundTruth}
+        dialect={newBmDialect}
+        onDialectChange={setNewBmDialect}
+        domain={newBmDomain}
+        onDomainChange={setNewBmDomain}
+        onSubmit={handleAddCustomBenchmark}
+        onClose={() => {
+          setBenchmarkModalOpen(false);
+          setNewBmText('');
+          setNewBmTranslation('');
+        }}
+      />
     </div>
   );
 }

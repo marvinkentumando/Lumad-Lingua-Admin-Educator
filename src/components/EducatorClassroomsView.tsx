@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -33,6 +33,7 @@ import {
   type LearnerLookupResult,
 } from '../lib/educatorLearnerHelpers';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PaginationBar } from './PaginationBar';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
 interface EducatorClassroomsViewProps {
@@ -123,8 +124,11 @@ export function EducatorClassroomsView({
   const [search, setSearch] = useState('');
   const [schoolYearFilter, setSchoolYearFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'active' | 'archived' | 'all'>('active');
+  const [page, setPage] = useState(1);
+  const CLASSROOMS_PAGE_SIZE = 12;
   const [archivingClassId, setArchivingClassId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [initialFormSnapshot, setInitialFormSnapshot] = useState('');
   const [rosterClassId, setRosterClassId] = useState<string | null>(null);
   const [editingClass, setEditingClass] = useState<Classroom | null>(null);
   const [deletingClass, setDeletingClass] = useState<Classroom | null>(null);
@@ -249,6 +253,19 @@ export function EducatorClassroomsView({
       });
   }, [ownedClassrooms, effectiveStatusFilter, schoolYearFilter, search, adminGovernanceOnly]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [search, schoolYearFilter, effectiveStatusFilter]);
+
+  const totalClassroomPages = Math.max(1, Math.ceil(filteredClassrooms.length / CLASSROOMS_PAGE_SIZE));
+  const currentClassroomPage = Math.min(page, totalClassroomPages);
+  const paginatedClassrooms = useMemo(() => {
+    const start = (currentClassroomPage - 1) * CLASSROOMS_PAGE_SIZE;
+    return filteredClassrooms.slice(start, start + CLASSROOMS_PAGE_SIZE);
+  }, [filteredClassrooms, currentClassroomPage]);
+
+  const isFormDirty = Boolean(drawerOpen && initialFormSnapshot && JSON.stringify(formState) !== initialFormSnapshot);
+
   const activeRosterClass = useMemo(
     () => ownedClassrooms.find((c) => c.classId === rosterClassId) ?? null,
     [ownedClassrooms, rosterClassId]
@@ -262,7 +279,7 @@ export function EducatorClassroomsView({
       isAdminPreview && educatorAccounts.length > 0
         ? educatorAccounts[0]
         : { userId: currentUserUid ?? '', email: currentUserEmail ?? '' };
-    setFormState({
+    const nextState: Classroom = {
       classId: `class_${Date.now().toString(36)}`,
       name: '',
       schoolOrCenter: '',
@@ -274,7 +291,9 @@ export function EducatorClassroomsView({
       assignedUnitIds: sortedUnits.slice(0, 2).map((u) => u.unitId),
       status: 'active',
       notes: '',
-    });
+    };
+    setFormState(nextState);
+    setInitialFormSnapshot(JSON.stringify(nextState));
     setDrawerOpen(true);
   };
 
@@ -282,14 +301,16 @@ export function EducatorClassroomsView({
     setEditingClass(classroom);
     setFormError(null);
     setStudentSearch('');
-    setFormState({
+    const nextState: Classroom = {
       ...classroom,
       schoolYear: classroom.schoolYear ?? '',
       studentIds: [...classroom.studentIds],
       assignedUnitIds: [...classroom.assignedUnitIds],
       status: classroom.status === 'archived' ? 'archived' : 'active',
       notes: classroom.notes ?? '',
-    });
+    };
+    setFormState(nextState);
+    setInitialFormSnapshot(JSON.stringify(nextState));
     setDrawerOpen(true);
   };
 
@@ -802,20 +823,25 @@ export function EducatorClassroomsView({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {filteredClassrooms.map((classroom) => {
+        <>
+          <span className="sr-only" aria-live="polite">
+            {copiedCodeId ? 'Join code copied to clipboard.' : ''}
+          </span>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {paginatedClassrooms.map((classroom) => {
             const enrolled = classroom.studentIds
               .map((id) => userMap.get(id))
               .filter((u): u is LearnerUser => Boolean(u));
-            const avgMastery =
-              enrolled.length > 0
-                ? Math.round(
-                    enrolled.reduce(
-                      (sum, u) => sum + (progressMap.get(u.userId)?.overallMasteryPercentage ?? 0),
-                      0
-                    ) / enrolled.length
-                  )
-                : 0;
+            const enrolledWithProgress = enrolled.filter((u) => progressMap.has(u.userId));
+            const hasClassProgress = enrolledWithProgress.length > 0;
+            const avgMastery = hasClassProgress
+              ? Math.round(
+                  enrolledWithProgress.reduce(
+                    (sum, u) => sum + (progressMap.get(u.userId)?.overallMasteryPercentage ?? 0),
+                    0
+                  ) / enrolledWithProgress.length
+                )
+              : 0;
             const atRiskCount = enrolled.filter((u) => {
               const mastery = progressMap.get(u.userId)?.overallMasteryPercentage ?? 0;
               return mastery < 50 || u.streakDays === 0;
@@ -938,7 +964,7 @@ export function EducatorClassroomsView({
                         Avg Mastery
                       </div>
                       <div className="mt-0.5 font-display text-xl font-bold text-semantic-green-dark tabular-nums">
-                        {avgMastery}%
+                        {enrolled.length > 0 && hasClassProgress ? `${avgMastery}%` : '—'}
                       </div>
                     </div>
                     <div>
@@ -994,7 +1020,16 @@ export function EducatorClassroomsView({
               </article>
             );
           })}
-        </div>
+          </div>
+          <PaginationBar
+            currentPage={currentClassroomPage}
+            totalPages={totalClassroomPages}
+            totalItems={filteredClassrooms.length}
+            pageSize={CLASSROOMS_PAGE_SIZE}
+            itemLabel="classrooms"
+            onPageChange={setPage}
+          />
+        </>
       )}
 
       {/* Classroom Roster & Progress Report Drawer */}
@@ -1007,6 +1042,7 @@ export function EducatorClassroomsView({
             : undefined
         }
         copyId={activeRosterClass?.joinCode}
+        hasUnsavedChanges={Boolean(manualStudentUid.trim() || (bulkEnrollOpen && bulkEnrollText.trim()))}
         onClose={() => setRosterClassId(null)}
       >
         {activeRosterClass && (() => {
@@ -1019,15 +1055,16 @@ export function EducatorClassroomsView({
               return mB - mA;
             });
 
-          const avgMastery =
-            enrolled.length > 0
-              ? Math.round(
-                  enrolled.reduce(
-                    (sum, u) => sum + (progressMap.get(u.userId)?.overallMasteryPercentage ?? 0),
-                    0
-                  ) / enrolled.length
-                )
-              : 0;
+          const rosterWithProgress = enrolled.filter((u) => progressMap.has(u.userId));
+          const hasRosterProgress = rosterWithProgress.length > 0;
+          const avgMastery = hasRosterProgress
+            ? Math.round(
+                rosterWithProgress.reduce(
+                  (sum, u) => sum + (progressMap.get(u.userId)?.overallMasteryPercentage ?? 0),
+                  0
+                ) / rosterWithProgress.length
+              )
+            : 0;
 
           const assignedUnits = activeRosterClass.assignedUnitIds
             .map((id) => unitMap.get(id))
@@ -1046,7 +1083,7 @@ export function EducatorClassroomsView({
                   <div>
                     <div className="text-xs font-semibold text-cream-text2">Avg Mastery</div>
                     <div className="mt-0.5 font-display text-2xl font-bold text-semantic-green-dark tabular-nums">
-                      {avgMastery}%
+                      {enrolled.length > 0 && hasRosterProgress ? `${avgMastery}%` : '—'}
                     </div>
                   </div>
                 </div>
@@ -1240,7 +1277,7 @@ export function EducatorClassroomsView({
                     </p>
                   )}
                   <p className="mt-1.5 text-[11px] text-cream-text2">
-                    Share join code <span className="font-mono font-bold text-gold-700 dark:text-gold-400 bg-gold-500/10 px-1.5 py-0.5 rounded-[6px]">{activeRosterClass.joinCode}</span> for learners to join from the mobile app, or enroll an existing student by exact Email or User ID.
+                    Share join code <span className="font-mono font-bold text-gold-800 dark:text-gold-400 bg-gold-500/10 px-1.5 py-0.5 rounded-[6px]">{activeRosterClass.joinCode}</span> for learners to join from the mobile app, or enroll an existing student by exact Email or User ID.
                   </p>
                 </div>
               )}
@@ -1280,7 +1317,7 @@ export function EducatorClassroomsView({
                             </div>
                             <div className="mt-0.5 text-xs text-cream-text2">
                               Lvl <span className="font-mono">{student.level}</span> ·{' '}
-                              <span className="font-mono text-gold-700 dark:text-gold-400 font-bold">
+                              <span className="font-mono text-gold-800 dark:text-gold-400 font-bold">
                                 {student.totalXp.toLocaleString()} XP
                               </span>{' '}
                               · <span className="font-mono">{student.streakDays}d</span> streak ·{' '}
@@ -1345,6 +1382,7 @@ export function EducatorClassroomsView({
         title={editingClass ? `Edit Classroom: ${editingClass.name}` : 'Create Classroom'}
         subtitle={editingClass ? `ID: ${editingClass.classId}` : 'New Teaching Cohort'}
         copyId={editingClass?.classId}
+        hasUnsavedChanges={isFormDirty}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -1626,6 +1664,10 @@ export function EducatorClassroomsView({
             : undefined
         }
         copyId={reassigningClass?.classId}
+        hasUnsavedChanges={Boolean(
+          reassigningClass &&
+            reassignEmail.trim() !== (reassigningClass.educatorEmail ?? '').trim()
+        )}
         onClose={() => setReassigningClass(null)}
       >
         {reassigningClass && (

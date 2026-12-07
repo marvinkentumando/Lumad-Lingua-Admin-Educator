@@ -397,6 +397,9 @@ function mapActivityDoc(id: string, data: DocumentData): LearningActivity {
   return {
     activityId: id,
     lessonId: normalizeString(data.lessonId),
+    ...(typeof data.activityOrder === 'number' && Number.isFinite(data.activityOrder)
+      ? { activityOrder: data.activityOrder }
+      : {}),
     type: normalizeActivityType(data.type),
     questionText: normalizeString(data.questionText),
     options: normalizeStringArray(data.options),
@@ -1448,6 +1451,27 @@ async function commitBatchedOps(ops: BatchWriteOp[]): Promise<void> {
       }
     }
     await batch.commit();
+  }
+}
+
+export async function batchUpdateFirestoreDocuments<K extends CollectionName>(
+  collectionName: K,
+  updates: Array<{ id: string; patch: Partial<LumadDatabase[K][number]> }>
+): Promise<void> {
+  if (updates.length === 0) return;
+  const idField = ID_FIELD_MAP[collectionName];
+  try {
+    const ops: BatchWriteOp[] = updates.map(({ id, patch }) => ({
+      type: 'update',
+      ref: doc(db, collectionName, id),
+      data: stripIdField(patch as Record<string, unknown>, idField, collectionName),
+    }));
+    await commitBatchedOps(ops);
+    if (collectionName === 'vocabulary') {
+      await bumpVocabularyVersionMarker();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, collectionName);
   }
 }
 

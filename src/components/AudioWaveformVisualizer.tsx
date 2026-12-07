@@ -93,7 +93,7 @@ export function AudioWaveformVisualizer({
       </div>
 
       <div className="flex items-center justify-between text-[10px] font-mono font-semibold px-1 tabular-nums">
-        <span className="font-bold text-gold-700 dark:text-gold-400">{formatAudioDuration(currentTime)}</span>
+        <span className="font-bold text-gold-800 dark:text-gold-400">{formatAudioDuration(currentTime)}</span>
         <span className="text-cream-text2">{formatAudioDuration(duration)}</span>
       </div>
     </div>

@@ -25,12 +25,16 @@ import {
 } from '../types/lumad';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
-import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
+import { PaginationBar } from './PaginationBar';
+import { useAudioPlayback } from '../lib/useAudioPlayback';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import { AudioAssetSelect } from './AudioAssetSelect';
 import { ActivitiesCsvImportModal } from './ActivitiesCsvImportModal';
 import { LessonStudyModal } from './LessonStudyModal';
 import { ActivityPreviewModal } from './ActivityPreviewModal';
 import type { BulkActivitiesImportResult } from '../lib/firestoreService';
+
+const ACTIVITIES_PAGE_SIZE = 15;
 
 interface ActivitiesViewProps {
   activities: LearningActivity[];
@@ -41,12 +45,16 @@ interface ActivitiesViewProps {
   readOnly?: boolean;
   onCreate: (activity: LearningActivity) => Promise<void>;
   onUpdate: (activityId: string, patch: Partial<LearningActivity>) => Promise<void>;
+  onBatchUpdate?: (
+    updates: Array<{ id: string; patch: Partial<LearningActivity> }>
+  ) => Promise<void>;
   onDelete: (activityId: string) => Promise<void>;
   onBulkImport?: (
     activities: LearningActivity[],
     mode: 'skipExisting' | 'overwriteExisting'
   ) => Promise<BulkActivitiesImportResult>;
   onDeleteAll?: (activityIds?: string[]) => Promise<number>;
+  onNotify?: (message: string) => void;
 }
 
 const TYPE_LABEL_MAP: Record<ActivityType, string> = {
@@ -66,95 +74,55 @@ export function ActivitiesView({
   readOnly = false,
   onCreate,
   onUpdate,
+  onBatchUpdate,
   onDelete,
   onBulkImport,
   onDeleteAll,
+  onNotify,
 }: ActivitiesViewProps) {
   const [search, setSearch] = useState('');
   const [lessonFilter, setLessonFilter] = useState<string>(initialLessonFilter);
   const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [currentPage, setCurrentPage] = useState(1);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [studyLesson, setStudyLesson] = useState<Lesson | null>(null);
   const [editingActivity, setEditingActivity] = useState<LearningActivity | null>(null);
+  const [initialFormSnapshot, setInitialFormSnapshot] = useState('');
   const [previewActivity, setPreviewActivity] = useState<LearningActivity | null>(null);
   const [deletingActivity, setDeletingActivity] = useState<LearningActivity | null>(null);
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [deleteAllScope, setDeleteAllScope] = useState<'filtered' | 'all'>('all');
   const [deleteAllError, setDeleteAllError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [reorderingActivityId, setReorderingActivityId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [newOptionText, setNewOptionText] = useState('');
   const [newTokenText, setNewTokenText] = useState('');
-  const [playingId, setPlayingId] = useState<string | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const deleteAllModalRef = useRef<HTMLDivElement>(null);
+  const { playingId, playAudio } = useAudioPlayback();
 
-  useEffect(() => {
-    return () => {
-      audioRef.current?.pause();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!deleteAllOpen) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) {
-        setDeleteAllOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [deleteAllOpen, saving]);
+  useFocusTrap({
+    open: Boolean(deleteAllOpen && onDeleteAll),
+    containerRef: deleteAllModalRef,
+    onEscape: () => {
+      if (!saving) setDeleteAllOpen(false);
+    },
+  });
 
   const handlePlayAudio = (activity: LearningActivity) => {
-    audioRef.current?.pause();
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-
-    const speakFallback = () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        const text = activity.targetMansaka.trim() || activity.questionText.trim();
-        if (!text) return;
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.rate = 0.88;
-        utterance.onend = () => setPlayingId(null);
-        utterance.onerror = () => setPlayingId(null);
-        setPlayingId(activity.activityId);
-        window.speechSynthesis.speak(utterance);
-      }
-    };
-
-    const path = resolveSupabaseAudioUrl(activity.audioAssetPath);
-    if (!path) {
-      speakFallback();
-      return;
-    }
-
-    if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('/')) {
-      const audio = new Audio(path);
-      audioRef.current = audio;
-      setPlayingId(activity.activityId);
-      audio.onended = () => setPlayingId(null);
-      audio.onerror = () => {
-        setPlayingId(null);
-        speakFallback();
-      };
-      void audio.play().catch(() => {
-        setPlayingId(null);
-        speakFallback();
-      });
-    } else {
-      speakFallback();
-    }
+    playAudio(
+      activity.audioAssetPath,
+      activity.targetMansaka.trim() || activity.questionText.trim(),
+      activity.activityId
+    );
   };
 
   useEffect(() => {
     setLessonFilter(initialLessonFilter);
+    setCurrentPage(1);
   }, [initialLessonFilter]);
 
   const lessonMap = useMemo(() => new Map(lessons.map((l) => [l.lessonId, l])), [lessons]);
@@ -163,6 +131,7 @@ export function ActivitiesView({
   const [formState, setFormState] = useState<LearningActivity>({
     activityId: '',
     lessonId: lessons[0]?.lessonId ?? '',
+    activityOrder: 1,
     type: 'multipleChoice',
     questionText: '',
     options: ['', ''],
@@ -173,30 +142,122 @@ export function ActivitiesView({
     xpReward: 15,
   });
 
+  const isFormDirty = drawerOpen && JSON.stringify(formState) !== initialFormSnapshot;
+
+  const lessonActivitiesSorted = useMemo(() => {
+    const map = new Map<string, LearningActivity[]>();
+    for (const act of activities) {
+      const list = map.get(act.lessonId) ?? [];
+      list.push(act);
+      map.set(act.lessonId, list);
+    }
+    for (const [, list] of map.entries()) {
+      list.sort((a, b) => {
+        const orderA = a.activityOrder ?? Number.MAX_SAFE_INTEGER;
+        const orderB = b.activityOrder ?? Number.MAX_SAFE_INTEGER;
+        if (orderA !== orderB) return orderA - orderB;
+        return a.activityId.localeCompare(b.activityId);
+      });
+    }
+    return map;
+  }, [activities]);
+
   const filteredActivities = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return activities.filter((a) => {
-      if (lessonFilter !== 'all' && a.lessonId !== lessonFilter) return false;
-      if (typeFilter !== 'all' && a.type !== typeFilter) return false;
-      if (!q) return true;
-      return (
-        a.questionText.toLowerCase().includes(q) ||
-        a.targetMansaka.toLowerCase().includes(q) ||
-        a.activityId.toLowerCase().includes(q)
-      );
-    });
-  }, [activities, search, lessonFilter, typeFilter]);
+    return [...activities]
+      .sort((a, b) => {
+        const lessonA = lessonMap.get(a.lessonId);
+        const lessonB = lessonMap.get(b.lessonId);
+        const unitA = lessonA ? unitMap.get(lessonA.unitId)?.unitNumber ?? 999 : 999;
+        const unitB = lessonB ? unitMap.get(lessonB.unitId)?.unitNumber ?? 999 : 999;
+        if (unitA !== unitB) return unitA - unitB;
+        const lOrderA = lessonA?.lessonOrder ?? 999;
+        const lOrderB = lessonB?.lessonOrder ?? 999;
+        if (lOrderA !== lOrderB) return lOrderA - lOrderB;
+        const aOrderA = a.activityOrder ?? Number.MAX_SAFE_INTEGER;
+        const aOrderB = b.activityOrder ?? Number.MAX_SAFE_INTEGER;
+        if (aOrderA !== aOrderB) return aOrderA - aOrderB;
+        return a.activityId.localeCompare(b.activityId);
+      })
+      .filter((a) => {
+        if (lessonFilter !== 'all' && a.lessonId !== lessonFilter) return false;
+        if (typeFilter !== 'all' && a.type !== typeFilter) return false;
+        if (!q) return true;
+        return (
+          a.questionText.toLowerCase().includes(q) ||
+          a.targetMansaka.toLowerCase().includes(q) ||
+          a.activityId.toLowerCase().includes(q)
+        );
+      });
+  }, [activities, search, lessonFilter, typeFilter, lessonMap, unitMap]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredActivities.length / ACTIVITIES_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const paginatedActivities = useMemo(() => {
+    const start = (safePage - 1) * ACTIVITIES_PAGE_SIZE;
+    return filteredActivities.slice(start, start + ACTIVITIES_PAGE_SIZE);
+  }, [filteredActivities, safePage]);
+
+  const canReorder = !readOnly && lessonFilter !== 'all' && !search.trim() && typeFilter === 'all';
+
+  const handleMoveActivity = async (activity: LearningActivity, direction: -1 | 1) => {
+    const list = lessonActivitiesSorted.get(activity.lessonId) ?? [];
+    const idx = list.findIndex((a) => a.activityId === activity.activityId);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
+
+    const neighbor = list[targetIdx];
+    const currentOrder = activity.activityOrder ?? idx + 1;
+    const rawNeighborOrder = neighbor.activityOrder ?? targetIdx + 1;
+    const neighborOrder =
+      rawNeighborOrder === currentOrder
+        ? direction > 0
+          ? currentOrder + 1
+          : Math.max(1, currentOrder - 1)
+        : rawNeighborOrder;
+    const swappedCurrent = neighborOrder;
+    const swappedNeighbor = neighborOrder === currentOrder ? idx + 1 : currentOrder;
+
+    setActionError(null);
+    setReorderingActivityId(activity.activityId);
+    try {
+      if (onBatchUpdate) {
+        await onBatchUpdate([
+          { id: activity.activityId, patch: { activityOrder: swappedCurrent } },
+          { id: neighbor.activityId, patch: { activityOrder: swappedNeighbor } },
+        ]);
+      } else {
+        await onUpdate(activity.activityId, { activityOrder: swappedCurrent });
+        await onUpdate(neighbor.activityId, { activityOrder: swappedNeighbor });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reorder learning activities.';
+      setActionError(msg);
+      onNotify?.(msg);
+    } finally {
+      setReorderingActivityId(null);
+    }
+  };
 
   const openCreate = () => {
     const defaultLessonId =
       lessonFilter !== 'all' ? lessonFilter : lessons[0]?.lessonId ?? '';
-    setEditingActivity(null);
-    setFormError(null);
-    setNewOptionText('');
-    setNewTokenText('');
-    setFormState({
+    const existingForLesson = lessonActivitiesSorted.get(defaultLessonId) ?? [];
+    const nextOrder =
+      existingForLesson.length > 0
+        ? Math.max(...existingForLesson.map((a, idx) => a.activityOrder ?? idx + 1)) + 1
+        : 1;
+    const initial: LearningActivity = {
       activityId: `act_${Date.now().toString(36)}`,
       lessonId: defaultLessonId,
+      activityOrder: nextOrder,
       type: 'multipleChoice',
       questionText: '',
       options: ['Good day', 'Thank you'],
@@ -205,20 +266,28 @@ export function ActivitiesView({
       targetMansaka: '',
       audioAssetPath: '',
       xpReward: 15,
-    });
+    };
+    setEditingActivity(null);
+    setFormError(null);
+    setNewOptionText('');
+    setNewTokenText('');
+    setFormState(initial);
+    setInitialFormSnapshot(JSON.stringify(initial));
     setDrawerOpen(true);
   };
 
   const openEdit = (activity: LearningActivity) => {
+    const initial: LearningActivity = {
+      ...activity,
+      options: [...(activity.options ?? [])],
+      correctArrangement: [...(activity.correctArrangement ?? [])],
+    };
     setEditingActivity(activity);
     setFormError(null);
     setNewOptionText('');
     setNewTokenText('');
-    setFormState({
-      ...activity,
-      options: [...(activity.options ?? [])],
-      correctArrangement: [...(activity.correctArrangement ?? [])],
-    });
+    setFormState(initial);
+    setInitialFormSnapshot(JSON.stringify(initial));
     setDrawerOpen(true);
   };
 
@@ -453,7 +522,10 @@ export function ActivitiesView({
             <input
               type="search"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setCurrentPage(1);
+              }}
               placeholder="Search question or Mansaka target..."
               className="brand-input w-full py-2 pl-10 pr-3 text-sm"
               aria-label="Search learning activities"
@@ -462,7 +534,10 @@ export function ActivitiesView({
 
           <select
             value={lessonFilter}
-            onChange={(e) => setLessonFilter(e.target.value)}
+            onChange={(e) => {
+              setLessonFilter(e.target.value);
+              setCurrentPage(1);
+            }}
             aria-label="Filter activities by lesson"
             className="brand-input px-3.5 py-2 text-sm font-medium"
           >
@@ -480,7 +555,10 @@ export function ActivitiesView({
 
           <select
             value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
+            onChange={(e) => {
+              setTypeFilter(e.target.value);
+              setCurrentPage(1);
+            }}
             aria-label="Filter activities by exercise type"
             className="brand-input px-3.5 py-2 text-sm font-medium"
           >
@@ -547,6 +625,28 @@ export function ActivitiesView({
         </div>
       </div>
 
+      {actionError && (
+        <div
+          className="flex items-center justify-between gap-3 rounded-[16px] border border-semantic-red/35 bg-semantic-red/10 px-4 py-3 text-sm font-medium text-semantic-red-dark"
+          role="alert"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="rounded-[10px] px-2 py-1 text-xs font-bold hover:bg-semantic-red/10"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {!readOnly && filteredActivities.length > 1 && !canReorder && (
+        <p className="text-xs text-cream-text2">
+          Select a single lesson (with search and type filter cleared) to reorder activities with Up/Down controls.
+        </p>
+      )}
+
       {filteredActivities.length === 0 ? (
         <div className="brand-card px-6 py-12 text-center">
           <p className="text-sm text-cream-text2">
@@ -577,21 +677,24 @@ export function ActivitiesView({
           )}
         </div>
       ) : (
-        <div className="brand-card overflow-hidden">
-          <div className="divide-y divide-cream-border/60">
-            {filteredActivities.map((activity) => {
-              const lesson = lessonMap.get(activity.lessonId);
-              const unit = lesson ? unitMap.get(lesson.unitId) : undefined;
-              const expectsAudio =
-                activity.type === 'listeningExercise' ||
-                activity.type === 'pronunciationPractice';
-              const hasAudio = activity.audioAssetPath.trim().length > 0;
+        <div className="space-y-4">
+          <div className="brand-card overflow-hidden">
+            <div className="divide-y divide-cream-border/60">
+              {paginatedActivities.map((activity) => {
+                const lesson = lessonMap.get(activity.lessonId);
+                const unit = lesson ? unitMap.get(lesson.unitId) : undefined;
+                const expectsAudio =
+                  activity.type === 'listeningExercise' ||
+                  activity.type === 'pronunciationPractice';
+                const hasAudio = activity.audioAssetPath.trim().length > 0;
+                const lessonGroup = lessonActivitiesSorted.get(activity.lessonId) ?? [];
+                const lessonPos = lessonGroup.findIndex((a) => a.activityId === activity.activityId);
 
-              return (
-                <div
-                  key={activity.activityId}
-                  className="flex flex-col justify-between gap-4 p-5 transition-colors hover:bg-gold-50/70 lg:flex-row lg:items-start"
-                >
+                return (
+                  <div
+                    key={activity.activityId}
+                    className="flex flex-col justify-between gap-4 p-5 transition-colors hover:bg-gold-50/70 lg:flex-row lg:items-start"
+                  >
                   <div className="min-w-0 flex-1 space-y-2">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-cream-text2">
                       <span className="font-bold text-forest-500">
@@ -684,6 +787,34 @@ export function ActivitiesView({
                   </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {!readOnly && canReorder && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleMoveActivity(activity, -1)}
+                            disabled={lessonPos <= 0 || reorderingActivityId !== null}
+                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
+                            aria-label={`Move activity ${activity.activityId} up`}
+                            title="Move Up"
+                          >
+                            <ArrowUp className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleMoveActivity(activity, 1)}
+                            disabled={
+                              lessonPos < 0 ||
+                              lessonPos >= lessonGroup.length - 1 ||
+                              reorderingActivityId !== null
+                            }
+                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
+                            aria-label={`Move activity ${activity.activityId} down`}
+                            title="Move Down"
+                          >
+                            <ArrowDown className="h-4 w-4" />
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => setPreviewActivity(activity)}
@@ -716,10 +847,20 @@ export function ActivitiesView({
                         </>
                       )}
                     </div>
-                </div>
-              );
-            })}
+                  </div>
+                );
+              })}
+            </div>
           </div>
+
+          <PaginationBar
+            currentPage={safePage}
+            totalPages={totalPages}
+            totalItems={filteredActivities.length}
+            pageSize={ACTIVITIES_PAGE_SIZE}
+            itemLabel="activities"
+            onPageChange={setCurrentPage}
+          />
         </div>
       )}
 
@@ -736,6 +877,7 @@ export function ActivitiesView({
             : `Type: ${TYPE_LABEL_MAP[formState.type]}`
         }
         copyId={editingActivity?.activityId}
+        hasUnsavedChanges={isFormDirty}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -1167,8 +1309,13 @@ export function ActivitiesView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-all-activities-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) {
+              setDeleteAllOpen(false);
+            }
+          }}
         >
-          <div className="brand-modal w-full max-w-md p-6">
+          <div ref={deleteAllModalRef} tabIndex={-1} className="brand-modal w-full max-w-md p-6 outline-none">
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-start gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-semantic-red/30 bg-semantic-red/10 text-semantic-red-dark">

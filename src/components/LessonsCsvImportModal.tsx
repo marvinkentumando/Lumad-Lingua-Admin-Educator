@@ -332,7 +332,7 @@ export function LessonsCsvImportModal({
                   onClick={handleDownloadTemplate}
                   className="brand-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold"
                 >
-                  <Download className="h-4 w-4 text-gold-700" />
+                  <Download className="h-4 w-4 text-gold-800 dark:text-gold-400" aria-hidden="true" />
                   <span>Download Template</span>
                 </button>
               </div>

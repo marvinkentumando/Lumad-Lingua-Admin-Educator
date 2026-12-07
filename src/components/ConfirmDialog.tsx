@@ -1,11 +1,13 @@
-import { useEffect } from 'react';
+import { useRef } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface ConfirmDialogProps {
   open: boolean;
   title: string;
   description: string;
   confirmLabel?: string;
+  cancelLabel?: string;
   isLoading?: boolean;
   error?: string | null;
   onConfirm: () => void;
@@ -17,21 +19,21 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = 'Delete',
+  cancelLabel = 'Cancel',
   isLoading = false,
   error = null,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isLoading) {
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [open, isLoading, onCancel]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap({
+    open,
+    containerRef: dialogRef,
+    onEscape: () => {
+      if (!isLoading) onCancel();
+    },
+  });
 
   if (!open) return null;
 
@@ -47,7 +49,7 @@ export function ConfirmDialog({
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
     >
-      <div className="brand-modal w-full max-w-md p-6">
+      <div ref={dialogRef} tabIndex={-1} className="brand-modal w-full max-w-md p-6 outline-none">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-semantic-red/30 bg-semantic-red/10 text-semantic-red-dark">
@@ -87,7 +89,7 @@ export function ConfirmDialog({
             disabled={isLoading}
             className="brand-btn-secondary whitespace-nowrap shrink-0 px-4 py-2 text-sm disabled:opacity-50"
           >
-            Cancel
+            {cancelLabel}
           </button>
           <button
             type="button"

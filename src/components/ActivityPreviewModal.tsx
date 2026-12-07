@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
-  Play,
   RotateCcw,
   Sparkles,
   Volume2,
@@ -10,7 +9,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { LearningActivity } from '../types/lumad';
-import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
+import { useAudioPlayback } from '../lib/useAudioPlayback';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface ActivityPreviewModalProps {
   activity: LearningActivity | null;
@@ -28,12 +28,19 @@ export function ActivityPreviewModal({
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [arrangedTokens, setArrangedTokens] = useState<string[]>([]);
   const [submitted, setSubmitted] = useState(false);
-  const [audioPlaying, setAudioPlaying] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const { playingId, playAudio, stopAudio } = useAudioPlayback();
+  const audioPlaying = Boolean(activity && playingId === `preview_${activity.activityId}`);
+
+  useFocusTrap({
+    open: Boolean(activity),
+    containerRef: modalRef,
+    onEscape: onClose,
+  });
 
   // Initialize interactive tokens if word arrangement
   const availableTokens = useMemo(() => {
     if (!activity || activity.type !== 'wordArrangement') return [];
-    // Shuffle slightly for testing arrangement
     const tokens = [...activity.correctArrangement];
     return tokens.sort(() => 0.5 - Math.random());
   }, [activity]);
@@ -41,6 +48,7 @@ export function ActivityPreviewModal({
   const [poolTokens, setPoolTokens] = useState<string[]>([]);
 
   useEffect(() => {
+    stopAudio();
     if (activity?.type === 'wordArrangement') {
       setPoolTokens(availableTokens);
       setArrangedTokens([]);
@@ -48,8 +56,7 @@ export function ActivityPreviewModal({
       setSelectedOption(null);
     }
     setSubmitted(false);
-    setAudioPlaying(false);
-  }, [activity, availableTokens]);
+  }, [activity, availableTokens, stopAudio]);
 
   if (!activity) return null;
 
@@ -59,14 +66,11 @@ export function ActivityPreviewModal({
     activity.type === 'wordMatching';
 
   const handlePlayAudio = () => {
-    if (!activity.audioAssetPath) return;
-    const url = resolveSupabaseAudioUrl(activity.audioAssetPath);
-    if (!url) return;
-    const audio = new Audio(url);
-    setAudioPlaying(true);
-    audio.onended = () => setAudioPlaying(false);
-    audio.onerror = () => setAudioPlaying(false);
-    void audio.play().catch(() => setAudioPlaying(false));
+    playAudio(
+      activity.audioAssetPath,
+      activity.targetMansaka || activity.questionText,
+      `preview_${activity.activityId}`
+    );
   };
 
   const handleAddToken = (token: string, idx: number) => {
@@ -101,9 +105,16 @@ export function ActivityPreviewModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="preview-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-forest-900/60 backdrop-blur-xs select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-forest-900/60 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="brand-modal relative w-full max-w-lg border border-gold-400/40 bg-cream-surface p-6 shadow-2xl">
+      <div
+        ref={modalRef}
+        tabIndex={-1}
+        className="brand-modal relative w-full max-w-lg border border-gold-400/40 bg-cream-surface p-6 shadow-2xl outline-none"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-cream-border pb-4">
           <div>
             <div className="flex items-center gap-2 text-xs font-bold text-forest-600">
@@ -139,7 +150,7 @@ export function ActivityPreviewModal({
           <div className="rounded-[16px] border border-cream-border bg-cream-tint/30 p-4">
             <div className="flex items-center justify-between text-xs font-semibold text-cream-text2 mb-1.5">
               <span>Question Prompt</span>
-              <span className="font-mono font-bold text-gold-600 dark:text-gold-400">+{activity.xpReward} XP</span>
+              <span className="font-mono font-bold text-gold-800 dark:text-gold-400 tabular-nums">+{activity.xpReward} XP</span>
             </div>
             <p className="font-display text-base font-bold text-cream-text">
               {activity.questionText}
@@ -147,7 +158,7 @@ export function ActivityPreviewModal({
 
             {activity.targetMansaka && (
               <div className="mt-2.5 inline-flex items-center gap-2 rounded-[10px] border border-gold-400/60 bg-gold-500/15 px-3 py-1.5 text-xs font-bold text-gold-900 dark:text-gold-200">
-                <span className="text-gold-700 dark:text-gold-400">Target:</span>
+                <span className="text-gold-800 dark:text-gold-400">Target:</span>
                 <span className="text-sm font-extrabold text-cream-text">{activity.targetMansaka}</span>
               </div>
             )}
@@ -157,11 +168,10 @@ export function ActivityPreviewModal({
                 <button
                   type="button"
                   onClick={handlePlayAudio}
-                  disabled={audioPlaying}
                   className="brand-btn-secondary inline-flex items-center gap-2 px-3 py-1.5 text-xs font-bold"
                 >
-                  <Volume2 className={`h-4 w-4 text-forest-600 dark:text-gold-400 ${audioPlaying ? 'animate-bounce' : ''}`} />
-                  <span>{audioPlaying ? 'Playing Audio...' : 'Listen to Audio'}</span>
+                  <Volume2 className={`h-4 w-4 text-forest-600 dark:text-gold-400 ${audioPlaying ? 'animate-bounce' : ''}`} aria-hidden="true" />
+                  <span>{audioPlaying ? 'Stop Audio' : 'Listen to Audio'}</span>
                 </button>
               </div>
             )}
@@ -197,8 +207,8 @@ export function ActivityPreviewModal({
                         <span className="font-mono text-xs text-cream-text3">{idx + 1}.</span>
                         <span>{option}</span>
                       </span>
-                      {submitted && isCorrect && <CheckCircle2 className="h-4 w-4 text-semantic-green" />}
-                      {submitted && isSelected && !isCorrect && <XCircle className="h-4 w-4 text-semantic-red" />}
+                      {submitted && isCorrect && <CheckCircle2 className="h-4 w-4 text-semantic-green-dark" aria-hidden="true" />}
+                      {submitted && isSelected && !isCorrect && <XCircle className="h-4 w-4 text-semantic-red-dark" aria-hidden="true" />}
                     </button>
                   );
                 })}
@@ -220,7 +230,7 @@ export function ActivityPreviewModal({
                         key={`${t}-${idx}`}
                         type="button"
                         onClick={() => handleRemoveToken(t, idx)}
-                        className="rounded-[10px] bg-forest-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs dark:bg-gold-500 dark:text-forest-900"
+                        className="select-none rounded-[10px] bg-forest-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs dark:bg-gold-500 dark:text-forest-900"
                       >
                         {t}
                       </button>
@@ -237,7 +247,7 @@ export function ActivityPreviewModal({
                       key={`${t}-${idx}`}
                       type="button"
                       onClick={() => handleAddToken(t, idx)}
-                      className="rounded-[10px] border border-cream-border bg-cream-surface px-3 py-1.5 text-xs font-bold text-cream-text hover:bg-gold-50 shadow-xs"
+                      className="select-none rounded-[10px] border border-cream-border bg-cream-surface px-3 py-1.5 text-xs font-bold text-cream-text hover:bg-gold-50 shadow-xs"
                     >
                       {t}
                     </button>

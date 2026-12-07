@@ -28,6 +28,8 @@ import {
   type DerivedFlashcard,
 } from '../lib/lessonFlashcards';
 import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
+import { useAudioPlayback } from '../lib/useAudioPlayback';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface LessonStudyModalProps {
   open: boolean;
@@ -72,14 +74,21 @@ export function LessonStudyModal({
   const [pronunciationMode, setPronunciationMode] = useState<'mic' | 'preview' | null>(null);
 
   // Audio playback & pronunciation cancellation refs
-  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const { playingId: sharedPlayingId, playAudio: playSharedAudio, stopAudio } = useAudioPlayback();
   const [playingAudioMode, setPlayingAudioMode] = useState<'native' | 'tts' | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playingAudioId = sharedPlayingId;
   const isMountedRef = useRef(true);
   const rafRef = useRef<number | null>(null);
   const activeStreamRef = useRef<MediaStream | null>(null);
   const activeAudioCtxRef = useRef<AudioContext | null>(null);
   const pronounceSessionRef = useRef(0);
+
+  useFocusTrap({
+    open: Boolean(open && lesson),
+    containerRef: modalRef,
+    onEscape: onClose,
+  });
 
   const stopActivePronunciation = () => {
     pronounceSessionRef.current += 1;
@@ -103,23 +112,16 @@ export function LessonStudyModal({
     return () => {
       isMountedRef.current = false;
       stopActivePronunciation();
-      audioRef.current?.pause();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopAudio();
     };
-  }, []);
+  }, [stopAudio]);
 
   // Reset internal state when lesson changes or modal closes
   useEffect(() => {
     if (!open) {
       stopActivePronunciation();
-      audioRef.current?.pause();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopAudio();
       setIsPronouncing(false);
-      setPlayingAudioId(null);
       setPlayingAudioMode(null);
       return;
     }
@@ -137,9 +139,8 @@ export function LessonStudyModal({
     setIsPronouncing(false);
     setPronunciationScore(null);
     setPronunciationMode(null);
-    setPlayingAudioId(null);
     setPlayingAudioMode(null);
-  }, [open, lesson?.lessonId]);
+  }, [open, lesson?.lessonId, stopAudio]);
 
   // Filter activities for this lesson
   const lessonActivities = useMemo(() => {
@@ -157,50 +158,10 @@ export function LessonStudyModal({
   const currentActivity = lessonActivities[currentActivityIndex] as LearningActivity | undefined;
 
   const playAudio = (pathOrUrl?: string, fallbackText?: string, idKey?: string) => {
-    audioRef.current?.pause();
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-
     const key = idKey ?? pathOrUrl ?? fallbackText ?? 'audio';
-    setPlayingAudioId(key);
-
-    const speakFallback = () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window && fallbackText) {
-        setPlayingAudioMode('tts');
-        const utterance = new SpeechSynthesisUtterance(fallbackText);
-        utterance.rate = 0.88;
-        utterance.onend = () => {
-          setPlayingAudioId(null);
-          setPlayingAudioMode(null);
-        };
-        utterance.onerror = () => {
-          setPlayingAudioId(null);
-          setPlayingAudioMode(null);
-        };
-        window.speechSynthesis.speak(utterance);
-      } else {
-        setTimeout(() => {
-          setPlayingAudioId(null);
-          setPlayingAudioMode(null);
-        }, 800);
-      }
-    };
-
     const resolved = resolveSupabaseAudioUrl(pathOrUrl ?? '');
-    if (resolved && (resolved.startsWith('http://') || resolved.startsWith('https://') || resolved.startsWith('/'))) {
-      const audio = new Audio(resolved);
-      audioRef.current = audio;
-      setPlayingAudioMode('native');
-      audio.onended = () => {
-        setPlayingAudioId(null);
-        setPlayingAudioMode(null);
-      };
-      audio.onerror = () => speakFallback();
-      void audio.play().catch(() => speakFallback());
-    } else {
-      speakFallback();
-    }
+    setPlayingAudioMode(resolved ? 'native' : 'tts');
+    playSharedAudio(pathOrUrl, fallbackText ?? '', key);
   };
 
   // Flashcard controls
@@ -407,21 +368,28 @@ export function LessonStudyModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="lesson-study-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="brand-modal flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden bg-cream-surface">
+      <div
+        ref={modalRef}
+        tabIndex={-1}
+        className="brand-modal flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden bg-cream-surface outline-none"
+      >
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-cream-border/70 px-6 py-4">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-gold-300 bg-gold-100 text-gold-800">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-gold-300 bg-gold-100 text-gold-800 dark:bg-gold-500/20 dark:text-gold-400">
               <BookOpen className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 text-xs font-bold text-cream-text2">
-                <span className="text-forest-500">
+                <span className="text-forest-500 dark:text-gold-400">
                   {unit ? `Unit ${unit.unitNumber} · ` : ''}Lesson #{lesson.lessonOrder}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono text-gold-800 tabular-nums">+{lesson.xpReward} XP</span>
+                <span className="font-mono text-gold-800 dark:text-gold-400 tabular-nums">+{lesson.xpReward} XP</span>
               </div>
               <h2
                 id="lesson-study-title"
@@ -443,13 +411,20 @@ export function LessonStudyModal({
         </div>
 
         {/* Stepper / Tab Switcher */}
-        <div className="flex border-b border-cream-border/70 bg-cream-tint/30 px-6">
+        <div
+          role="tablist"
+          aria-label="Lesson study sections"
+          className="flex max-w-full overflow-x-auto border-b border-cream-border/70 bg-cream-tint/30 px-4 sm:px-6"
+        >
           <button
             type="button"
+            role="tab"
+            id="study-tab-overview"
+            aria-selected={activeTab === 'overview'}
             onClick={() => setActiveTab('overview')}
-            className={`flex items-center gap-2 border-b-2 px-4 py-3 text-xs font-bold transition-colors ${
+            className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-xs font-bold transition-colors ${
               activeTab === 'overview'
-                ? 'border-forest-500 text-forest-500'
+                ? 'border-forest-500 text-forest-500 dark:border-gold-400 dark:text-gold-400'
                 : 'border-transparent text-cream-text2 hover:text-cream-text'
             }`}
           >
@@ -459,10 +434,13 @@ export function LessonStudyModal({
 
           <button
             type="button"
+            role="tab"
+            id="study-tab-flashcards"
+            aria-selected={activeTab === 'flashcards'}
             onClick={() => setActiveTab('flashcards')}
-            className={`flex items-center gap-2 border-b-2 px-4 py-3 text-xs font-bold transition-colors ${
+            className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-xs font-bold transition-colors ${
               activeTab === 'flashcards'
-                ? 'border-forest-500 text-forest-500'
+                ? 'border-forest-500 text-forest-500 dark:border-gold-400 dark:text-gold-400'
                 : 'border-transparent text-cream-text2 hover:text-cream-text'
             }`}
           >
@@ -474,10 +452,13 @@ export function LessonStudyModal({
 
           <button
             type="button"
+            role="tab"
+            id="study-tab-practice"
+            aria-selected={activeTab === 'practice'}
             onClick={() => setActiveTab('practice')}
-            className={`flex items-center gap-2 border-b-2 px-4 py-3 text-xs font-bold transition-colors ${
+            className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-xs font-bold transition-colors ${
               activeTab === 'practice'
-                ? 'border-forest-500 text-forest-500'
+                ? 'border-forest-500 text-forest-500 dark:border-gold-400 dark:text-gold-400'
                 : 'border-transparent text-cream-text2 hover:text-cream-text'
             }`}
           >

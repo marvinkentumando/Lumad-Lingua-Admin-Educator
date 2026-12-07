@@ -227,7 +227,8 @@
     transform: rotateY(180deg);
   }
 
-  select.brand-input option {
+  select.brand-input option,
+  select option {
     background-color: var(--cream-surface);
     color: var(--cream-text);
   }
@@ -247,9 +248,14 @@
 
 /* Soft tinted surfaces & hovers (kept separate from palette text tokens) */
 .dark .bg-gold-50,
+.dark .bg-gold-50\/40,
+.dark .bg-gold-50\/50,
 .dark .bg-gold-50\/60,
 .dark .bg-gold-50\/70,
 .dark .hover\:bg-gold-50:hover,
+.dark .hover\:bg-gold-50\/40:hover,
+.dark .hover\:bg-gold-50\/50:hover,
+.dark .hover\:bg-gold-50\/60:hover,
 .dark .hover\:bg-gold-50\/70:hover {
   background-color: rgba(255, 194, 0, 0.10);
 }

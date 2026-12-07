@@ -43,6 +43,7 @@ interface SettingsViewProps {
     targetId?: string;
     details?: Record<string, unknown>;
   }) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const PRONUNCIATION_OPTIONS: {
@@ -101,7 +102,7 @@ const SENTIMENT_OPTIONS: {
   },
 ];
 
-export function SettingsView({ settings, onSave, onAuditTokenEvent }: SettingsViewProps) {
+export function SettingsView({ settings, onSave, onAuditTokenEvent, onDirtyChange }: SettingsViewProps) {
   const [pronunciationAlgorithm, setPronunciationAlgorithm] = useState<PronunciationAlgorithm>(
     settings.pronunciationAlgorithm
   );
@@ -207,6 +208,16 @@ export function SettingsView({ settings, onSave, onAuditTokenEvent }: SettingsVi
     sentimentAnalysisModel !== settings.sentimentAnalysisModel ||
     apifyEnabled !== settings.apifyEnabled ||
     hasPendingToken;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const selectedPronunciation =
     PRONUNCIATION_OPTIONS.find((opt) => opt.value === pronunciationAlgorithm) ??
@@ -476,8 +487,10 @@ export function SettingsView({ settings, onSave, onAuditTokenEvent }: SettingsVi
                     }`}
                   >
                     <span
-                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
-                        apifyEnabled ? 'translate-x-6' : 'translate-x-1'
+                      className={`inline-block h-5 w-5 transform rounded-full shadow-xs transition-transform ${
+                        apifyEnabled
+                          ? 'translate-x-6 bg-white dark:bg-forest-900'
+                          : 'translate-x-1 bg-white dark:bg-cream-text2'
                       }`}
                     />
                   </button>
@@ -604,6 +617,9 @@ export function SettingsView({ settings, onSave, onAuditTokenEvent }: SettingsVi
 
                   <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-12">
                     <div className="sm:col-span-4">
+                      <label htmlFor="apify-token-label" className="sr-only">
+                        Apify token label (optional)
+                      </label>
                       <input
                         id="apify-token-label"
                         type="text"
@@ -612,6 +628,7 @@ export function SettingsView({ settings, onSave, onAuditTokenEvent }: SettingsVi
                           setApifyTokenLabelInput(e.target.value);
                           setSavedNotice(false);
                         }}
+                        aria-label="Apify token label (optional)"
                         placeholder="Label (e.g., Backup Account)"
                         className="brand-input w-full px-3 py-2.5 text-xs font-medium"
                       />
@@ -671,7 +688,7 @@ export function SettingsView({ settings, onSave, onAuditTokenEvent }: SettingsVi
                     )}
 
                   <p className="mt-2 text-xs leading-relaxed text-cream-text2">
-                    Saved tokens stay exclusively on the backend server (never written to Firestore or exposed back to browsers). For permanent persistence across Vercel or cloud redeploys, add <code className="font-mono">APIFY_TOKEN</code> in your deployment Environment Variables or AI Studio Secrets.
+                    Clicking <strong>Add</strong> saves tokens immediately to the backend vault (never written to Firestore or exposed back to browsers), whereas toggles and model choices apply when you click <strong>Save Settings</strong> below. For permanent persistence across cloud redeploys, add <code className="font-mono">APIFY_TOKEN</code> in your deployment Environment Variables.
                   </p>
                 </div>
               </div>

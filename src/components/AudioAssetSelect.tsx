@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Music, RefreshCw, Search, Upload, Volume2, X } from 'lucide-react';
 import { MANSAKA_AUDIO_CATALOG, type AudioCatalogItem } from '../lib/audioCatalog';
 import { fetchSupabaseAudioFiles, uploadSupabaseAudioFile } from '../lib/supabaseClient';
-import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
+import { useAudioPlayback } from '../lib/useAudioPlayback';
 
 interface AudioAssetSelectProps {
   value: string;
@@ -17,7 +17,6 @@ export function AudioAssetSelect({
   id,
   placeholder = 'audio/dataset/... or URL',
 }: AudioAssetSelectProps) {
-  const [isPlaying, setIsPlaying] = useState(false);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [supabaseFiles, setSupabaseFiles] = useState<string[]>([]);
@@ -30,18 +29,15 @@ export function AudioAssetSelect({
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-
-  useEffect(() => {
-    return () => {
-      audioRef.current?.pause();
-      audioRef.current = null;
-    };
-  }, []);
+  const { playingId, playAudio, stopAudio } = useAudioPlayback(() => {
+    setPlayError('Unable to resolve or play audio asset URL.');
+  });
+  const isPlaying = playingId === 'audio-asset-select-preview';
 
   useEffect(() => {
     setPlayError(null);
-  }, [value]);
+    stopAudio();
+  }, [value, stopAudio]);
 
   const loadSupabaseAudio = async (forceRefresh = false) => {
     setLoading(true);
@@ -103,35 +99,11 @@ export function AudioAssetSelect({
 
   const handleTestPlay = () => {
     setPlayError(null);
-    audioRef.current?.pause();
-    const resolved = resolveSupabaseAudioUrl(value);
-    if (!resolved) {
+    if (!value.trim()) {
       setPlayError('Unable to resolve audio asset URL.');
       return;
     }
-    try {
-      const audio = new Audio(resolved);
-      audioRef.current = audio;
-      setIsPlaying(true);
-      audio.onended = () => {
-        if (audioRef.current === audio) setIsPlaying(false);
-      };
-      audio.onerror = () => {
-        if (audioRef.current === audio) {
-          setIsPlaying(false);
-          setPlayError('Unable to preview audio file.');
-        }
-      };
-      void audio.play().catch(() => {
-        if (audioRef.current === audio) {
-          setIsPlaying(false);
-          setPlayError('Unable to preview audio file.');
-        }
-      });
-    } catch {
-      setIsPlaying(false);
-      setPlayError('Unable to preview audio file.');
-    }
+    playAudio(value, '', 'audio-asset-select-preview');
   };
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -197,15 +169,17 @@ export function AudioAssetSelect({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search audio (e.g. dataset, greetings, isa)..."
+              aria-label="Search audio asset catalog"
               className="brand-input w-full py-1.5 pl-9 pr-8 text-xs font-medium"
             />
             {search && (
               <button
                 type="button"
                 onClick={() => setSearch('')}
+                aria-label="Clear audio search"
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-cream-text2 hover:text-cream-text"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -245,6 +219,7 @@ export function AudioAssetSelect({
                 value={uploadFolder}
                 onChange={(e) => setUploadFolder(e.target.value)}
                 placeholder="Word folder (optional, e.g. madyaw)"
+                aria-label="Target audio folder name"
                 className="brand-input flex-1 min-w-[160px] px-2.5 py-1.5 text-xs"
                 disabled={uploading}
               />

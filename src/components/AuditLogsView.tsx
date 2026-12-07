@@ -237,6 +237,7 @@ export function AuditLogsView({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search by user name, email, module, or summary..."
+                aria-label="Search audit logs"
                 className="brand-input w-full py-2 pl-9 pr-3 text-xs"
               />
             </div>
@@ -422,6 +423,8 @@ export function AuditLogsView({
                           <button
                             type="button"
                             onClick={() => setExpandedId(isExpanded ? null : entry.id)}
+                            aria-expanded={isExpanded}
+                            aria-controls={`audit-details-${entry.id}`}
                             className="inline-flex items-center gap-1 rounded-[10px] border border-cream-border bg-cream-surface px-2.5 py-1 text-[11px] font-bold text-cream-text hover:bg-gold-50"
                           >
                             {isExpanded ? (
@@ -434,7 +437,11 @@ export function AuditLogsView({
                         </td>
                       </tr>
                       {isExpanded && (
-                        <tr key={`${entry.id}_details`} className="bg-cream-tint/40">
+                        <tr
+                          key={`${entry.id}_details`}
+                          id={`audit-details-${entry.id}`}
+                          className="bg-cream-tint/40"
+                        >
                           <td colSpan={7} className="px-5 py-3 text-xs">
                             <div className="flex flex-wrap gap-x-6 gap-y-2 text-cream-text2">
                               <span>

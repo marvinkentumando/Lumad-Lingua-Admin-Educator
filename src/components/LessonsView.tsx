@@ -35,6 +35,7 @@ interface LessonsViewProps {
   readOnly?: boolean;
   onCreate: (lesson: Lesson) => Promise<void>;
   onUpdate: (lessonId: string, patch: Partial<Lesson>) => Promise<void>;
+  onBatchUpdate?: (updates: Array<{ id: string; patch: Partial<Lesson> }>) => Promise<void>;
   onDelete: (lessonId: string) => Promise<void>;
   onOpenLessonActivities: (lessonId: string) => void;
   onImportFlashcards?: (
@@ -58,6 +59,7 @@ export function LessonsView({
   readOnly = false,
   onCreate,
   onUpdate,
+  onBatchUpdate,
   onDelete,
   onOpenLessonActivities,
   onImportFlashcards,
@@ -72,6 +74,7 @@ export function LessonsView({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [importFlashcardsOpen, setImportFlashcardsOpen] = useState(false);
   const [editingLesson, setEditingLesson] = useState<Lesson | null>(null);
+  const [initialFormSnapshot, setInitialFormSnapshot] = useState<string>('');
   const [deletingLesson, setDeletingLesson] = useState<Lesson | null>(null);
   const [studyLessonId, setStudyLessonId] = useState<string | null>(null);
   const [flashcardsLessonId, setFlashcardsLessonId] = useState<string | null>(null);
@@ -79,6 +82,7 @@ export function LessonsView({
   const [reorderingLessonId, setReorderingLessonId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const studyLesson = useMemo(
     () => (studyLessonId ? lessons.find((l) => l.lessonId === studyLessonId) ?? null : null),
@@ -150,6 +154,8 @@ export function LessonsView({
     return map;
   }, [lessons]);
 
+  const isFormDirty = drawerOpen && JSON.stringify(formState) !== initialFormSnapshot;
+
   const handleMoveLesson = async (lesson: Lesson, direction: -1 | 1) => {
     const unitLessons = lessonsByUnitSorted.get(lesson.unitId) ?? [];
     const idx = unitLessons.findIndex((l) => l.lessonId === lesson.lessonId);
@@ -164,17 +170,25 @@ export function LessonsView({
           ? currentOrder + 1
           : Math.max(1, currentOrder - 1)
         : neighbor.lessonOrder;
+    const swappedCurrent = neighborOrder;
+    const swappedNeighbor = neighborOrder === currentOrder ? idx + 1 : currentOrder;
 
+    setActionError(null);
     setReorderingLessonId(lesson.lessonId);
     try {
-      await Promise.all([
-        onUpdate(lesson.lessonId, { lessonOrder: neighborOrder }),
-        onUpdate(neighbor.lessonId, {
-          lessonOrder: neighborOrder === currentOrder ? idx + 1 : currentOrder,
-        }),
-      ]);
-    } catch {
-      // Error surfaced via parent alert banner
+      if (onBatchUpdate) {
+        await onBatchUpdate([
+          { id: lesson.lessonId, patch: { lessonOrder: swappedCurrent } },
+          { id: neighbor.lessonId, patch: { lessonOrder: swappedNeighbor } },
+        ]);
+      } else {
+        await onUpdate(lesson.lessonId, { lessonOrder: swappedCurrent });
+        await onUpdate(neighbor.lessonId, { lessonOrder: swappedNeighbor });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reorder lessons.';
+      setActionError(msg);
+      onNotify?.(msg);
     } finally {
       setReorderingLessonId(null);
     }
@@ -188,23 +202,27 @@ export function LessonsView({
       existingInUnit.length > 0
         ? Math.max(...existingInUnit.map((l) => l.lessonOrder)) + 1
         : 1;
-    setEditingLesson(null);
-    setFormError(null);
-    setFormState({
+    const initial: Lesson = {
       lessonId: `lesson_${Date.now().toString(36)}`,
       unitId: defaultUnitId,
       title: '',
       description: '',
       lessonOrder: nextOrder,
       xpReward: 50,
-    });
+    };
+    setEditingLesson(null);
+    setFormError(null);
+    setFormState(initial);
+    setInitialFormSnapshot(JSON.stringify(initial));
     setDrawerOpen(true);
   };
 
   const openEdit = (lesson: Lesson) => {
+    const initial = { ...lesson };
     setEditingLesson(lesson);
     setFormError(null);
-    setFormState({ ...lesson });
+    setFormState(initial);
+    setInitialFormSnapshot(JSON.stringify(initial));
     setDrawerOpen(true);
   };
 
@@ -338,6 +356,28 @@ export function LessonsView({
           </div>
         )}
       </div>
+
+      {actionError && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-semantic-red/30 bg-semantic-red/10 px-4 py-3 text-sm font-medium text-semantic-red-dark"
+          role="alert"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-xs font-bold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {!readOnly && search.trim() && lessons.length > 1 && (
+        <p className="text-xs font-medium text-cream-text2">
+          Clear the search box to reorder lessons within each unit.
+        </p>
+      )}
 
       <div className="brand-card overflow-hidden">
         <div className="overflow-x-auto">
@@ -512,6 +552,7 @@ export function LessonsView({
         title={editingLesson ? `Edit Lesson: ${editingLesson.title}` : 'Create Unit Lesson'}
         subtitle={editingLesson ? `ID: ${editingLesson.lessonId}` : 'New Unit Lesson'}
         copyId={editingLesson?.lessonId}
+        hasUnsavedChanges={isFormDirty}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -654,8 +695,12 @@ export function LessonsView({
         }
         confirmLabel="Delete Lesson"
         isLoading={saving}
+        error={deleteError}
         onConfirm={handleConfirmDelete}
-        onCancel={() => setDeletingLesson(null)}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeletingLesson(null);
+        }}
       />
 
       <LessonStudyModal

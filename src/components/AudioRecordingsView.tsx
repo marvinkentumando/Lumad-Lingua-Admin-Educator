@@ -60,6 +60,7 @@ import {
   type SupabaseAudioObject,
 } from '../lib/supabaseClient';
 import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import type {
   AudioRecordingMetadata,
   LearningActivity,
@@ -180,9 +181,18 @@ export function AudioRecordingsView({
 
   // Batch auto-match state
   const [autoMatchOpen, setAutoMatchOpen] = useState(false);
+  const autoMatchModalRef = useRef<HTMLDivElement>(null);
   const [autoMatchCandidates, setAutoMatchCandidates] = useState<AutoMatchCandidate[]>([]);
   const [autoMatchMakePrimary, setAutoMatchMakePrimary] = useState(false);
   const [applyingAutoMatch, setApplyingAutoMatch] = useState(false);
+
+  useFocusTrap({
+    open: autoMatchOpen,
+    containerRef: autoMatchModalRef,
+    onEscape: () => {
+      if (!applyingAutoMatch) setAutoMatchOpen(false);
+    },
+  });
 
   const loadAll = useCallback(async (forceRefresh = false) => {
     setLoading(true);
@@ -1967,6 +1977,7 @@ export function AudioRecordingsView({
               value={uploadWordSearch}
               onChange={(e) => setUploadWordSearch(e.target.value)}
               placeholder="Search Mansaka or English words to link..."
+              aria-label="Search vocabulary words to link"
               className="brand-input w-full px-3 py-1.5 text-xs"
             />
             <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
@@ -2318,8 +2329,17 @@ export function AudioRecordingsView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="audio-automatch-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !applyingAutoMatch) {
+              setAutoMatchOpen(false);
+            }
+          }}
         >
-          <div className="brand-modal flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden bg-cream-surface">
+          <div
+            ref={autoMatchModalRef}
+            tabIndex={-1}
+            className="brand-modal flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden bg-cream-surface outline-none"
+          >
             <div className="flex items-start justify-between gap-4 border-b border-cream-border/70 px-6 py-4">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-gold-400/50 bg-gold-50 text-gold-800 dark:bg-gold-500/20 dark:text-gold-400">

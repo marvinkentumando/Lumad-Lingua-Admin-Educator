@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   BarChart3,
   Check,
   Copy,
@@ -26,6 +27,7 @@ import type {
 import type { ProvisionUserInput } from '../lib/authService';
 import { toCsvRow } from '../lib/csvExport';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PaginationBar } from './PaginationBar';
 import { SlideOverDrawer } from './SlideOverDrawer';
 
 interface UsersViewProps {
@@ -105,9 +107,13 @@ export function UsersView({
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | AdminRole>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [sortBy, setSortBy] = useState<'default' | 'name' | 'role' | 'status'>('default');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [initialFormSnapshot, setInitialFormSnapshot] = useState('');
   const [editingUser, setEditingUser] = useState<UnifiedUserRow | null>(null);
   const [deletingUser, setDeletingUser] = useState<UnifiedUserRow | null>(null);
+  const [pendingAdminPromotion, setPendingAdminPromotion] = useState<UnifiedUserRow | null>(null);
   const [saving, setSaving] = useState(false);
   const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -245,6 +251,7 @@ export function UsersView({
         currentUnitId: '',
         currentLessonId: '',
         role: userRoles[currentUserId] ?? 'admin',
+        status: 'active',
         hasLearnerProfile: false,
       });
     }
@@ -282,7 +289,7 @@ export function UsersView({
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return unifiedUsers.filter((u) => {
+    const filtered = unifiedUsers.filter((u) => {
       if (roleFilter !== 'all' && u.role !== roleFilter) return false;
       if (statusFilter !== 'all' && (u.status ?? 'active') !== statusFilter) return false;
       if (!q) return true;
@@ -292,11 +299,28 @@ export function UsersView({
         u.userId.toLowerCase().includes(q)
       );
     });
-  }, [unifiedUsers, search, roleFilter, statusFilter]);
+    if (sortBy === 'default') return filtered;
+    const dir = sortDir === 'asc' ? 1 : -1;
+    const roleOrder: Record<AdminRole, number> = { admin: 0, educator: 1, learner: 2 };
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'name') return a.name.localeCompare(b.name) * dir;
+      if (sortBy === 'role') return (roleOrder[a.role] - roleOrder[b.role]) * dir;
+      return ((a.status ?? 'active').localeCompare(b.status ?? 'active')) * dir;
+    });
+  }, [unifiedUsers, search, roleFilter, statusFilter, sortBy, sortDir]);
+
+  const toggleUserSort = (col: 'name' | 'role' | 'status') => {
+    if (sortBy !== col) {
+      setSortBy(col);
+      setSortDir('asc');
+      return;
+    }
+    setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+  };
 
   useEffect(() => {
     setPage(1);
-  }, [search, roleFilter, statusFilter]);
+  }, [search, roleFilter, statusFilter, sortBy, sortDir]);
 
   useEffect(() => {
     const validIds = new Set(unifiedUsers.map((u) => u.userId));
@@ -345,13 +369,19 @@ export function UsersView({
     });
   };
 
+  const isDrawerDirty = Boolean(
+    drawerOpen &&
+      initialFormSnapshot &&
+      JSON.stringify({ formState, selectedRoleState, selectedStatusState }) !== initialFormSnapshot
+  );
+
   const openCreate = () => {
     setEditingUser(null);
     setFormError(null);
     setResetFeedback(null);
-    setSelectedRoleState('learner');
-    setSelectedStatusState('active');
-    setFormState({
+    const nextRole: AdminRole = 'learner';
+    const nextStatus: 'active' | 'suspended' = 'active';
+    const nextForm: LearnerUser = {
       userId: `uid_${Date.now().toString(36)}`,
       name: '',
       email: '',
@@ -361,7 +391,13 @@ export function UsersView({
       currentUnitId: '',
       currentLessonId: '',
       status: 'active',
-    });
+    };
+    setSelectedRoleState(nextRole);
+    setSelectedStatusState(nextStatus);
+    setFormState(nextForm);
+    setInitialFormSnapshot(
+      JSON.stringify({ formState: nextForm, selectedRoleState: nextRole, selectedStatusState: nextStatus })
+    );
     setDrawerOpen(true);
   };
 
@@ -369,9 +405,9 @@ export function UsersView({
     setEditingUser(user);
     setFormError(null);
     setResetFeedback(null);
-    setSelectedRoleState(user.role);
-    setSelectedStatusState(user.status === 'suspended' ? 'suspended' : 'active');
-    setFormState({
+    const nextRole = user.role;
+    const nextStatus: 'active' | 'suspended' = user.status === 'suspended' ? 'suspended' : 'active';
+    const nextForm: LearnerUser = {
       userId: user.userId,
       name: user.name,
       email: user.email,
@@ -380,8 +416,14 @@ export function UsersView({
       streakDays: user.streakDays,
       currentUnitId: user.currentUnitId,
       currentLessonId: user.currentLessonId,
-      status: user.status === 'suspended' ? 'suspended' : 'active',
-    });
+      status: nextStatus,
+    };
+    setSelectedRoleState(nextRole);
+    setSelectedStatusState(nextStatus);
+    setFormState(nextForm);
+    setInitialFormSnapshot(
+      JSON.stringify({ formState: nextForm, selectedRoleState: nextRole, selectedStatusState: nextStatus })
+    );
     setDrawerOpen(true);
   };
 
@@ -1020,9 +1062,36 @@ export function UsersView({
                     className="h-4 w-4 accent-forest-600"
                   />
                 </th>
-                <th className="px-4 py-3">User</th>
-                <th className="px-4 py-3">Role</th>
-                <th className="px-4 py-3">Account Status</th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleUserSort('name')}
+                    className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                  >
+                    <span>User</span>
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleUserSort('role')}
+                    className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                  >
+                    <span>Role</span>
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleUserSort('status')}
+                    className="inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.8px] hover:text-cream-text"
+                  >
+                    <span>Account Status</span>
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
@@ -1127,7 +1196,7 @@ export function UsersView({
                             >
                               <span>{user.userId}</span>
                               {copiedId === user.userId ? (
-                                <Check className="h-3 w-3 text-semantic-green" aria-hidden="true" />
+                                <Check className="h-3 w-3 text-semantic-green-dark" aria-hidden="true" />
                               ) : (
                                 <Copy className="h-3 w-3" aria-hidden="true" />
                               )}
@@ -1140,16 +1209,21 @@ export function UsersView({
                           <select
                             value={user.role}
                             disabled={isCurrentUser || updatingRoleId === user.userId || bulkApplying}
-                            onChange={(e) =>
-                              void handleInlineRoleChange(user, e.target.value as AdminRole)
-                            }
+                            onChange={(e) => {
+                              const nextRole = e.target.value as AdminRole;
+                              if (nextRole === 'admin' && user.role !== 'admin') {
+                                setPendingAdminPromotion(user);
+                                return;
+                              }
+                              void handleInlineRoleChange(user, nextRole);
+                            }}
                             aria-label={`Change role for ${user.name}`}
-                            className={`rounded-[12px] px-3 py-1 text-xs font-bold transition-colors disabled:opacity-50 ${
+                            className={`brand-input rounded-[12px] px-3 py-1 text-xs font-bold transition-colors disabled:opacity-50 ${
                               user.role === 'admin'
-                                ? 'bg-gold-100 text-gold-900 border border-gold-300'
+                                ? 'bg-gold-100 text-gold-900 border-gold-300 dark:bg-gold-500/20 dark:text-gold-300 dark:border-gold-500/40'
                                 : user.role === 'educator'
-                                  ? 'bg-forest-50 text-forest-700 border border-forest-300'
-                                  : 'bg-cream-tint text-cream-text2 border border-cream-border'
+                                  ? 'bg-forest-50 text-forest-700 border-forest-300 dark:bg-forest-800 dark:text-cream-text dark:border-forest-500/40'
+                                  : 'bg-cream-tint text-cream-text2 border-cream-border'
                             }`}
                           >
                             <option value="admin">Administrator</option>
@@ -1193,7 +1267,7 @@ export function UsersView({
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1">
-                          {user.role === 'learner' && user.hasLearnerProfile && (
+                          {user.role === 'learner' && (user.hasLearnerProfile || user.hasProgressOnly) && (
                             <button
                               type="button"
                               onClick={() => onInspectProgress(user.userId)}
@@ -1249,34 +1323,15 @@ export function UsersView({
           </table>
         </div>
         {filteredUsers.length > PAGE_SIZE && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-cream-border bg-cream-tint/35 px-4 py-2.5 text-xs font-semibold text-cream-text2">
-            <span>
-              Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, filteredUsers.length)} of{' '}
-              {filteredUsers.length}
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="brand-btn-secondary px-2.5 py-1 text-xs disabled:opacity-40"
-              >
-                Previous
-              </button>
-              <span className="px-2 font-mono">
-                Page {page} / {Math.max(1, Math.ceil(filteredUsers.length / PAGE_SIZE))}
-              </span>
-              <button
-                type="button"
-                disabled={page >= Math.ceil(filteredUsers.length / PAGE_SIZE)}
-                onClick={() =>
-                  setPage((p) => Math.min(Math.ceil(filteredUsers.length / PAGE_SIZE), p + 1))
-                }
-                className="brand-btn-secondary px-2.5 py-1 text-xs disabled:opacity-40"
-              >
-                Next
-              </button>
-            </div>
+          <div className="border-t border-cream-border bg-cream-tint/20 p-3">
+            <PaginationBar
+              currentPage={page}
+              totalPages={Math.max(1, Math.ceil(filteredUsers.length / PAGE_SIZE))}
+              totalItems={filteredUsers.length}
+              pageSize={PAGE_SIZE}
+              itemLabel="users"
+              onPageChange={setPage}
+            />
           </div>
         )}
       </div>
@@ -1297,6 +1352,7 @@ export function UsersView({
         title={editingUser ? `Edit User: ${editingUser.name}` : 'Create User Account'}
         subtitle={editingUser ? `ID: ${editingUser.userId}` : 'New User Account & Role'}
         copyId={editingUser?.userId}
+        hasUnsavedChanges={isDrawerDirty}
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -1466,6 +1522,25 @@ export function UsersView({
           </div>
         </form>
       </SlideOverDrawer>
+
+      <ConfirmDialog
+        open={Boolean(pendingAdminPromotion)}
+        title="Grant Administrator Privileges?"
+        description={
+          pendingAdminPromotion
+            ? `Promote ${pendingAdminPromotion.name} (${pendingAdminPromotion.email || pendingAdminPromotion.userId}) to Administrator? Administrators have full read/write access across curriculum, users, system settings, and audit logs.`
+            : ''
+        }
+        confirmLabel="Promote to Admin"
+        isLoading={Boolean(updatingRoleId)}
+        onConfirm={() => {
+          if (!pendingAdminPromotion) return;
+          const target = pendingAdminPromotion;
+          setPendingAdminPromotion(null);
+          void handleInlineRoleChange(target, 'admin');
+        }}
+        onCancel={() => setPendingAdminPromotion(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(deletingUser)}

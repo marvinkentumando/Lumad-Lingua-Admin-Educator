@@ -47,13 +47,16 @@ export function OverviewView({
     archivedClassroomsCount,
     unlockedUnits,
     avgMastery,
+    hasMasteryData,
     sortedUnits,
     progressByUserId,
     unitTitleById,
     userById,
     enrolledStudentIds,
     avgClassMastery,
+    hasClassMasteryData,
     studentsNeedingSupport,
+    studentsNeedingSupportTotal,
     unitCountsById,
     classroomHealthRows,
   } = useMemo(() => {
@@ -68,13 +71,13 @@ export function OverviewView({
     const archivedCount = db.classrooms.length - activeClasses.length;
 
     const unlocked = db.learning_units.filter((u) => u.isUnlocked).length;
-    const masteryAvg =
-      progressForLearners.length > 0
-        ? Math.round(
-            progressForLearners.reduce((sum, p) => sum + p.overallMasteryPercentage, 0) /
-              progressForLearners.length
-          )
-        : 0;
+    const masteryDataExists = progressForLearners.length > 0;
+    const masteryAvg = masteryDataExists
+      ? Math.round(
+          progressForLearners.reduce((sum, p) => sum + p.overallMasteryPercentage, 0) /
+            progressForLearners.length
+        )
+      : 0;
 
     const unitsSorted = [...db.learning_units].sort((a, b) => a.unitNumber - b.unitNumber);
 
@@ -108,44 +111,48 @@ export function OverviewView({
     );
     const enrolled = learners.filter((u) => enrolledIds.has(u.userId));
     const cohort = isAdmin ? (enrolled.length > 0 ? enrolled : learners) : enrolled;
+    const cohortWithProgress = cohort.filter((u) => progressMap.has(u.userId));
+    const classMasteryDataExists = cohort.length > 0 && cohortWithProgress.length > 0;
 
     const classMasteryAvg =
-      cohort.length > 0
+      cohortWithProgress.length > 0
         ? Math.round(
-            cohort.reduce(
+            cohortWithProgress.reduce(
               (sum, u) => sum + (progressMap.get(u.userId)?.overallMasteryPercentage ?? 0),
               0
-            ) / cohort.length
+            ) / cohortWithProgress.length
           )
         : 0;
 
-    const needingSupport = cohort
+    const allNeedingSupport = cohort
       .map((student) => {
         const prog = progressMap.get(student.userId);
         const mastery = prog?.overallMasteryPercentage ?? 0;
         return { student, mastery, completed: prog?.totalLessonsCompleted ?? 0 };
       })
       .filter(({ student, mastery }) => mastery < 50 || student.streakDays === 0)
-      .sort((a, b) => a.mastery - b.mastery)
-      .slice(0, 6);
+      .sort((a, b) => a.mastery - b.mastery);
+    const needingSupport = allNeedingSupport.slice(0, 6);
 
     const healthRows = activeClasses
       .map((classroom) => {
         const classLearners = classroom.studentIds
           .map((id) => userMap.get(id))
           .filter((u): u is NonNullable<typeof u> => Boolean(u));
-        const classMastery =
-          classLearners.length > 0
-            ? Math.round(
-                classLearners.reduce(
-                  (sum, u) => sum + (progressMap.get(u.userId)?.overallMasteryPercentage ?? 0),
-                  0
-                ) / classLearners.length
-              )
-            : 0;
+        const classProgressLearners = classLearners.filter((u) => progressMap.has(u.userId));
+        const hasClassProgress = classProgressLearners.length > 0;
+        const classMastery = hasClassProgress
+          ? Math.round(
+              classProgressLearners.reduce(
+                (sum, u) => sum + (progressMap.get(u.userId)?.overallMasteryPercentage ?? 0),
+                0
+              ) / classProgressLearners.length
+            )
+          : 0;
         return {
           classroom,
           enrolledCount: classLearners.length,
+          hasClassProgress,
           avgMastery: classMastery,
         };
       })
@@ -158,13 +165,16 @@ export function OverviewView({
       archivedClassroomsCount: archivedCount,
       unlockedUnits: unlocked,
       avgMastery: masteryAvg,
+      hasMasteryData: masteryDataExists,
       sortedUnits: unitsSorted,
       progressByUserId: progressMap,
       unitTitleById: unitTitleMap,
       userById: userMap,
       enrolledStudentIds: enrolledIds,
       avgClassMastery: classMasteryAvg,
+      hasClassMasteryData: classMasteryDataExists,
       studentsNeedingSupport: needingSupport,
+      studentsNeedingSupportTotal: allNeedingSupport.length,
       unitCountsById: countsByUnit,
       classroomHealthRows: healthRows,
     };
@@ -209,7 +219,7 @@ export function OverviewView({
                 {enrolledStudentIds.size}
               </span>
               <span className="text-xs font-mono font-medium text-cream-text2 tabular-nums">
-                {studentsNeedingSupport.length} need support
+                {studentsNeedingSupportTotal} need support
               </span>
             </div>
             <button
@@ -228,10 +238,10 @@ export function OverviewView({
             </div>
             <div className="mt-2 flex items-baseline justify-between">
               <span className="font-display text-3xl font-bold text-semantic-green-dark tabular-nums">
-                {avgClassMastery}%
+                {hasClassMasteryData ? `${avgClassMastery}%` : '—'}
               </span>
               <span className="text-xs font-mono font-medium text-cream-text2 tabular-nums">
-                {db.lessons.length} lessons total
+                {hasClassMasteryData ? `${db.lessons.length} lessons total` : 'No progress data'}
               </span>
             </div>
             <button
@@ -296,16 +306,19 @@ export function OverviewView({
                   const enrolled = classroom.studentIds
                     .map((id) => userById.get(id))
                     .filter((u): u is NonNullable<typeof u> => Boolean(u));
-                  const classAvgMastery =
-                    enrolled.length > 0
-                      ? Math.round(
-                          enrolled.reduce(
-                            (sum, u) =>
-                              sum + (progressByUserId.get(u.userId)?.overallMasteryPercentage ?? 0),
-                            0
-                          ) / enrolled.length
-                        )
-                      : 0;
+                  const enrolledWithProgress = enrolled.filter((u) =>
+                    progressByUserId.has(u.userId)
+                  );
+                  const hasRowProgress = enrolledWithProgress.length > 0;
+                  const classAvgMastery = hasRowProgress
+                    ? Math.round(
+                        enrolledWithProgress.reduce(
+                          (sum, u) =>
+                            sum + (progressByUserId.get(u.userId)?.overallMasteryPercentage ?? 0),
+                          0
+                        ) / enrolledWithProgress.length
+                      )
+                    : 0;
                   const assignedTitles = classroom.assignedUnitIds
                     .map((id) => unitTitleById.get(id))
                     .filter(Boolean)
@@ -329,7 +342,7 @@ export function OverviewView({
                             </>
                           )}
                           <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center font-mono font-bold text-gold-700 dark:text-gold-400 bg-gold-500/10 px-1.5 py-0.5 rounded-[6px]">
+                          <span className="inline-flex items-center font-mono font-bold text-gold-800 dark:text-gold-400 bg-gold-500/10 px-1.5 py-0.5 rounded-[6px]">
                             {classroom.joinCode}
                           </span>
                         </div>
@@ -346,10 +359,14 @@ export function OverviewView({
                       <div className="flex items-center gap-4 shrink-0">
                         <div className="text-right">
                           <div className="text-xs font-mono font-semibold text-cream-text tabular-nums">
-                            {enrolled.length} students
+                            {enrolled.length} student{enrolled.length === 1 ? '' : 's'}
                           </div>
                           <div className="text-xs font-mono font-bold text-semantic-green-dark tabular-nums">
-                            {classAvgMastery}% avg mastery
+                            {enrolled.length === 0
+                              ? 'No learners'
+                              : hasRowProgress
+                                ? `${classAvgMastery}% avg mastery`
+                                : 'No progress yet'}
                           </div>
                         </div>
                         <button
@@ -374,15 +391,17 @@ export function OverviewView({
                   Students Needing Support
                 </h2>
                 <p className="mt-0.5 text-xs text-cream-text2">
-                  Learners under 50% mastery or with an inactive study streak.
+                  {studentsNeedingSupportTotal > studentsNeedingSupport.length
+                    ? `Showing top ${studentsNeedingSupport.length} of ${studentsNeedingSupportTotal} requiring support.`
+                    : 'Learners under 50% mastery or with an inactive study streak.'}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => onNavigate('analytics_dashboard')}
+                onClick={() => onNavigate('learners')}
                 className="whitespace-nowrap shrink-0 text-xs font-bold text-forest-500 hover:text-forest-400"
               >
-                Full analytics
+                {studentsNeedingSupportTotal > studentsNeedingSupport.length ? 'View all' : 'My learners'}
               </button>
             </div>
             <div className="divide-y divide-cream-border/60">
@@ -512,10 +531,12 @@ export function OverviewView({
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-display text-3xl font-bold text-cream-text tabular-nums">
-              {avgMastery}%
+              {hasMasteryData ? `${avgMastery}%` : '—'}
             </span>
             <span className="text-xs font-mono font-medium text-cream-text2 tabular-nums">
-              {activeClassrooms.length} active classrooms
+              {hasMasteryData
+                ? `${activeClassrooms.length} active classrooms`
+                : 'No progress data'}
             </span>
           </div>
           <button
@@ -547,7 +568,7 @@ export function OverviewView({
                     onClick={onOpenHealthAudit}
                     className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs"
                   >
-                    <ShieldCheck className="h-3.5 w-3.5 text-gold-700 dark:text-gold-400" aria-hidden="true" />
+                    <ShieldCheck className="h-3.5 w-3.5 text-gold-800 dark:text-gold-400" aria-hidden="true" />
                     <span>Health Audit</span>
                   </button>
                 )}
@@ -648,7 +669,7 @@ export function OverviewView({
                 No active classrooms registered yet.
               </div>
             ) : (
-              classroomHealthRows.map(({ classroom, enrolledCount, avgMastery: classMastery }) => (
+              classroomHealthRows.map(({ classroom, enrolledCount, hasClassProgress, avgMastery: classMastery }) => (
                 <div
                   key={classroom.classId}
                   className="flex items-center justify-between gap-4 px-5 py-3.5 transition-colors hover:bg-gold-50"
@@ -667,7 +688,11 @@ export function OverviewView({
                       {enrolledCount} learner{enrolledCount === 1 ? '' : 's'}
                     </div>
                     <div className="font-mono text-xs font-semibold text-semantic-green-dark tabular-nums">
-                      {classMastery}% avg mastery
+                      {enrolledCount === 0
+                        ? 'No learners'
+                        : hasClassProgress
+                          ? `${classMastery}% avg mastery`
+                          : 'No progress yet'}
                     </div>
                   </div>
                 </div>

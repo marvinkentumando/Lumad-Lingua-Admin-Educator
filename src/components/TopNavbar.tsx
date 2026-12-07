@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   Database,
+  History,
   LogIn,
   LogOut,
   Menu,
   Moon,
   Search,
   Shield,
+  SlidersHorizontal,
   Sun,
   User,
   UserCog,
@@ -60,6 +62,7 @@ export function TopNavbar({
 }: TopNavbarProps) {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -71,6 +74,30 @@ export function TopNavbar({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setUserMenuOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      if (
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'Home' ||
+        e.key === 'End'
+      ) {
+        const items = Array.from(
+          menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []
+        );
+        if (items.length === 0) return;
+        e.preventDefault();
+        const currentIdx = items.findIndex((el) => el === document.activeElement);
+        let nextIdx = 0;
+        if (e.key === 'ArrowDown') {
+          nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+        } else if (e.key === 'ArrowUp') {
+          nextIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
+        } else if (e.key === 'End') {
+          nextIdx = items.length - 1;
+        }
+        items[nextIdx]?.focus();
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -202,6 +229,7 @@ export function TopNavbar({
         {userEmail ? (
           <div ref={menuRef} className="relative">
             <button
+              ref={triggerRef}
               type="button"
               onClick={() => setUserMenuOpen((prev) => !prev)}
               aria-expanded={userMenuOpen}
@@ -306,6 +334,36 @@ export function TopNavbar({
                       <UserCog className="h-4 w-4 text-forest-600 dark:text-gold-400 shrink-0" aria-hidden="true" />
                       <span>Account &amp; Security</span>
                     </button>
+                  )}
+
+                  {activeRole === 'admin' && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          onNavigate('system_settings');
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-left text-xs font-bold text-cream-text hover:bg-gold-50"
+                      >
+                        <SlidersHorizontal className="h-4 w-4 text-forest-600 dark:text-gold-400 shrink-0" aria-hidden="true" />
+                        <span>System Settings</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          onNavigate('audit_logs');
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-left text-xs font-bold text-cream-text hover:bg-gold-50"
+                      >
+                        <History className="h-4 w-4 text-forest-600 dark:text-gold-400 shrink-0" aria-hidden="true" />
+                        <span>Audit Log</span>
+                      </button>
+                    </>
                   )}
 
                   <div className="my-1 border-t border-cream-border/60" />
