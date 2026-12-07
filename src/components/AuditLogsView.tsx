@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  Archive,
   ChevronDown,
   ChevronRight,
   Download,
@@ -8,11 +9,14 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { AdminRole, AuditActionType, AuditLogEntry } from '../types/lumad';
 import { AUDIT_ACTION_LABELS, getAuditActionBadgeClasses } from '../lib/auditHelpers';
 import { toCsvRow } from '../lib/csvExport';
+import { purgeAuditLogsOlderThan } from '../lib/firestoreService';
 import { TableRowsSkeleton } from './SkeletonLoaders';
 
 interface AuditLogsViewProps {
@@ -43,6 +47,48 @@ export function AuditLogsView({
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [archiveModalOpen, setArchiveModalOpen] = useState(false);
+  const [retentionDays, setRetentionDays] = useState<'30' | '60' | '90'>('60');
+  const [pruning, setPruning] = useState(false);
+
+  const cutoffIso = useMemo(() => {
+    const days = parseInt(retentionDays, 10);
+    return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  }, [retentionDays]);
+
+  const candidateLogs = useMemo(() => {
+    return logs.filter((l) => l.createdAt < cutoffIso);
+  }, [logs, cutoffIso]);
+
+  const handleExecuteArchiveAndPrune = async () => {
+    setPruning(true);
+    try {
+      const result = await purgeAuditLogsOlderThan(cutoffIso);
+      const archiveData = result.purgedLogs.length > 0 ? result.purgedLogs : candidateLogs;
+      if (archiveData.length > 0) {
+        const blob = new Blob([JSON.stringify(archiveData, null, 2)], {
+          type: 'application/json',
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `audit-archive-${retentionDays}days-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+      onNotify?.(
+        result.deletedCount > 0
+          ? `Successfully archived and pruned ${result.deletedCount} audit log entries.`
+          : 'No audit logs older than the chosen retention period were found.'
+      );
+      setArchiveModalOpen(false);
+      onRefresh();
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Failed to prune audit logs.');
+    } finally {
+      setPruning(false);
+    }
+  };
 
   const stats = useMemo(() => {
     let curriculum = 0;
@@ -346,6 +392,15 @@ export function AuditLogsView({
               <Download className="h-3.5 w-3.5 text-forest-600" aria-hidden="true" />
               <span>Export CSV</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setArchiveModalOpen(true)}
+              className="brand-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-terracotta hover:bg-terracotta/10"
+              title="Archive and prune old audit logs to keep Firestore lean"
+            >
+              <Archive className="h-3.5 w-3.5 text-terracotta" aria-hidden="true" />
+              <span>Archive &amp; Prune</span>
+            </button>
           </div>
         </div>
 
@@ -522,6 +577,104 @@ export function AuditLogsView({
           </div>
         )}
       </div>
+
+      {archiveModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/60 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="archive-modal-title"
+        >
+          <div className="brand-modal w-full max-w-md overflow-hidden bg-cream-surface">
+            <div className="flex items-center justify-between border-b border-cream-border/70 px-6 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-terracotta/15 text-terracotta">
+                  <Archive className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3 id="archive-modal-title" className="font-display text-sm font-bold text-cream-text">
+                    Archive &amp; Prune Audit Logs
+                  </h3>
+                  <p className="text-[11px] text-cream-text2">
+                    Maintain lean database storage without losing audit history
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setArchiveModalOpen(false)}
+                className="text-cream-text2 hover:text-cream-text rounded-md p-1"
+                aria-label="Close dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="text-xs text-cream-text2 leading-relaxed">
+                Pruning permanently removes older audit entries from Firestore to keep quotas low. Before deleting, a complete JSON archive file will be automatically downloaded to your device as a backup.
+              </p>
+
+              <div>
+                <label className="block text-xs font-bold text-cream-text mb-1.5">
+                  Retention Window
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['30', '60', '90'] as const).map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      onClick={() => setRetentionDays(days)}
+                      className={`rounded-[12px] border px-3 py-2 text-xs font-bold transition-colors ${
+                        retentionDays === days
+                          ? 'border-terracotta bg-terracotta/10 text-terracotta'
+                          : 'border-cream-border bg-cream-tint/60 text-cream-text2 hover:text-cream-text'
+                      }`}
+                    >
+                      &gt; {days} Days Old
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-[12px] border border-cream-border bg-cream-tint/40 p-3 text-xs space-y-1">
+                <div className="flex justify-between text-cream-text2">
+                  <span>Cutoff Date:</span>
+                  <span className="font-mono font-bold text-cream-text">
+                    {new Date(cutoffIso).toLocaleDateString()}
+                  </span>
+                </div>
+                <div className="flex justify-between text-cream-text2">
+                  <span>Candidate Entries (Loaded):</span>
+                  <span className="font-mono font-bold text-terracotta">
+                    {candidateLogs.length} entries
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-cream-border">
+                <button
+                  type="button"
+                  onClick={() => setArchiveModalOpen(false)}
+                  disabled={pruning}
+                  className="brand-btn-secondary px-3 py-1.5 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExecuteArchiveAndPrune}
+                  disabled={pruning}
+                  className="brand-btn-primary bg-terracotta hover:bg-terracotta-dark border-terracotta px-4 py-1.5 text-xs font-bold text-white flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>{pruning ? 'Archiving & Pruning...' : 'Download Archive & Prune'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

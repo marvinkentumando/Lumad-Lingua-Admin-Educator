@@ -42,7 +42,8 @@ const ADMIN_SECTION_SHORTCUTS: Array<{ section: NavSection; title: string; subti
   { section: 'classrooms', title: 'Classrooms & Cohorts', subtitle: 'Student rosters & join codes' },
   { section: 'users', title: 'User Management', subtitle: 'Accounts, roles & provisioning' },
   { section: 'system_settings', title: 'System Settings', subtitle: 'Pronunciation, sentiment & Apify' },
-  { section: 'sentiment_dashboard', title: 'Sentiment Dashboard', subtitle: 'Learner sentiment logs & keywords' },
+  { section: 'sentiment_dashboard', title: 'Sentiment Analytics', subtitle: 'Sentiment metrics, simulator & benchmarks' },
+  { section: 'sentiment_logs', title: 'Sentiment Logs & Feed', subtitle: 'Real-time telemetry stream, keywords & Apify feed' },
   { section: 'audit_logs', title: 'Audit Log', subtitle: 'System changes & security trail' },
 ];
 

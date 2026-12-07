@@ -7,20 +7,26 @@ import {
   Info,
   RefreshCw,
   ShieldCheck,
+  Wrench,
   X,
 } from 'lucide-react';
-import type { LumadDatabase, NavSection } from '../types/lumad';
+import type { LessonFlashcard, LumadDatabase, NavSection } from '../types/lumad';
 import {
   analyzeCurriculumHealth,
   type CurriculumHealthIssue,
 } from '../lib/curriculumHealth';
 import { fetchSupabaseAudioInventory } from '../lib/supabaseClient';
+import {
+  bulkUpdateActivityAudioPaths,
+  bulkUpdateLessonFlashcardAudioPaths,
+} from '../lib/firestoreService';
 
 interface CurriculumHealthModalProps {
   open: boolean;
   db: LumadDatabase;
   onClose: () => void;
   onNavigate: (section: NavSection, filterId?: string) => void;
+  onNotify?: (message: string) => void;
 }
 
 type CategoryFilter =
@@ -32,11 +38,74 @@ export function CurriculumHealthModal({
   db,
   onClose,
   onNavigate,
+  onNotify,
 }: CurriculumHealthModalProps) {
   const [checkingStorage, setCheckingStorage] = useState(false);
   const [storagePaths, setStoragePaths] = useState<Set<string> | null>(null);
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [repairing, setRepairing] = useState(false);
+
+  const handleAutoRepairBrokenAudio = async () => {
+    if (!storagePaths) return;
+    setRepairing(true);
+    try {
+      const activityUpdates: Array<{ activityId: string; audioAssetPath: string }> = [];
+      for (const act of db.learning_activities) {
+        const trimmed = act.audioAssetPath.trim();
+        if (
+          trimmed &&
+          !trimmed.startsWith('http://') &&
+          !trimmed.startsWith('https://') &&
+          !storagePaths.has(trimmed)
+        ) {
+          activityUpdates.push({ activityId: act.activityId, audioAssetPath: '' });
+        }
+      }
+
+      const lessonUpdates: Array<{ lessonId: string; flashcards: LessonFlashcard[] }> = [];
+      for (const lesson of db.lessons) {
+        let modified = false;
+        const newFlashcards = (lesson.flashcards ?? []).map((fc) => {
+          const path = (fc.audioPath ?? '').trim();
+          if (
+            path &&
+            !path.startsWith('http://') &&
+            !path.startsWith('https://') &&
+            !storagePaths.has(path)
+          ) {
+            modified = true;
+            return { ...fc, audioPath: '' };
+          }
+          return fc;
+        });
+        if (modified) {
+          lessonUpdates.push({ lessonId: lesson.lessonId, flashcards: newFlashcards });
+        }
+      }
+
+      if (activityUpdates.length === 0 && lessonUpdates.length === 0) {
+        onNotify?.('No broken audio paths found to repair.');
+        setRepairing(false);
+        return;
+      }
+
+      if (activityUpdates.length > 0) {
+        await bulkUpdateActivityAudioPaths(activityUpdates);
+      }
+      if (lessonUpdates.length > 0) {
+        await bulkUpdateLessonFlashcardAudioPaths(lessonUpdates);
+      }
+
+      const count = activityUpdates.length + lessonUpdates.length;
+      onNotify?.(`Repaired ${count} broken audio references across curriculum.`);
+      await runStorageCheck(true);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Failed to repair broken audio links.');
+    } finally {
+      setRepairing(false);
+    }
+  };
 
   const runStorageCheck = async (forceRefresh = false) => {
     setCheckingStorage(true);
@@ -189,18 +258,32 @@ export function CurriculumHealthModal({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => void runStorageCheck(true)}
-              disabled={checkingStorage}
-              className="brand-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${checkingStorage ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>{checkingStorage ? 'Checking Audio Storage...' : 'Re-check Storage'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {report.counts.brokenAudioLinks > 0 && (
+                <button
+                  type="button"
+                  onClick={handleAutoRepairBrokenAudio}
+                  disabled={repairing || checkingStorage}
+                  className="brand-btn-primary bg-terracotta hover:bg-terracotta-dark border-terracotta inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                  title="Unlink non-existent audio files from activities and flashcards"
+                >
+                  <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{repairing ? 'Repairing...' : `Auto-Repair Broken Audio (${report.counts.brokenAudioLinks})`}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void runStorageCheck(true)}
+                disabled={checkingStorage || repairing}
+                className="brand-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${checkingStorage ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{checkingStorage ? 'Checking Audio Storage...' : 'Re-check Storage'}</span>
+              </button>
+            </div>
           </div>
 
           {storageNotice && (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { resolveSupabaseAudioUrl } from './supabaseStorage';
+import { getOrFetchAudioBlobUrl } from './audioCache';
 
 export interface UseAudioPlaybackReturn {
   playingId: string | null;
@@ -14,8 +15,10 @@ export interface UseAudioPlaybackReturn {
 export function useAudioPlayback(onMissingAudio?: (fallbackText: string) => void): UseAudioPlaybackReturn {
   const [playingId, setPlayingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeKeyRef = useRef<string | null>(null);
 
   const stopAudio = useCallback(() => {
+    activeKeyRef.current = null;
     if (audioRef.current) {
       audioRef.current.onended = null;
       audioRef.current.onerror = null;
@@ -64,21 +67,48 @@ export function useAudioPlayback(onMissingAudio?: (fallbackText: string) => void
 
       const resolved = audioPath ? resolveSupabaseAudioUrl(audioPath) : '';
       if (resolved) {
-        const audio = new Audio(resolved);
-        audioRef.current = audio;
+        activeKeyRef.current = itemKey;
         setPlayingId(itemKey);
-        audio.onended = () => {
-          setPlayingId((prev) => (prev === itemKey ? null : prev));
-          if (audioRef.current === audio) audioRef.current = null;
-        };
-        audio.onerror = () => {
-          if (audioRef.current === audio) audioRef.current = null;
-          speakFallback(fallbackText, itemKey);
-        };
-        void audio.play().catch(() => {
-          if (audioRef.current === audio) audioRef.current = null;
-          speakFallback(fallbackText, itemKey);
-        });
+
+        void (async () => {
+          let playableUrl = resolved;
+          try {
+            playableUrl = await getOrFetchAudioBlobUrl(resolved);
+          } catch {
+            playableUrl = resolved;
+          }
+
+          if (activeKeyRef.current !== itemKey) {
+            return;
+          }
+
+          const audio = new Audio(playableUrl);
+          audioRef.current = audio;
+
+          audio.onended = () => {
+            if (activeKeyRef.current === itemKey) {
+              setPlayingId(null);
+              activeKeyRef.current = null;
+            }
+            if (audioRef.current === audio) audioRef.current = null;
+          };
+
+          audio.onerror = () => {
+            if (audioRef.current === audio) audioRef.current = null;
+            if (activeKeyRef.current === itemKey) {
+              speakFallback(fallbackText, itemKey);
+            }
+          };
+
+          try {
+            await audio.play();
+          } catch {
+            if (audioRef.current === audio) audioRef.current = null;
+            if (activeKeyRef.current === itemKey) {
+              speakFallback(fallbackText, itemKey);
+            }
+          }
+        })();
         return;
       }
 

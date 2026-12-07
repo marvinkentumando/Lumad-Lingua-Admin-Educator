@@ -2,24 +2,31 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
+  CheckSquare,
+  Database,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
+  Filter,
   Globe,
   Plus,
   RefreshCw,
   Save,
   Search,
   Smile,
+  Sparkles,
   Square,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import { toCsvRow } from '../lib/csvExport';
 import type {
+  NavSection,
   SentimentAnalysisModel,
   SentimentDataset,
   SentimentLog,
@@ -45,12 +52,19 @@ import {
 import { classifyLanguage } from '../lib/mansakaClassifier';
 import { classifySentimentText } from '../lib/sentimentEvaluation';
 import { PaginationBar } from './PaginationBar';
-import { parseKeywordTokens, makePostLogSignature, cloneSentimentDataset } from '../lib/sentimentHelpers';
+import { SentimentBulkKeywordModal } from './SentimentBulkKeywordModal';
+import {
+  parseKeywordTokens,
+  makePostLogSignature,
+  cloneSentimentDataset,
+  parseFullDictionaryFile,
+} from '../lib/sentimentHelpers';
 import { FeedCardSkeleton } from './SkeletonLoaders';
 
 interface SentimentCommunityViewProps {
   apifyEnabled?: boolean;
   sentimentModel?: SentimentAnalysisModel;
+  onNavigate?: (section: NavSection) => void;
   onOpenSettings?: () => void;
   onAuditEvent?: (event: {
     summary: string;
@@ -65,6 +79,7 @@ const LOGS_PAGE_SIZE = 25;
 export function SentimentCommunityView({
   apifyEnabled = true,
   sentimentModel = 'ensemble',
+  onNavigate,
   onOpenSettings,
   onAuditEvent,
 }: SentimentCommunityViewProps) {
@@ -79,6 +94,7 @@ export function SentimentCommunityView({
   const [searchQuery, setSearchQuery] = useState('');
   const [sentimentFilter, setSentimentFilter] = useState<string>('all');
   const [languageFilter, setLanguageFilter] = useState<string>('all');
+  const [highlightKeywordsEnabled, setHighlightKeywordsEnabled] = useState(true);
   const [logsPage, setLogsPage] = useState(1);
 
   // Dataset editing state
@@ -88,6 +104,12 @@ export function SentimentCommunityView({
   const [newNegKeyword, setNewNegKeyword] = useState('');
   const [newNeuKeyword, setNewNeuKeyword] = useState('');
   const [savingDataset, setSavingDataset] = useState(false);
+
+  // Bulk Modal state
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkModalCategory, setBulkModalCategory] = useState<'positive' | 'negative' | 'neutral'>('positive');
+  const [bulkModalText, setBulkModalText] = useState('');
+  const [bulkModalMode, setBulkModalMode] = useState<'append' | 'replace'>('append');
 
   // Apify Feed state
   const [facebookPosts, setFacebookPosts] = useState<FacebookPostItem[]>([]);
@@ -99,8 +121,6 @@ export function SentimentCommunityView({
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeRunStatus, setActiveRunStatus] = useState<string | null>(null);
   const [apifyConfigured, setApifyConfigured] = useState<boolean>(false);
-  const [apifyConfigChecked, setApifyConfigChecked] = useState<boolean>(false);
-  const [apifyStatusMsg, setApifyStatusMsg] = useState<string | null>(null);
   const [apifyActorId, setApifyActorId] = useState<string>('apify~facebook-search-scraper');
   const [apifyMode, setApifyMode] = useState<'search' | 'page'>('search');
   const [apifySearchTerm, setApifySearchTerm] = useState('Mansaka');
@@ -108,9 +128,10 @@ export function SentimentCommunityView({
   const [apifyLimit, setApifyLimit] = useState<number | 'all'>(50);
   const [feedSearchQuery, setFeedSearchQuery] = useState('');
   const [feedCategoryFilter, setFeedCategoryFilter] = useState<'all' | 'Mansaka' | 'Mixed Mansaka' | 'Not Mansaka'>('all');
-  const [feedSortBy, setFeedSortBy] = useState<'newest' | 'category' | 'engagement' | 'oldest'>('newest');
   const [visibleFeedCount, setVisibleFeedCount] = useState(50);
   const [analyzingPostId, setAnalyzingPostId] = useState<string | null>(null);
+  const [selectedFeedPostIds, setSelectedFeedPostIds] = useState<Set<string>>(new Set());
+  const [batchAnalyzing, setBatchAnalyzing] = useState(false);
 
   const pollTimerRef = useRef<number | null>(null);
   const successTimerRef = useRef<number | null>(null);
@@ -193,6 +214,73 @@ export function SentimentCommunityView({
     [datasets, editingDataset]
   );
 
+  // Keyword highlighting map
+  const keywordMap = useMemo(() => {
+    const map = new Map<string, 'positive' | 'negative' | 'neutral'>();
+    if (!activeClassifierDataset) return map;
+    for (const kw of activeClassifierDataset.keywordsPositive || []) {
+      if (kw) map.set(kw.toLowerCase(), 'positive');
+    }
+    for (const kw of activeClassifierDataset.keywordsNegative || []) {
+      if (kw) map.set(kw.toLowerCase(), 'negative');
+    }
+    for (const kw of activeClassifierDataset.keywordsNeutral || []) {
+      if (kw) map.set(kw.toLowerCase(), 'neutral');
+    }
+    return map;
+  }, [activeClassifierDataset]);
+
+  const renderHighlightedText = (text: string) => {
+    if (!highlightKeywordsEnabled || keywordMap.size === 0) {
+      return `"${text}"`;
+    }
+    const tokens = text.split(/(\s+|[.,!?;:()]+)/);
+    return (
+      <span>
+        "
+        {tokens.map((token, i) => {
+          const clean = token.toLowerCase().trim();
+          const category = keywordMap.get(clean);
+          if (category === 'positive') {
+            return (
+              <mark
+                key={i}
+                className="bg-semantic-green/25 text-semantic-green-dark px-1 py-0.5 rounded font-semibold"
+                title={`Positive token: ${token}`}
+              >
+                {token}
+              </mark>
+            );
+          }
+          if (category === 'negative') {
+            return (
+              <mark
+                key={i}
+                className="bg-semantic-red/25 text-semantic-red-dark px-1 py-0.5 rounded font-semibold"
+                title={`Negative token: ${token}`}
+              >
+                {token}
+              </mark>
+            );
+          }
+          if (category === 'neutral') {
+            return (
+              <mark
+                key={i}
+                className="bg-gold-500/25 text-gold-900 px-1 py-0.5 rounded font-semibold"
+                title={`Neutral token: ${token}`}
+              >
+                {token}
+              </mark>
+            );
+          }
+          return <span key={i}>{token}</span>;
+        })}
+        "
+      </span>
+    );
+  };
+
   const filteredLogs = useMemo(() => {
     return logs.filter((log) => {
       if (sentimentFilter !== 'all' && log.detectedSentiment !== sentimentFilter) return false;
@@ -241,11 +329,87 @@ export function SentimentCommunityView({
     try {
       await saveSentimentDataset(editingDataset);
       showTempSuccess('Dataset saved successfully to Firestore!');
+      onAuditEvent?.({
+        summary: `Updated sentiment keyword dataset: ${editingDataset.name}`,
+        status: 'success',
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save dataset.');
     } finally {
       setSavingDataset(false);
     }
+  };
+
+  const handleDownloadCategoryTemplate = (cat: 'positive' | 'negative' | 'neutral') => {
+    const sampleWords =
+      cat === 'positive'
+        ? ['madayaw', 'malipayon', 'mabansag', 'marayaw', 'maabtik']
+        : cat === 'negative'
+        ? ['masamok', 'marat', 'mapait', 'masulub-on', 'mabudlay']
+        : ['adlaw', 'panimalay', 'suba', 'lungsod', 'eskwelahan'];
+    const csv = `keyword\n${sampleWords.join('\n')}\n`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mansaka_${cat}_keywords_template.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportDictionary = () => {
+    if (!editingDataset) return;
+    const json = JSON.stringify(editingDataset, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${editingDataset.datasetId}_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleFullDictionaryImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingDataset) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const raw = String(ev.target?.result ?? '');
+      const parsed = parseFullDictionaryFile(raw);
+      if (parsed) {
+        setEditingDataset({
+          ...editingDataset,
+          name: parsed.name || editingDataset.name,
+          description: parsed.description || editingDataset.description,
+          keywordsPositive: parsed.positive?.length ? parsed.positive : editingDataset.keywordsPositive,
+          keywordsNegative: parsed.negative?.length ? parsed.negative : editingDataset.keywordsNegative,
+          keywordsNeutral: parsed.neutral?.length ? parsed.neutral : editingDataset.keywordsNeutral,
+        });
+        showTempSuccess('Imported dictionary schema successfully!');
+      } else {
+        setError('Could not parse dictionary file. Use valid JSON or 2-column CSV.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleApplyBulkKeywords = () => {
+    if (!editingDataset) return;
+    const parsed = parseKeywordTokens(bulkModalText, bulkModalCategory);
+    if (parsed.length === 0) return;
+    const key =
+      bulkModalCategory === 'positive'
+        ? 'keywordsPositive'
+        : bulkModalCategory === 'negative'
+        ? 'keywordsNegative'
+        : 'keywordsNeutral';
+    const existing = editingDataset[key] || [];
+    const nextList = bulkModalMode === 'replace' ? parsed : Array.from(new Set([...existing, ...parsed]));
+    setEditingDataset({ ...editingDataset, [key]: nextList });
+    setBulkModalOpen(false);
+    setBulkModalText('');
+    showTempSuccess(`Updated ${bulkModalCategory} keywords (${parsed.length} tokens).`);
   };
 
   // Apify feed loading
@@ -262,13 +426,11 @@ export function SentimentCommunityView({
       ]);
       if (!isMountedRef.current) return;
       setApifyConfigured(feedRes.configured);
-      setApifyConfigChecked(true);
       setApifyActorId(feedRes.actorId);
       setFacebookPosts(feedRes.posts);
       setApifyDatasets(datasetsRes.datasets);
       setApifyRuns(datasetsRes.runs);
       setVisibleFeedCount(50);
-      setApifyStatusMsg(feedRes.message ?? null);
     } catch (err) {
       if (!isMountedRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load Apify datasets.');
@@ -406,8 +568,81 @@ export function SentimentCommunityView({
     [filteredFacebookPosts, visibleFeedCount]
   );
 
+  const toggleSelectPost = (postId: string) => {
+    const next = new Set(selectedFeedPostIds);
+    if (next.has(postId)) next.delete(postId);
+    else next.add(postId);
+    setSelectedFeedPostIds(next);
+  };
+
+  const handleSelectAllMansaka = () => {
+    const next = new Set<string>();
+    for (const { post, category } of filteredFacebookPosts) {
+      if (category !== 'Not Mansaka' && !loggedPostSignatures.has(makePostLogSignature(post.author, post.message))) {
+        next.add(post.id);
+      }
+    }
+    setSelectedFeedPostIds(next);
+  };
+
+  const handleBatchAnalyzeSelected = async () => {
+    if (selectedFeedPostIds.size === 0) return;
+    setBatchAnalyzing(true);
+    let successCount = 0;
+    try {
+      const toAnalyze = filteredFacebookPosts.filter(({ post }) => selectedFeedPostIds.has(post.id));
+      for (const { post, langCheck } of toAnalyze) {
+        if (!langCheck.isAccepted) continue;
+        const sig = makePostLogSignature(post.author, post.message);
+        if (loggedPostSignatures.has(sig)) continue;
+
+        const { detected, confidence } = classifySentimentText(post.message, activeClassifierDataset, sentimentModel);
+        await logSentimentResult({
+          text: post.message,
+          inputText: post.message,
+          detectedSentiment: detected,
+          confidenceScore: confidence,
+          languageClassification: langCheck.language,
+          modelUsed: `apify-facebook-${sentimentModel}`,
+          userEmail: post.author,
+        });
+        successCount++;
+      }
+      setSelectedFeedPostIds(new Set());
+      showTempSuccess(`Batch analyzed and logged ${successCount} community posts!`);
+      onAuditEvent?.({
+        summary: `Batch analyzed and logged ${successCount} community posts`,
+        status: 'success',
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error during batch analysis.');
+    } finally {
+      setBatchAnalyzing(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Top Banner & Cross-Navigation Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-cream-border pb-4">
+        <div>
+          <h2 className="font-display text-xl font-bold text-cream-text">Sentiment Data, Logs &amp; Feed</h2>
+          <p className="text-xs text-cream-text2">
+            Inspect real-time telemetry logs with keyword highlights, curate dictionaries, and run batch analysis on community posts.
+          </p>
+        </div>
+        {onNavigate && (
+          <button
+            type="button"
+            onClick={() => onNavigate('sentiment_dashboard')}
+            className="brand-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back to Sentiment Analytics</span>
+          </button>
+        )}
+      </div>
+
       {/* Sub-navigation tabs */}
       <div className="flex border-b border-cream-border">
         <button
@@ -426,7 +661,7 @@ export function SentimentCommunityView({
             activeTab === 'keywords' ? 'border-forest-700 text-forest-900' : 'border-transparent text-cream-text2 hover:text-cream-text'
           }`}
         >
-          Bulk Keywords & Dictionaries
+          Bulk Keywords &amp; Dictionaries
         </button>
         <button
           type="button"
@@ -435,7 +670,7 @@ export function SentimentCommunityView({
             activeTab === 'feed' ? 'border-forest-700 text-forest-900' : 'border-transparent text-cream-text2 hover:text-cream-text'
           }`}
         >
-          Apify Community Feed
+          Apify Community Feed ({facebookPosts.length})
         </button>
       </div>
 
@@ -455,14 +690,29 @@ export function SentimentCommunityView({
         <div className="brand-card p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <h3 className="font-display text-base font-bold text-cream-text">Real-Time Learner Sentiment Stream</h3>
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="brand-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold"
-            >
-              <Download className="h-4 w-4" />
-              <span>Export CSV</span>
-            </button>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setHighlightKeywordsEnabled(!highlightKeywordsEnabled)}
+                className={`inline-flex items-center gap-1.5 rounded-[12px] border px-3 py-1.5 text-xs font-bold transition-colors ${
+                  highlightKeywordsEnabled
+                    ? 'border-forest-600 bg-forest-600/10 text-forest-800'
+                    : 'border-cream-border bg-cream-surface text-cream-text2'
+                }`}
+                title="Toggle highlighted matched dictionary tokens"
+              >
+                {highlightKeywordsEnabled ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                <span>{highlightKeywordsEnabled ? 'Highlights On' : 'Highlights Off'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="brand-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold"
+              >
+                <Download className="h-4 w-4" />
+                <span>Export CSV</span>
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -504,14 +754,16 @@ export function SentimentCommunityView({
                 {paginatedLogs.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-cream-text2">
-                      No sentiment logs found matching filters.
+                      {loadingLogs ? 'Loading sentiment logs...' : 'No sentiment logs found matching filters.'}
                     </td>
                   </tr>
                 ) : (
                   paginatedLogs.map((log) => (
                     <tr key={log.id} className="hover:bg-cream-tint/40 transition-colors">
                       <td className="py-3 px-4 font-semibold text-cream-text">{log.userEmail}</td>
-                      <td className="py-3 px-4 text-cream-text max-w-xs truncate">"{log.text}"</td>
+                      <td className="py-3 px-4 text-cream-text max-w-sm">
+                        {renderHighlightedText(log.text || '')}
+                      </td>
                       <td className="py-3 px-4">
                         <span
                           className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
@@ -554,22 +806,73 @@ export function SentimentCommunityView({
               <h3 className="font-display text-lg font-bold text-cream-text">{editingDataset.name}</h3>
               <p className="text-xs text-cream-text2">{editingDataset.description}</p>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleSaveDatasetChanges()}
-              disabled={savingDataset}
-              className="brand-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-bold"
-            >
-              <Save className="h-4 w-4" />
-              <span>{savingDataset ? 'Saving...' : 'Save to Firestore'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor="import-dict-file"
+                className="brand-btn-secondary inline-flex cursor-pointer items-center gap-1.5 px-3 py-2 text-xs font-semibold"
+                title="Import dictionary JSON or 2-column CSV"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Import Dict</span>
+                <input
+                  id="import-dict-file"
+                  type="file"
+                  accept=".json,.csv,.txt"
+                  onChange={handleFullDictionaryImport}
+                  className="sr-only"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={handleExportDictionary}
+                className="brand-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export JSON</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveDatasetChanges()}
+                disabled={savingDataset}
+                className="brand-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-bold"
+              >
+                <Save className="h-4 w-4" />
+                <span>{savingDataset ? 'Saving...' : 'Save to Firestore'}</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {/* Positive */}
             <div className="rounded-[16px] border border-semantic-green/30 bg-semantic-green/5 p-4 space-y-3">
-              <h4 className="font-display text-sm font-bold text-semantic-green-dark">
-                Positive Keywords ({editingDataset.keywordsPositive?.length ?? 0})
-              </h4>
+              <div className="flex items-center justify-between">
+                <h4 className="font-display text-sm font-bold text-semantic-green-dark">
+                  Positive ({editingDataset.keywordsPositive?.length ?? 0})
+                </h4>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCategoryTemplate('positive')}
+                    className="p-1 hover:text-forest-900"
+                    title="Download template"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkModalCategory('positive');
+                      setBulkModalMode('append');
+                      setBulkModalText('');
+                      setBulkModalOpen(true);
+                    }}
+                    className="p-1 hover:text-forest-900"
+                    title="Bulk paste"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
               <div className="flex gap-2">
                 <input
                   type="text"
@@ -614,10 +917,36 @@ export function SentimentCommunityView({
               </div>
             </div>
 
+            {/* Negative */}
             <div className="rounded-[16px] border border-semantic-red/30 bg-semantic-red/5 p-4 space-y-3">
-              <h4 className="font-display text-sm font-bold text-semantic-red-dark">
-                Negative Keywords ({editingDataset.keywordsNegative?.length ?? 0})
-              </h4>
+              <div className="flex items-center justify-between">
+                <h4 className="font-display text-sm font-bold text-semantic-red-dark">
+                  Negative ({editingDataset.keywordsNegative?.length ?? 0})
+                </h4>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCategoryTemplate('negative')}
+                    className="p-1 hover:text-semantic-red-dark"
+                    title="Download template"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkModalCategory('negative');
+                      setBulkModalMode('append');
+                      setBulkModalText('');
+                      setBulkModalOpen(true);
+                    }}
+                    className="p-1 hover:text-semantic-red-dark"
+                    title="Bulk paste"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
               <div className="flex gap-2">
                 <input
                   type="text"
@@ -662,10 +991,36 @@ export function SentimentCommunityView({
               </div>
             </div>
 
+            {/* Neutral */}
             <div className="rounded-[16px] border border-gold-500/30 bg-gold-500/5 p-4 space-y-3">
-              <h4 className="font-display text-sm font-bold text-gold-800">
-                Neutral Keywords ({editingDataset.keywordsNeutral?.length ?? 0})
-              </h4>
+              <div className="flex items-center justify-between">
+                <h4 className="font-display text-sm font-bold text-gold-800">
+                  Neutral ({editingDataset.keywordsNeutral?.length ?? 0})
+                </h4>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCategoryTemplate('neutral')}
+                    className="p-1 hover:text-gold-900"
+                    title="Download template"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkModalCategory('neutral');
+                      setBulkModalMode('append');
+                      setBulkModalText('');
+                      setBulkModalOpen(true);
+                    }}
+                    className="p-1 hover:text-gold-900"
+                    title="Bulk paste"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
               <div className="flex gap-2">
                 <input
                   type="text"
@@ -725,7 +1080,7 @@ export function SentimentCommunityView({
                 Load Apify datasets or run <code className="font-mono">{apifyActorId}</code>, evaluate sentiment, and log to Firestore.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => void loadCachedApifyFeed()}
@@ -747,6 +1102,34 @@ export function SentimentCommunityView({
             </div>
           </div>
 
+          {/* Batch Analysis Actions Bar */}
+          {facebookPosts.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-cream-tint/60 p-3 rounded-[14px] border border-cream-border">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleSelectAllMansaka}
+                  className="brand-btn-secondary px-3 py-1.5 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <CheckSquare className="h-3.5 w-3.5" />
+                  <span>Select All Eligible Mansaka</span>
+                </button>
+                <span className="text-xs font-bold text-cream-text2 tabular-nums">
+                  {selectedFeedPostIds.size} post{selectedFeedPostIds.size === 1 ? '' : 's'} selected
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleBatchAnalyzeSelected}
+                disabled={selectedFeedPostIds.size === 0 || batchAnalyzing}
+                className="brand-btn-primary px-4 py-1.5 text-xs font-bold flex items-center gap-2 disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{batchAnalyzing ? 'Analyzing Batch...' : `Batch Analyze (${selectedFeedPostIds.size})`}</span>
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-4">
             {visibleFacebookPosts.length === 0 ? (
               loadingFbPosts && !runningApify ? (
@@ -757,43 +1140,86 @@ export function SentimentCommunityView({
                 </div>
               )
             ) : (
-              visibleFacebookPosts.map(({ post, category }, idx) => (
-                <div key={`${post.id}_${idx}`} className="rounded-[18px] border border-cream-border bg-cream-surface p-5 space-y-3 shadow-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-forest-500/10 font-bold text-forest-700 text-xs">
-                        {post.author.charAt(0).toUpperCase()}
+              visibleFacebookPosts.map(({ post, langCheck, category }, idx) => {
+                const isSelected = selectedFeedPostIds.has(post.id);
+                const isAlreadyLogged = loggedPostSignatures.has(makePostLogSignature(post.author, post.message));
+
+                return (
+                  <div
+                    key={`${post.id}_${idx}`}
+                    className={`rounded-[18px] border bg-cream-surface p-5 space-y-3 shadow-xs transition-colors ${
+                      isSelected ? 'border-forest-600 bg-forest-50/20' : 'border-cream-border'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        {!isAlreadyLogged && category !== 'Not Mansaka' && (
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectPost(post.id)}
+                            className="h-4 w-4 rounded text-forest-600 focus:ring-forest-500"
+                            aria-label={`Select post by ${post.author}`}
+                          />
+                        )}
+                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-forest-500/10 font-bold text-forest-700 text-xs">
+                          {post.author.charAt(0).toUpperCase()}
+                        </div>
+                        <div>
+                          <h4 className="text-xs font-bold text-cream-text">{post.author}</h4>
+                          <span className="text-[11px] text-cream-text3">{new Date(post.created_time).toLocaleString()}</span>
+                        </div>
                       </div>
-                      <div>
-                        <h4 className="text-xs font-bold text-cream-text">{post.author}</h4>
-                        <span className="text-[11px] text-cream-text3">{new Date(post.created_time).toLocaleString()}</span>
+                      <div className="flex items-center gap-2">
+                        <span className={`inline-flex items-center rounded-[10px] px-2.5 py-0.5 text-[10px] font-bold ${
+                          category === 'Mansaka' ? 'bg-forest-500/15 text-forest-800' : category === 'Mixed Mansaka' ? 'bg-gold-500/15 text-gold-800' : 'bg-semantic-red/10 text-semantic-red-dark'
+                        }`}>
+                          {category}
+                        </span>
+                        {isAlreadyLogged ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-semantic-green-dark">
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Logged
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleAnalyzeFacebookPost(post)}
+                            disabled={analyzingPostId === post.id}
+                            className="brand-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
+                          >
+                            <span>{analyzingPostId === post.id ? 'Analyzing...' : 'Analyze & Log'}</span>
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className={`inline-flex items-center rounded-[10px] px-2.5 py-0.5 text-[10px] font-bold ${
-                        category === 'Mansaka' ? 'bg-forest-500/15 text-forest-800' : category === 'Mixed Mansaka' ? 'bg-gold-500/15 text-gold-800' : 'bg-semantic-red/10 text-semantic-red-dark'
-                      }`}>
-                        {category}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleAnalyzeFacebookPost(post)}
-                        disabled={analyzingPostId === post.id}
-                        className="brand-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
-                      >
-                        <span>{analyzingPostId === post.id ? 'Analyzing...' : 'Analyze & Log'}</span>
-                      </button>
-                    </div>
+                    <p className="text-sm text-cream-text leading-relaxed bg-cream-tint/40 p-3.5 rounded-[12px]">
+                      {renderHighlightedText(post.message)}
+                    </p>
                   </div>
-                  <p className="text-sm text-cream-text leading-relaxed bg-cream-tint/40 p-3.5 rounded-[12px]">
-                    "{post.message}"
-                  </p>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
       )}
+
+      {/* Bulk Keyword Paste / Load Modal */}
+      <SentimentBulkKeywordModal
+        open={bulkModalOpen}
+        category={bulkModalCategory}
+        onCategoryChange={setBulkModalCategory}
+        mode={bulkModalMode}
+        onModeChange={setBulkModalMode}
+        text={bulkModalText}
+        onTextChange={setBulkModalText}
+        detectedCount={parseKeywordTokens(bulkModalText, bulkModalCategory).length}
+        onDownloadTemplate={handleDownloadCategoryTemplate}
+        onApply={handleApplyBulkKeywords}
+        onClose={() => {
+          setBulkModalOpen(false);
+          setBulkModalText('');
+        }}
+      />
     </div>
   );
 }

@@ -57,9 +57,6 @@ const LessonsView = lazy(() =>
 const OverviewView = lazy(() =>
   import('./components/OverviewView').then((m) => ({ default: m.OverviewView }))
 );
-const SentimentDashboardView = lazy(() =>
-  import('./components/SentimentDashboardView').then((m) => ({ default: m.SentimentDashboardView }))
-);
 const SentimentOverviewView = lazy(() =>
   import('./components/SentimentOverviewView').then((m) => ({ default: m.SentimentOverviewView }))
 );
@@ -210,12 +207,12 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     subtitle: 'Configure the Mansaka pronunciation algorithm, sentiment analysis model, and Apify scraper integration.',
   },
   sentiment_dashboard: {
-    title: 'Sentiment Overview',
-    subtitle: 'High-level sentiment metrics, classification trends, and real-time simulator.',
+    title: 'Sentiment Analytics',
+    subtitle: 'High-level sentiment metrics, classification trends, simulator, and benchmark evaluation.',
   },
   sentiment_logs: {
-    title: 'Sentiment Live Logs',
-    subtitle: 'Comprehensive real-time learner sentiment log stream with advanced filters and CSV export.',
+    title: 'Sentiment Logs & Feed',
+    subtitle: 'Real-time learner sentiment stream, bulk keyword dictionaries, and Apify community feed.',
   },
   sentiment_keywords: {
     title: 'Bulk Keywords & Datasets',
@@ -326,7 +323,9 @@ function parseRouteFromHash(): { section: NavSection; filterId?: string } {
   const rawHash = window.location.hash.replace(/^#\/?/, '');
   const [sectionRaw, queryRaw] = rawHash.split('?');
   const cleanSection = (sectionRaw ?? '').trim() as NavSection;
-  const section = VALID_NAV_SECTIONS.has(cleanSection) ? cleanSection : 'overview';
+  let section = VALID_NAV_SECTIONS.has(cleanSection) ? cleanSection : 'overview';
+  if ((section as string) === 'sentiment_keywords') section = 'sentiment_logs';
+  if ((section as string) === 'sentiment_benchmarks') section = 'sentiment_dashboard';
   const params = new URLSearchParams(queryRaw ?? '');
   const filterId =
     section === 'lessons'
@@ -1532,8 +1531,10 @@ export default function App() {
     collection === 'user_progress' ? 'analytics_dashboard' : collection;
 
   const commitNavigate = (section: NavSection, filterId?: string) => {
-    const resolvedSection: NavSection =
+    let resolvedSection: NavSection =
       (section as string) === 'user_progress' ? 'analytics_dashboard' : section;
+    if ((resolvedSection as string) === 'sentiment_keywords') resolvedSection = 'sentiment_logs';
+    if ((resolvedSection as string) === 'sentiment_benchmarks') resolvedSection = 'sentiment_dashboard';
     if (activeRole !== 'admin' && EDUCATOR_RESTRICTED_SECTIONS.has(resolvedSection)) {
       setActiveSection('overview');
       if (typeof window !== 'undefined' && window.location.hash !== '#/overview') {
@@ -1558,8 +1559,10 @@ export default function App() {
   };
 
   const handleNavigate = (section: NavSection, filterId?: string) => {
-    const resolvedSection: NavSection =
+    let resolvedSection: NavSection =
       (section as string) === 'user_progress' ? 'analytics_dashboard' : section;
+    if ((resolvedSection as string) === 'sentiment_keywords') resolvedSection = 'sentiment_logs';
+    if ((resolvedSection as string) === 'sentiment_benchmarks') resolvedSection = 'sentiment_dashboard';
     if (
       activeSection === 'system_settings' &&
       settingsDirty &&
@@ -3157,8 +3160,7 @@ export default function App() {
                 {activeSection === 'sentiment_dashboard' && activeRole === 'admin' && (
                   <SentimentOverviewView
                     sentimentModel={appSettings.sentimentAnalysisModel}
-                    logs={[]}
-                    datasets={[]}
+                    onNavigate={handleNavigate}
                     onAuditEvent={(evt) =>
                       logAdminEvent({
                         action: 'sentiment_action',
@@ -3183,6 +3185,7 @@ export default function App() {
                   <SentimentCommunityView
                     apifyEnabled={appSettings.apifyEnabled}
                     sentimentModel={appSettings.sentimentAnalysisModel}
+                    onNavigate={handleNavigate}
                     onOpenSettings={() => handleNavigate('system_settings')}
                     onAuditEvent={(evt) =>
                       logAdminEvent({
@@ -3242,6 +3245,7 @@ export default function App() {
             db={db}
             onClose={() => setHealthAuditOpen(false)}
             onNavigate={handleNavigate}
+            onNotify={showToast}
           />
         </Suspense>
       )}

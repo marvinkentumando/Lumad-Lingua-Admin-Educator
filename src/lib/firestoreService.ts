@@ -3886,3 +3886,35 @@ export async function bulkUpdateLessonFlashcardAudioPaths(
     handleFirestoreError(error, OperationType.UPDATE, 'lessons/flashcard_audio_paths');
   }
 }
+
+export async function purgeAuditLogsOlderThan(
+  cutoffIso: string
+): Promise<{ deletedCount: number; purgedLogs: AuditLogEntry[] }> {
+  try {
+    const q = query(
+      collection(db, 'audit_logs'),
+      where('createdAt', '<', cutoffIso),
+      limit(500)
+    );
+    const snap = await getDocs(q);
+    const purgedLogs = snap.docs.map((d) => mapAuditLogDoc(d.id, d.data()));
+    if (snap.docs.length === 0) {
+      return { deletedCount: 0, purgedLogs: [] };
+    }
+
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < snap.docs.length; i += CHUNK_SIZE) {
+      const chunk = snap.docs.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const d of chunk) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+    }
+
+    return { deletedCount: snap.docs.length, purgedLogs };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'audit_logs');
+  }
+}
+
