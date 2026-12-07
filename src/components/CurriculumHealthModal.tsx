@@ -222,7 +222,7 @@ export function CurriculumHealthModal({
                   <div
                     className={`mt-0.5 font-display text-xl font-bold tabular-nums ${
                       stat.value > 0
-                        ? 'text-gold-700 dark:text-gold-400'
+                        ? 'text-gold-800 dark:text-gold-400'
                         : 'text-semantic-green-dark'
                     }`}
                   >
@@ -311,7 +311,7 @@ export function CurriculumHealthModal({
                       />
                     ) : issue.severity === 'warning' ? (
                       <AlertTriangle
-                        className="mt-0.5 h-4 w-4 shrink-0 text-gold-700 dark:text-gold-400"
+                        className="mt-0.5 h-4 w-4 shrink-0 text-gold-800 dark:text-gold-400"
                         aria-hidden="true"
                       />
                     ) : (

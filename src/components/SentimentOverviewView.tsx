@@ -68,6 +68,60 @@ interface SentimentOverviewViewProps {
 
 const BENCHMARKS_PAGE_SIZE = 20;
 
+function useIsDarkMode(): boolean {
+  const [isDark, setIsDark] = useState(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const sync = () => setIsDark(root.classList.contains('dark'));
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
+
+  return isDark;
+}
+
+interface SentimentTooltipPayloadItem {
+  name?: string;
+  value?: number | string;
+  color?: string;
+}
+
+function SentimentChartTooltip({
+  active,
+  payload,
+  label,
+  suffix = '',
+}: {
+  active?: boolean;
+  payload?: SentimentTooltipPayloadItem[];
+  label?: string;
+  suffix?: string;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  return (
+    <div className="rounded-[12px] border border-cream-border bg-cream-surface px-3.5 py-2.5 text-xs shadow-md">
+      {label && <div className="font-display font-bold text-cream-text">{label}</div>}
+      <div className="mt-1.5 space-y-1">
+        {payload.map((entry, idx) => (
+          <div key={`${entry.name ?? idx}`} className="flex items-center justify-between gap-4">
+            <span className="font-semibold text-cream-text2">{entry.name}:</span>
+            <span className="font-mono font-bold text-cream-text tabular-nums">
+              {entry.value}
+              {suffix}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function SentimentOverviewView({
   sentimentModel = 'ensemble',
   logs: initialLogs,
@@ -75,11 +129,27 @@ export function SentimentOverviewView({
   onNavigate,
   onAuditEvent,
 }: SentimentOverviewViewProps) {
+  const isDark = useIsDarkMode();
+  const chartPalette = useMemo(
+    () => ({
+      grid: isDark ? '#2B422E' : '#E0CFA8',
+      axis: isDark ? '#A7C3AA' : '#536A56',
+      positive: isDark ? '#4ADE80' : '#227B3B',
+      neutral: isDark ? '#FFD03A' : '#B88500',
+      negative: isDark ? '#F87171' : '#C42B2B',
+      naiveBayes: isDark ? '#FBBF24' : '#d97706',
+      svm: isDark ? '#60A5FA' : '#2563eb',
+      logistic: isDark ? '#C084FC' : '#7c3aed',
+    }),
+    [isDark]
+  );
+
   const [activeTab, setActiveTab] = useState<'simulator' | 'benchmarks'>('simulator');
   const [logs, setLogs] = useState<SentimentLog[]>(initialLogs ?? []);
   const [datasets, setDatasets] = useState<SentimentDataset[]>(initialDatasets ?? []);
   const [loading, setLoading] = useState(true);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
 
   // Date Range and Confidence Filters
   const [dateRangeFilter, setDateRangeFilter] = useState<'7d' | '30d' | 'all'>('all');
@@ -277,7 +347,7 @@ export function SentimentOverviewView({
 
   const totalAnalyzed = filteredTimelineLogs.length;
   const avgConfidence = useMemo(() => {
-    if (totalAnalyzed === 0) return 0;
+    if (totalAnalyzed === 0) return null;
     const sum = filteredTimelineLogs.reduce((acc, curr) => acc + (curr.confidenceScore ?? 0), 0);
     return Math.round((sum / totalAnalyzed) * 100);
   }, [filteredTimelineLogs, totalAnalyzed]);
@@ -292,9 +362,8 @@ export function SentimentOverviewView({
     return counts;
   }, [filteredTimelineLogs]);
 
-  const positivePct = totalAnalyzed > 0 ? Math.round((sentimentCounts.positive / totalAnalyzed) * 100) : 0;
-  const negativePct = totalAnalyzed > 0 ? Math.round((sentimentCounts.negative / totalAnalyzed) * 100) : 0;
-  const neutralPct = totalAnalyzed > 0 ? Math.round((sentimentCounts.neutral / totalAnalyzed) * 100) : 0;
+  const positivePct = totalAnalyzed > 0 ? Math.round((sentimentCounts.positive / totalAnalyzed) * 100) : null;
+  const negativePct = totalAnalyzed > 0 ? Math.round((sentimentCounts.negative / totalAnalyzed) * 100) : null;
 
   const trendData = useMemo(() => {
     const map = new Map<string, { date: string; positive: number; negative: number; neutral: number }>();
@@ -385,7 +454,10 @@ export function SentimentOverviewView({
     setCustomBenchmarkItems(updated);
     try {
       localStorage.setItem('lumad_sentiment_benchmarks_custom', JSON.stringify(updated));
-    } catch {}
+      setStorageWarning(null);
+    } catch {
+      setStorageWarning('Saved in session only — browser storage quota prevented local persistence.');
+    }
     setBenchmarkModalOpen(false);
     setNewBmText('');
     setNewBmTranslation('');
@@ -411,19 +483,25 @@ export function SentimentOverviewView({
             className="brand-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold"
           >
             <span>Open Sentiment Logs &amp; Feed</span>
-            <ArrowRight className="h-4 w-4" />
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         )}
       </div>
 
       {/* Sub-navigation tabs */}
-      <div className="flex border-b border-cream-border">
+      <div
+        role="tablist"
+        aria-label="Sentiment analytics views"
+        className="flex max-w-full overflow-x-auto border-b border-cream-border"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'simulator'}
           onClick={() => setActiveTab('simulator')}
-          className={`px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
+          className={`shrink-0 whitespace-nowrap px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
             activeTab === 'simulator'
-              ? 'border-forest-700 text-forest-900'
+              ? 'border-forest-700 text-forest-900 dark:border-gold-400 dark:text-gold-300'
               : 'border-transparent text-cream-text2 hover:text-cream-text'
           }`}
         >
@@ -431,10 +509,12 @@ export function SentimentOverviewView({
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'benchmarks'}
           onClick={() => setActiveTab('benchmarks')}
-          className={`px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
+          className={`shrink-0 whitespace-nowrap px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
             activeTab === 'benchmarks'
-              ? 'border-forest-700 text-forest-900'
+              ? 'border-forest-700 text-forest-900 dark:border-gold-400 dark:text-gold-300'
               : 'border-transparent text-cream-text2 hover:text-cream-text'
           }`}
         >
@@ -443,8 +523,20 @@ export function SentimentOverviewView({
       </div>
 
       {successMessage && (
-        <div className="rounded-[14px] bg-semantic-green/10 border border-semantic-green/30 p-4 text-xs font-bold text-semantic-green-dark">
+        <div
+          role="status"
+          className="rounded-[14px] bg-semantic-green/10 border border-semantic-green/30 p-4 text-xs font-bold text-semantic-green-dark"
+        >
           {successMessage}
+        </div>
+      )}
+
+      {storageWarning && (
+        <div
+          role="status"
+          className="rounded-[14px] bg-gold-500/15 border border-gold-500/40 p-4 text-xs font-bold text-gold-900"
+        >
+          {storageWarning}
         </div>
       )}
 
@@ -454,14 +546,19 @@ export function SentimentOverviewView({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-cream-border bg-cream-tint/40 p-4">
             <div className="flex flex-wrap items-center gap-3">
               <span className="text-xs font-bold text-cream-text flex items-center gap-1.5">
-                <Calendar className="h-4 w-4 text-forest-600" />
+                <Calendar className="h-4 w-4 text-forest-600" aria-hidden="true" />
                 <span>Date Range:</span>
               </span>
-              <div className="inline-flex rounded-[10px] border border-cream-border bg-cream-surface p-0.5">
+              <div
+                role="group"
+                aria-label="Telemetry date range"
+                className="inline-flex rounded-[10px] border border-cream-border bg-cream-surface p-0.5"
+              >
                 {(['all', '30d', '7d'] as const).map((range) => (
                   <button
                     key={range}
                     type="button"
+                    aria-pressed={dateRangeFilter === range}
                     onClick={() => setDateRangeFilter(range)}
                     className={`rounded-[8px] px-3 py-1 text-xs font-bold transition-colors ${
                       dateRangeFilter === range
@@ -476,18 +573,23 @@ export function SentimentOverviewView({
             </div>
 
             <div className="flex items-center gap-3">
-              <span className="text-xs font-bold text-cream-text flex items-center gap-1.5">
-                <Sliders className="h-4 w-4 text-gold-600" />
+              <label
+                htmlFor="sentiment-min-confidence"
+                className="text-xs font-bold text-cream-text flex items-center gap-1.5"
+              >
+                <Sliders className="h-4 w-4 text-gold-800 dark:text-gold-400" aria-hidden="true" />
                 <span>Min Confidence:</span>
                 <span className="font-mono text-forest-800 tabular-nums">{minConfidenceFilter}%</span>
-              </span>
+              </label>
               <input
+                id="sentiment-min-confidence"
                 type="range"
                 min="0"
                 max="90"
                 step="10"
                 value={minConfidenceFilter}
                 onChange={(e) => setMinConfidenceFilter(Number(e.target.value))}
+                aria-label="Minimum confidence percentage threshold"
                 className="w-28 accent-forest-600"
                 title={`Filter telemetry with confidence >= ${minConfidenceFilter}%`}
               />
@@ -508,7 +610,7 @@ export function SentimentOverviewView({
             <div className="brand-card p-5 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">Total Analyzed</span>
-                <Activity className="h-4 w-4 text-forest-600" />
+                <Activity className="h-4 w-4 text-forest-600" aria-hidden="true" />
               </div>
               <p className="font-display text-2xl font-bold text-cream-text tabular-nums">{totalAnalyzed}</p>
               <p className="text-[11px] text-cream-text2">Filtered telemetry stream</p>
@@ -517,28 +619,40 @@ export function SentimentOverviewView({
             <div className="brand-card p-5 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">Positive Polarity</span>
-                <Smile className="h-4 w-4 text-semantic-green" />
+                <Smile className="h-4 w-4 text-semantic-green-dark" aria-hidden="true" />
               </div>
-              <p className="font-display text-2xl font-bold text-semantic-green-dark tabular-nums">{positivePct}%</p>
-              <p className="text-[11px] text-cream-text2">{sentimentCounts.positive} positive entries</p>
+              <p className="font-display text-2xl font-bold text-semantic-green-dark tabular-nums">
+                {positivePct === null ? '—' : `${positivePct}%`}
+              </p>
+              <p className="text-[11px] text-cream-text2">
+                {totalAnalyzed === 0 ? 'No entries yet' : `${sentimentCounts.positive} positive entries`}
+              </p>
             </div>
 
             <div className="brand-card p-5 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">Negative Polarity</span>
-                <Frown className="h-4 w-4 text-semantic-red" />
+                <Frown className="h-4 w-4 text-semantic-red-dark" aria-hidden="true" />
               </div>
-              <p className="font-display text-2xl font-bold text-semantic-red-dark tabular-nums">{negativePct}%</p>
-              <p className="text-[11px] text-cream-text2">{sentimentCounts.negative} negative entries</p>
+              <p className="font-display text-2xl font-bold text-semantic-red-dark tabular-nums">
+                {negativePct === null ? '—' : `${negativePct}%`}
+              </p>
+              <p className="text-[11px] text-cream-text2">
+                {totalAnalyzed === 0 ? 'No entries yet' : `${sentimentCounts.negative} negative entries`}
+              </p>
             </div>
 
             <div className="brand-card p-5 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-cream-text2">Avg Confidence</span>
-                <Target className="h-4 w-4 text-gold-600" />
+                <Target className="h-4 w-4 text-gold-800 dark:text-gold-400" aria-hidden="true" />
               </div>
-              <p className="font-display text-2xl font-bold text-cream-text tabular-nums">{avgConfidence}%</p>
-              <p className="text-[11px] text-cream-text2">Classification certainty</p>
+              <p className="font-display text-2xl font-bold text-cream-text tabular-nums">
+                {avgConfidence === null ? '—' : `${avgConfidence}%`}
+              </p>
+              <p className="text-[11px] text-cream-text2">
+                {totalAnalyzed === 0 ? 'Awaiting telemetry' : 'Classification certainty'}
+              </p>
             </div>
           </div>
 
@@ -549,7 +663,11 @@ export function SentimentOverviewView({
                 <h3 className="font-display text-base font-bold text-cream-text">Sentiment Trend Over Time</h3>
                 <span className="text-xs text-cream-text2">Active Model: {formatAlgorithmName(sentimentModel)}</span>
               </div>
-              <div className="h-72 w-full">
+              <div
+                className="h-72 w-full"
+                role="img"
+                aria-label={`Line chart showing positive, neutral, and negative sentiment trend across ${trendData.length} dates`}
+              >
                 {trendData.length === 0 ? (
                   <div className="flex h-full items-center justify-center text-xs text-cream-text2">
                     {loading ? 'Loading timeline data...' : 'No timeline log data matches current filters.'}
@@ -557,14 +675,14 @@ export function SentimentOverviewView({
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={trendData}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" />
-                      <XAxis dataKey="date" stroke="#536A56" fontSize={11} />
-                      <YAxis stroke="#536A56" fontSize={11} allowDecimals={false} />
-                      <Tooltip />
-                      <Legend />
-                      <Line type="monotone" dataKey="positive" stroke="#227B3B" strokeWidth={2} name="Positive" />
-                      <Line type="monotone" dataKey="neutral" stroke="#B88500" strokeWidth={2} name="Neutral" />
-                      <Line type="monotone" dataKey="negative" stroke="#C42B2B" strokeWidth={2} name="Negative" />
+                      <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} />
+                      <XAxis dataKey="date" stroke={chartPalette.axis} fontSize={11} />
+                      <YAxis stroke={chartPalette.axis} fontSize={11} allowDecimals={false} />
+                      <Tooltip content={<SentimentChartTooltip />} />
+                      <Legend wrapperStyle={{ fontSize: '12px', color: chartPalette.axis }} />
+                      <Line type="monotone" dataKey="positive" stroke={chartPalette.positive} strokeWidth={2} name="Positive" />
+                      <Line type="monotone" dataKey="neutral" stroke={chartPalette.neutral} strokeWidth={2} name="Neutral" />
+                      <Line type="monotone" dataKey="negative" stroke={chartPalette.negative} strokeWidth={2} name="Negative" />
                     </LineChart>
                   </ResponsiveContainer>
                 )}
@@ -574,7 +692,7 @@ export function SentimentOverviewView({
             {/* Real-time Simulator */}
             <div className="lg:col-span-4 brand-card p-6 space-y-4">
               <h3 className="font-display text-base font-bold text-cream-text flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-gold-600" />
+                <Sparkles className="h-4 w-4 text-gold-800 dark:text-gold-400" aria-hidden="true" />
                 <span>Sentiment Simulator</span>
               </h3>
               <p className="text-xs text-cream-text2">
@@ -582,20 +700,41 @@ export function SentimentOverviewView({
               </p>
 
               <div className="space-y-3">
-                <textarea
-                  value={simText}
-                  onChange={(e) => setSimText(e.target.value)}
-                  placeholder="Type Mansaka sentence (e.g., 'Mayad na adlaw, malipayon ako koman')..."
-                  rows={4}
-                  className="brand-input w-full p-3 text-xs"
-                />
+                <div>
+                  <label htmlFor="sentiment-sim-lang" className="block text-[11px] font-bold text-cream-text2 mb-1">
+                    Language Gate
+                  </label>
+                  <select
+                    id="sentiment-sim-lang"
+                    value={simLang}
+                    onChange={(e) => setSimLang(e.target.value as 'auto' | 'Mansaka' | 'Mixed Mansaka')}
+                    className="brand-input w-full px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="auto">Auto-detect Mansaka</option>
+                    <option value="Mansaka">Force Pure Mansaka</option>
+                    <option value="Mixed Mansaka">Force Mixed Mansaka</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="sentiment-sim-text" className="block text-[11px] font-bold text-cream-text2 mb-1">
+                    Sample Sentence
+                  </label>
+                  <textarea
+                    id="sentiment-sim-text"
+                    value={simText}
+                    onChange={(e) => setSimText(e.target.value)}
+                    placeholder="Type Mansaka sentence (e.g., 'Mayad na adlaw, malipayon ako koman')..."
+                    rows={4}
+                    className="brand-input w-full p-3 text-xs"
+                  />
+                </div>
                 <button
                   type="button"
                   onClick={() => void handleRunSimulator()}
                   disabled={simulating || !simText.trim()}
                   className="brand-btn-primary w-full py-2.5 text-xs font-bold flex items-center justify-center gap-2"
                 >
-                  <Sparkles className="h-4 w-4" />
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
                   <span>{simulating ? 'Analyzing...' : 'Classify Sentiment'}</span>
                 </button>
               </div>
@@ -636,14 +775,30 @@ export function SentimentOverviewView({
                   Evaluate accuracy, precision, recall, confusion matrix, and F1 scores against the curated Mansaka benchmark test set.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setBenchmarkModalOpen(true)}
-                className="brand-btn-primary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Add Benchmark Sentence</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={evalModel}
+                  onChange={(e) => {
+                    setEvalModel(e.target.value as SentimentAnalysisModel);
+                    setBenchmarksPage(1);
+                  }}
+                  aria-label="Select evaluation model"
+                  className="brand-input px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="ensemble">Ensemble Model</option>
+                  <option value="naive_bayes">Naive Bayes</option>
+                  <option value="svm">Support Vector Machine (SVM)</option>
+                  <option value="logistic_regression">Logistic Regression</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setBenchmarkModalOpen(true)}
+                  className="brand-btn-primary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>Add Benchmark Sentence</span>
+                </button>
+              </div>
             </div>
 
             {/* Metric KPI cards */}
@@ -678,18 +833,22 @@ export function SentimentOverviewView({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-2">
               <div className="lg:col-span-7 space-y-3">
                 <h4 className="font-display text-sm font-bold text-cream-text">Algorithm Performance Comparison</h4>
-                <div className="h-64 w-full">
+                <div
+                  className="h-64 w-full"
+                  role="img"
+                  aria-label="Bar chart comparing Accuracy, Precision, Recall, and Macro F1 across Ensemble, Naive Bayes, SVM, and Logistic Regression models"
+                >
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={comparisonChartData}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E0CFA8" />
-                      <XAxis dataKey="metric" stroke="#536A56" fontSize={11} />
-                      <YAxis stroke="#536A56" fontSize={11} unit="%" domain={[0, 100]} />
-                      <Tooltip />
-                      <Legend />
-                      <Bar dataKey="Ensemble" fill="#227B3B" />
-                      <Bar dataKey="Naive Bayes" fill="#d97706" />
-                      <Bar dataKey="SVM" fill="#2563eb" />
-                      <Bar dataKey="Logistic Regression" fill="#7c3aed" />
+                      <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} />
+                      <XAxis dataKey="metric" stroke={chartPalette.axis} fontSize={11} />
+                      <YAxis stroke={chartPalette.axis} fontSize={11} unit="%" domain={[0, 100]} />
+                      <Tooltip content={<SentimentChartTooltip suffix="%" />} />
+                      <Legend wrapperStyle={{ fontSize: '12px', color: chartPalette.axis }} />
+                      <Bar dataKey="Ensemble" fill={chartPalette.positive} />
+                      <Bar dataKey="Naive Bayes" fill={chartPalette.naiveBayes} />
+                      <Bar dataKey="SVM" fill={chartPalette.svm} />
+                      <Bar dataKey="Logistic Regression" fill={chartPalette.logistic} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -752,13 +911,28 @@ export function SentimentOverviewView({
           <div className="brand-card p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <h3 className="font-display text-base font-bold text-cream-text">Benchmark Predictions Analysis</h3>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" aria-hidden="true" />
+                  <input
+                    type="search"
+                    value={evalSearchQuery}
+                    onChange={(e) => {
+                      setEvalSearchQuery(e.target.value);
+                      setBenchmarksPage(1);
+                    }}
+                    placeholder="Search benchmark text..."
+                    aria-label="Search benchmark sentences"
+                    className="brand-input py-1.5 pl-8 pr-3 text-xs"
+                  />
+                </div>
                 <select
                   value={evalDialectFilter}
                   onChange={(e) => {
                     setEvalDialectFilter(e.target.value as 'all' | 'Mansaka' | 'Mixed Mansaka');
                     setBenchmarksPage(1);
                   }}
+                  aria-label="Filter benchmarks by dialect"
                   className="brand-input px-3 py-1.5 text-xs font-semibold"
                 >
                   <option value="all">All Dialects</option>
@@ -771,6 +945,7 @@ export function SentimentOverviewView({
                     setEvalOutcomeFilter(e.target.value as 'all' | 'correct' | 'incorrect');
                     setBenchmarksPage(1);
                   }}
+                  aria-label="Filter benchmarks by prediction outcome"
                   className="brand-input px-3 py-1.5 text-xs font-semibold"
                 >
                   <option value="all">All Outcomes</option>
@@ -804,11 +979,11 @@ export function SentimentOverviewView({
                       <td className="py-3 px-4">
                         {pred.isCorrect ? (
                           <span className="inline-flex items-center gap-1 text-semantic-green-dark font-bold">
-                            <CheckCircle2 className="h-4 w-4" /> Correct
+                            <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> Correct
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-semantic-red-dark font-bold">
-                            <XCircle className="h-4 w-4" /> Mismatch
+                            <XCircle className="h-4 w-4" aria-hidden="true" /> Mismatch
                           </span>
                         )}
                       </td>

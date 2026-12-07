@@ -38,7 +38,7 @@ function getCategoryIcon(category: NotificationCategory) {
     case 'curriculum':
       return <BookOpen className="h-3.5 w-3.5 text-forest-600" aria-hidden="true" />;
     case 'users':
-      return <Users className="h-3.5 w-3.5 text-gold-700" aria-hidden="true" />;
+      return <Users className="h-3.5 w-3.5 text-gold-800 dark:text-gold-400" aria-hidden="true" />;
     case 'security':
       return <ShieldCheck className="h-3.5 w-3.5 text-semantic-red-dark" aria-hidden="true" />;
     case 'sentiment':

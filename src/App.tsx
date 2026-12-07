@@ -2741,7 +2741,7 @@ export default function App() {
               role="status"
             >
               <div className="flex items-start gap-3">
-                <MailCheck className="mt-0.5 h-5 w-5 shrink-0 text-gold-700 dark:text-gold-400" aria-hidden="true" />
+                <MailCheck className="mt-0.5 h-5 w-5 shrink-0 text-gold-800 dark:text-gold-400" aria-hidden="true" />
                 <div>
                   <p className="font-bold">Email Verification Pending</p>
                   <p className="text-xs text-gold-900/90 dark:text-gold-300">

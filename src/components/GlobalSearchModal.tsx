@@ -271,7 +271,7 @@ export function GlobalSearchModal({
     >
       <div className="brand-modal w-full max-w-2xl overflow-hidden bg-cream-surface shadow-2xl">
         <div className="flex items-center gap-3 border-b border-cream-border px-4 py-3.5">
-          <Search className="h-5 w-5 shrink-0 text-gold-700 dark:text-gold-400" aria-hidden="true" />
+          <Search className="h-5 w-5 shrink-0 text-gold-800 dark:text-gold-400" aria-hidden="true" />
           <input
             ref={inputRef}
             type="search"

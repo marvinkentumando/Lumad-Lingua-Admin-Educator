@@ -59,6 +59,7 @@ import {
   cloneSentimentDataset,
   parseFullDictionaryFile,
 } from '../lib/sentimentHelpers';
+import { toCsvRow } from '../lib/csvExport';
 import { FeedCardSkeleton } from './SkeletonLoaders';
 
 interface SentimentCommunityViewProps {
@@ -301,19 +302,22 @@ export function SentimentCommunityView({
   }, [filteredLogs, safeLogsPage]);
 
   const handleExportCsv = () => {
-    const headers = ['ID', 'Timestamp', 'User', 'Sentiment', 'Confidence', 'Language', 'Model', 'Text'];
-    const rows = filteredLogs.map((l) => [
-      l.id,
-      l.createdAt ?? '',
-      l.userEmail ?? '',
-      l.detectedSentiment ?? '',
-      String(l.confidenceScore ?? ''),
-      l.languageClassification ?? '',
-      l.modelUsed ?? '',
-      `"${(l.text ?? '').replace(/"/g, '""')}"`,
-    ]);
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const lines = [
+      'ID,Timestamp,User,Sentiment,Confidence,Language,Model,Text',
+      ...filteredLogs.map((l) =>
+        toCsvRow([
+          l.id,
+          l.createdAt ?? '',
+          l.userEmail ?? '',
+          l.detectedSentiment ?? '',
+          String(l.confidenceScore ?? ''),
+          l.languageClassification ?? '',
+          l.modelUsed ?? '',
+          l.text ?? '',
+        ])
+      ),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
@@ -321,6 +325,7 @@ export function SentimentCommunityView({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleSaveDatasetChanges = async () => {
@@ -644,30 +649,46 @@ export function SentimentCommunityView({
       </div>
 
       {/* Sub-navigation tabs */}
-      <div className="flex border-b border-cream-border">
+      <div
+        role="tablist"
+        aria-label="Sentiment logs, dictionaries, and feed views"
+        className="flex max-w-full overflow-x-auto border-b border-cream-border"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'logs'}
           onClick={() => setActiveTab('logs')}
-          className={`px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
-            activeTab === 'logs' ? 'border-forest-700 text-forest-900' : 'border-transparent text-cream-text2 hover:text-cream-text'
+          className={`shrink-0 whitespace-nowrap px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
+            activeTab === 'logs'
+              ? 'border-forest-700 text-forest-900 dark:border-gold-400 dark:text-gold-300'
+              : 'border-transparent text-cream-text2 hover:text-cream-text'
           }`}
         >
           Live Sentiment Logs ({logs.length})
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'keywords'}
           onClick={() => setActiveTab('keywords')}
-          className={`px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
-            activeTab === 'keywords' ? 'border-forest-700 text-forest-900' : 'border-transparent text-cream-text2 hover:text-cream-text'
+          className={`shrink-0 whitespace-nowrap px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
+            activeTab === 'keywords'
+              ? 'border-forest-700 text-forest-900 dark:border-gold-400 dark:text-gold-300'
+              : 'border-transparent text-cream-text2 hover:text-cream-text'
           }`}
         >
           Bulk Keywords &amp; Dictionaries
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'feed'}
           onClick={() => setActiveTab('feed')}
-          className={`px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
-            activeTab === 'feed' ? 'border-forest-700 text-forest-900' : 'border-transparent text-cream-text2 hover:text-cream-text'
+          className={`shrink-0 whitespace-nowrap px-5 py-3 text-sm font-bold border-b-2 transition-colors ${
+            activeTab === 'feed'
+              ? 'border-forest-700 text-forest-900 dark:border-gold-400 dark:text-gold-300'
+              : 'border-transparent text-cream-text2 hover:text-cream-text'
           }`}
         >
           Apify Community Feed ({facebookPosts.length})
@@ -717,24 +738,45 @@ export function SentimentCommunityView({
 
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative flex-1 min-w-[220px]">
-              <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" aria-hidden="true" />
               <input
-                type="text"
+                type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setLogsPage(1);
+                }}
                 placeholder="Search logs by text or user email..."
+                aria-label="Search sentiment logs by text or user email"
                 className="brand-input w-full py-2 pl-8 pr-3 text-xs"
               />
             </div>
             <select
               value={sentimentFilter}
-              onChange={(e) => setSentimentFilter(e.target.value)}
+              onChange={(e) => {
+                setSentimentFilter(e.target.value);
+                setLogsPage(1);
+              }}
+              aria-label="Filter logs by sentiment"
               className="brand-input px-3 py-2 text-xs font-semibold"
             >
               <option value="all">All Sentiments</option>
               <option value="positive">Positive</option>
               <option value="neutral">Neutral</option>
               <option value="negative">Negative</option>
+            </select>
+            <select
+              value={languageFilter}
+              onChange={(e) => {
+                setLanguageFilter(e.target.value);
+                setLogsPage(1);
+              }}
+              aria-label="Filter logs by language classification"
+              className="brand-input px-3 py-2 text-xs font-semibold"
+            >
+              <option value="all">All Languages</option>
+              <option value="Mansaka">Pure Mansaka</option>
+              <option value="Mixed Mansaka">Mixed Mansaka</option>
             </select>
           </div>
 
@@ -855,8 +897,9 @@ export function SentimentCommunityView({
                     onClick={() => handleDownloadCategoryTemplate('positive')}
                     className="p-1 hover:text-forest-900"
                     title="Download template"
+                    aria-label="Download positive keywords template CSV"
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -868,8 +911,9 @@ export function SentimentCommunityView({
                     }}
                     className="p-1 hover:text-forest-900"
                     title="Bulk paste"
+                    aria-label="Bulk paste positive keywords"
                   >
-                    <FileText className="h-3.5 w-3.5" />
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -878,7 +922,18 @@ export function SentimentCommunityView({
                   type="text"
                   value={newPosKeyword}
                   onChange={(e) => setNewPosKeyword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newPosKeyword.trim()) {
+                      e.preventDefault();
+                      setEditingDataset({
+                        ...editingDataset,
+                        keywordsPositive: [...(editingDataset.keywordsPositive || []), newPosKeyword.trim().toLowerCase()],
+                      });
+                      setNewPosKeyword('');
+                    }
+                  }}
                   placeholder="Add positive keyword..."
+                  aria-label="Add positive keyword"
                   className="brand-input flex-1 px-3 py-1.5 text-xs"
                 />
                 <button
@@ -891,9 +946,10 @@ export function SentimentCommunityView({
                     });
                     setNewPosKeyword('');
                   }}
+                  aria-label="Add positive keyword"
                   className="brand-btn-primary px-3 py-1.5 text-xs"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
               <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto">
@@ -908,9 +964,10 @@ export function SentimentCommunityView({
                           keywordsPositive: editingDataset.keywordsPositive.filter((_, i) => i !== idx),
                         });
                       }}
+                      aria-label={`Remove positive keyword ${kw}`}
                       className="hover:text-semantic-red-dark"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
                     </button>
                   </span>
                 ))}
@@ -929,8 +986,9 @@ export function SentimentCommunityView({
                     onClick={() => handleDownloadCategoryTemplate('negative')}
                     className="p-1 hover:text-semantic-red-dark"
                     title="Download template"
+                    aria-label="Download negative keywords template CSV"
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -942,8 +1000,9 @@ export function SentimentCommunityView({
                     }}
                     className="p-1 hover:text-semantic-red-dark"
                     title="Bulk paste"
+                    aria-label="Bulk paste negative keywords"
                   >
-                    <FileText className="h-3.5 w-3.5" />
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -952,7 +1011,18 @@ export function SentimentCommunityView({
                   type="text"
                   value={newNegKeyword}
                   onChange={(e) => setNewNegKeyword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newNegKeyword.trim()) {
+                      e.preventDefault();
+                      setEditingDataset({
+                        ...editingDataset,
+                        keywordsNegative: [...(editingDataset.keywordsNegative || []), newNegKeyword.trim().toLowerCase()],
+                      });
+                      setNewNegKeyword('');
+                    }
+                  }}
                   placeholder="Add negative keyword..."
+                  aria-label="Add negative keyword"
                   className="brand-input flex-1 px-3 py-1.5 text-xs"
                 />
                 <button
@@ -965,9 +1035,10 @@ export function SentimentCommunityView({
                     });
                     setNewNegKeyword('');
                   }}
-                  className="brand-btn-primary px-3 py-1.5 text-xs bg-semantic-red text-white"
+                  aria-label="Add negative keyword"
+                  className="brand-btn-danger px-3 py-1.5 text-xs"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
               <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto">
@@ -982,9 +1053,10 @@ export function SentimentCommunityView({
                           keywordsNegative: editingDataset.keywordsNegative.filter((_, i) => i !== idx),
                         });
                       }}
+                      aria-label={`Remove negative keyword ${kw}`}
                       className="hover:text-forest-900"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
                     </button>
                   </span>
                 ))}
@@ -1003,8 +1075,9 @@ export function SentimentCommunityView({
                     onClick={() => handleDownloadCategoryTemplate('neutral')}
                     className="p-1 hover:text-gold-900"
                     title="Download template"
+                    aria-label="Download neutral keywords template CSV"
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -1016,8 +1089,9 @@ export function SentimentCommunityView({
                     }}
                     className="p-1 hover:text-gold-900"
                     title="Bulk paste"
+                    aria-label="Bulk paste neutral keywords"
                   >
-                    <FileText className="h-3.5 w-3.5" />
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -1026,7 +1100,18 @@ export function SentimentCommunityView({
                   type="text"
                   value={newNeuKeyword}
                   onChange={(e) => setNewNeuKeyword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newNeuKeyword.trim()) {
+                      e.preventDefault();
+                      setEditingDataset({
+                        ...editingDataset,
+                        keywordsNeutral: [...(editingDataset.keywordsNeutral || []), newNeuKeyword.trim().toLowerCase()],
+                      });
+                      setNewNeuKeyword('');
+                    }
+                  }}
                   placeholder="Add neutral keyword..."
+                  aria-label="Add neutral keyword"
                   className="brand-input flex-1 px-3 py-1.5 text-xs"
                 />
                 <button
@@ -1039,9 +1124,10 @@ export function SentimentCommunityView({
                     });
                     setNewNeuKeyword('');
                   }}
-                  className="brand-btn-primary px-3 py-1.5 text-xs bg-gold-600"
+                  aria-label="Add neutral keyword"
+                  className="brand-btn-gold px-3 py-1.5 text-xs text-forest-900"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
               <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto">
@@ -1056,9 +1142,10 @@ export function SentimentCommunityView({
                           keywordsNeutral: editingDataset.keywordsNeutral.filter((_, i) => i !== idx),
                         });
                       }}
+                      aria-label={`Remove neutral keyword ${kw}`}
                       className="hover:text-semantic-red-dark"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
                     </button>
                   </span>
                 ))}
@@ -1093,13 +1180,137 @@ export function SentimentCommunityView({
               <button
                 type="button"
                 onClick={() => void handleRunApifyScraper()}
-                disabled={runningApify}
-                className="brand-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-bold"
+                disabled={runningApify || !apifyEnabled}
+                className="brand-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${runningApify ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`h-3.5 w-3.5 ${runningApify ? 'animate-spin' : ''}`} aria-hidden="true" />
                 <span>{runningApify ? `Running (${activeRunStatus ?? 'STARTING'})...` : 'Run Scraper'}</span>
               </button>
+              {runningApify && activeRunId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void abortApifyRun(activeRunId);
+                    setRunningApify(false);
+                    setActiveRunId(null);
+                  }}
+                  className="brand-btn-danger inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold"
+                >
+                  Abort
+                </button>
+              )}
             </div>
+          </div>
+
+          {/* Scraper & Feed Filter Controls */}
+          <div className="grid grid-cols-1 gap-3 rounded-[14px] border border-cream-border bg-cream-tint/40 p-4 md:grid-cols-12">
+            <div className="md:col-span-3">
+              <label htmlFor="apify-mode-select" className="block text-[11px] font-bold text-cream-text2 mb-1">
+                Scraper Mode
+              </label>
+              <select
+                id="apify-mode-select"
+                value={apifyMode}
+                onChange={(e) => setApifyMode(e.target.value as 'search' | 'page')}
+                className="brand-input w-full px-3 py-1.5 text-xs font-semibold"
+              >
+                <option value="search">Facebook Search</option>
+                <option value="page">Facebook Page URL</option>
+              </select>
+            </div>
+            <div className="md:col-span-5">
+              <label htmlFor="apify-query-input" className="block text-[11px] font-bold text-cream-text2 mb-1">
+                {apifyMode === 'search' ? 'Search Query' : 'Facebook Page URL'}
+              </label>
+              {apifyMode === 'search' ? (
+                <input
+                  id="apify-query-input"
+                  type="text"
+                  value={apifySearchTerm}
+                  onChange={(e) => setApifySearchTerm(e.target.value)}
+                  placeholder="Mansaka"
+                  className="brand-input w-full px-3 py-1.5 text-xs"
+                />
+              ) : (
+                <input
+                  id="apify-query-input"
+                  type="url"
+                  value={apifyPageUrl}
+                  onChange={(e) => setApifyPageUrl(e.target.value)}
+                  placeholder="https://www.facebook.com/..."
+                  className="brand-input w-full px-3 py-1.5 text-xs"
+                />
+              )}
+            </div>
+            <div className="md:col-span-2">
+              <label htmlFor="apify-limit-select" className="block text-[11px] font-bold text-cream-text2 mb-1">
+                Max Posts
+              </label>
+              <select
+                id="apify-limit-select"
+                value={String(apifyLimit)}
+                onChange={(e) => setApifyLimit(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+                className="brand-input w-full px-3 py-1.5 text-xs font-semibold"
+              >
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+                <option value="all">All</option>
+              </select>
+            </div>
+            <div className="md:col-span-2">
+              <label htmlFor="apify-dataset-select" className="block text-[11px] font-bold text-cream-text2 mb-1">
+                Cached Dataset
+              </label>
+              <select
+                id="apify-dataset-select"
+                value={selectedApifyDataset}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedApifyDataset(val);
+                  void loadCachedApifyFeed(apifyMode, val);
+                }}
+                className="brand-input w-full px-3 py-1.5 text-xs font-semibold"
+              >
+                <option value="all">Latest Run</option>
+                {apifyDatasets.map((ds) => (
+                  <option key={ds.id} value={ds.id}>
+                    {ds.name || ds.id} ({ds.itemCount})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cream-text3" aria-hidden="true" />
+              <input
+                type="search"
+                value={feedSearchQuery}
+                onChange={(e) => {
+                  setFeedSearchQuery(e.target.value);
+                  setVisibleFeedCount(50);
+                }}
+                placeholder="Filter fetched posts by author or message..."
+                aria-label="Filter community feed posts"
+                className="brand-input w-full py-2 pl-8 pr-3 text-xs"
+              />
+            </div>
+            <select
+              value={feedCategoryFilter}
+              onChange={(e) => {
+                setFeedCategoryFilter(e.target.value as 'all' | 'Mansaka' | 'Mixed Mansaka' | 'Not Mansaka');
+                setVisibleFeedCount(50);
+              }}
+              aria-label="Filter community posts by detected language"
+              className="brand-input px-3 py-2 text-xs font-semibold"
+            >
+              <option value="all">All Categories ({classifiedFacebookPosts.length})</option>
+              <option value="Mansaka">Pure Mansaka</option>
+              <option value="Mixed Mansaka">Mixed Mansaka</option>
+              <option value="Not Mansaka">Not Mansaka</option>
+            </select>
           </div>
 
           {/* Batch Analysis Actions Bar */}
@@ -1111,7 +1322,7 @@ export function SentimentCommunityView({
                   onClick={handleSelectAllMansaka}
                   className="brand-btn-secondary px-3 py-1.5 text-xs font-bold flex items-center gap-1.5"
                 >
-                  <CheckSquare className="h-3.5 w-3.5" />
+                  <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Select All Eligible Mansaka</span>
                 </button>
                 <span className="text-xs font-bold text-cream-text2 tabular-nums">
@@ -1124,7 +1335,7 @@ export function SentimentCommunityView({
                 disabled={selectedFeedPostIds.size === 0 || batchAnalyzing}
                 className="brand-btn-primary px-4 py-1.5 text-xs font-bold flex items-center gap-2 disabled:opacity-50"
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{batchAnalyzing ? 'Analyzing Batch...' : `Batch Analyze (${selectedFeedPostIds.size})`}</span>
               </button>
             </div>
@@ -1136,11 +1347,11 @@ export function SentimentCommunityView({
                 <FeedCardSkeleton count={3} />
               ) : (
                 <div className="p-12 text-center text-sm text-cream-text2">
-                  {runningApify ? 'Running Apify Facebook scraper...' : 'No scraped posts loaded yet. Click "Run Scraper" to fetch live posts.'}
+                  {runningApify ? 'Running Apify Facebook scraper...' : 'No scraped posts match your filters yet. Click "Run Scraper" or "Fetch Datasets".'}
                 </div>
               )
             ) : (
-              visibleFacebookPosts.map(({ post, langCheck, category }, idx) => {
+              visibleFacebookPosts.map(({ post, category }, idx) => {
                 const isSelected = selectedFeedPostIds.has(post.id);
                 const isAlreadyLogged = loggedPostSignatures.has(makePostLogSignature(post.author, post.message));
 
@@ -1178,7 +1389,7 @@ export function SentimentCommunityView({
                         </span>
                         {isAlreadyLogged ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-bold text-semantic-green-dark">
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Logged
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Logged
                           </span>
                         ) : (
                           <button
@@ -1200,6 +1411,21 @@ export function SentimentCommunityView({
               })
             )}
           </div>
+
+          {filteredFacebookPosts.length > visibleFeedCount && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-cream-border bg-cream-tint/40 px-4 py-3 text-xs">
+              <span className="font-semibold text-cream-text2 tabular-nums">
+                Showing {visibleFacebookPosts.length} of {filteredFacebookPosts.length} posts
+              </span>
+              <button
+                type="button"
+                onClick={() => setVisibleFeedCount((prev) => prev + 50)}
+                className="brand-btn-secondary px-4 py-1.5 text-xs font-bold"
+              >
+                Load 50 More Posts
+              </button>
+            </div>
+          )}
         </div>
       )}
 

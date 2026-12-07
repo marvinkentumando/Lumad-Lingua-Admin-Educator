@@ -285,6 +285,11 @@ export function Sidebar({
             key={group.label}
             className={groupIdx > 0 ? 'border-t border-forest-500/45 pt-3' : ''}
           >
+            {!isCollapsed && (
+              <div className="px-3 pb-1.5 text-[10px] font-extrabold uppercase tracking-[0.9px] text-forest-100/75">
+                {group.label}
+              </div>
+            )}
             <ul className={`space-y-1.5 ${isCollapsed ? 'flex flex-col items-center' : ''}`}>
               {group.items.map((item) => {
                 const Icon = item.icon;

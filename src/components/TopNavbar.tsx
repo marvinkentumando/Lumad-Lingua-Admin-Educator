@@ -195,7 +195,7 @@ export function TopNavbar({
             aria-label="Export and Import Data"
             className="brand-btn-secondary hidden sm:inline-flex h-9 items-center gap-1.5 rounded-[12px] px-3 text-xs whitespace-nowrap"
           >
-            <Database className="h-3.5 w-3.5 text-gold-700 dark:text-gold-400 shrink-0" aria-hidden="true" />
+            <Database className="h-3.5 w-3.5 text-gold-800 dark:text-gold-400 shrink-0" aria-hidden="true" />
             <span className="hidden xl:inline">Export &amp; Import</span>
           </button>
         )}
@@ -266,7 +266,7 @@ export function TopNavbar({
                       <p className="truncate text-xs font-bold text-cream-text" title={userEmail}>
                         {userEmail}
                       </p>
-                      <p className="inline-flex items-center gap-1 text-[11px] font-bold text-gold-700 dark:text-gold-400">
+                      <p className="inline-flex items-center gap-1 text-[11px] font-bold text-gold-800 dark:text-gold-400">
                         <Shield className="h-3 w-3 shrink-0" aria-hidden="true" />
                         <span>{roleLabel}</span>
                       </p>
@@ -316,7 +316,7 @@ export function TopNavbar({
                       }}
                       className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-left text-xs font-bold text-cream-text hover:bg-gold-50 sm:hidden"
                     >
-                      <Database className="h-4 w-4 text-gold-700 dark:text-gold-400 shrink-0" aria-hidden="true" />
+                      <Database className="h-4 w-4 text-gold-800 dark:text-gold-400 shrink-0" aria-hidden="true" />
                       <span>Export &amp; Import Data</span>
                     </button>
                   )}
