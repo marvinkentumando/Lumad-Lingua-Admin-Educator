@@ -12,14 +12,14 @@ import {
 import { resolveSupabaseAudioUrl } from './supabaseStorage';
 import type { SentimentLog, SentimentDataset } from '../types/lumad';
 
+const env = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
+
 const SUPABASE_URL =
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
-  'https://ovdwgowtnlujnbcyldkk.supabase.co';
+  env.VITE_SUPABASE_URL?.trim() || 'https://ovdwgowtnlujnbcyldkk.supabase.co';
 const SUPABASE_ANON_KEY =
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ||
+  env.VITE_SUPABASE_ANON_KEY?.trim() ||
   'sb_publishable_rMQ9kc8SVsba4_p-aPrOPg_3XDgAbR8';
-export const SUPABASE_AUDIO_BUCKET =
-  (import.meta.env.VITE_SUPABASE_BUCKET_NAME as string | undefined)?.trim() || 'audio';
+export const SUPABASE_AUDIO_BUCKET = env.VITE_SUPABASE_BUCKET_NAME?.trim() || 'audio';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -578,38 +578,57 @@ export async function fetchSupabaseSentimentDatasets(): Promise<SentimentDataset
   try {
     const { data, error } = await supabase.from('sentiment_datasets').select('*');
     if (error || !data || data.length === 0) return [];
-    return data.map((d: any) => ({
-      datasetId: d.dataset_id ?? d.datasetId ?? 'mansaka_sentiment_v1',
-      name: d.name ?? 'Default Dataset',
-      description: d.description ?? '',
-      keywordsPositive: d.keywords_positive ?? d.keywordsPositive ?? [],
-      keywordsNegative: d.keywords_negative ?? d.keywordsNegative ?? [],
-      keywordsNeutral: d.keywords_neutral ?? d.keywordsNeutral ?? [],
-      isActive: Boolean(d.is_active ?? d.isActive ?? true),
-      updatedAt: d.updated_at ?? d.updatedAt,
-      updatedBy: d.updated_by ?? d.updatedBy,
-    }));
+    return data.map((d: any) => {
+      const rawCustom = d.custom_benchmarks ?? d.customBenchmarks;
+      return {
+        datasetId: d.dataset_id ?? d.datasetId ?? 'mansaka_sentiment_v1',
+        name: d.name ?? 'Default Dataset',
+        description: d.description ?? '',
+        keywordsPositive: d.keywords_positive ?? d.keywordsPositive ?? [],
+        keywordsNegative: d.keywords_negative ?? d.keywordsNegative ?? [],
+        keywordsNeutral: d.keywords_neutral ?? d.keywordsNeutral ?? [],
+        ...(Array.isArray(rawCustom) ? { customBenchmarks: rawCustom } : {}),
+        isActive: Boolean(d.is_active ?? d.isActive ?? true),
+        updatedAt: d.updated_at ?? d.updatedAt,
+        updatedBy: d.updated_by ?? d.updatedBy,
+      };
+    });
   } catch {
     return [];
   }
 }
 
 export async function saveSupabaseSentimentDataset(dataset: SentimentDataset): Promise<void> {
-  const { error } = await supabase.from('sentiment_datasets').upsert(
-    {
-      dataset_id: dataset.datasetId,
-      name: dataset.name,
-      description: dataset.description,
-      keywords_positive: dataset.keywordsPositive,
-      keywords_negative: dataset.keywordsNegative,
-      keywords_neutral: dataset.keywordsNeutral,
-      is_active: dataset.isActive,
-      updated_at: new Date().toISOString(),
-      updated_by: dataset.updatedBy ?? 'admin',
-    },
-    { onConflict: 'dataset_id' }
-  );
+  const baseRow = {
+    dataset_id: dataset.datasetId,
+    name: dataset.name,
+    description: dataset.description,
+    keywords_positive: dataset.keywordsPositive,
+    keywords_negative: dataset.keywordsNegative,
+    keywords_neutral: dataset.keywordsNeutral,
+    is_active: dataset.isActive,
+    updated_at: new Date().toISOString(),
+    updated_by: dataset.updatedBy ?? 'admin',
+  };
+
+  const payloadWithBenchmarks =
+    dataset.customBenchmarks !== undefined
+      ? { ...baseRow, custom_benchmarks: dataset.customBenchmarks }
+      : baseRow;
+
+  const { error } = await supabase
+    .from('sentiment_datasets')
+    .upsert(payloadWithBenchmarks, { onConflict: 'dataset_id' });
+
   if (error) {
+    // Retry without custom_benchmarks if remote schema has not added that optional column yet
+    if (dataset.customBenchmarks !== undefined && /custom_benchmarks/i.test(error.message ?? '')) {
+      const { error: fallbackError } = await supabase
+        .from('sentiment_datasets')
+        .upsert(baseRow, { onConflict: 'dataset_id' });
+      if (!fallbackError) return;
+      throw new Error(fallbackError.message || 'Failed to save sentiment dataset to Supabase.');
+    }
     throw new Error(error.message || 'Failed to save sentiment dataset to Supabase.');
   }
 }

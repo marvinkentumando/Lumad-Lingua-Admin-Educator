@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
   type ParsedFlashcardCsvResult,
 } from '../lib/csvFlashcards';
 import type { BulkFlashcardsImportResult } from '../lib/firestoreService';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import type { Lesson, LessonFlashcard, VocabularyEntry } from '../types/lumad';
 
 interface FlashcardsCsvImportModalProps {
@@ -72,6 +73,8 @@ export function FlashcardsCsvImportModal({
 
   if (!open) return null;
 
+  const modalRef = useRef<HTMLDivElement>(null);
+
   const resetState = () => {
     setFileName(null);
     setCsvText(null);
@@ -84,6 +87,12 @@ export function FlashcardsCsvImportModal({
     resetState();
     onClose();
   };
+
+  useFocusTrap({
+    open,
+    containerRef: modalRef,
+    onEscape: handleClose,
+  });
 
   const loadFile = async (file: File) => {
     setError(null);
@@ -161,12 +170,21 @@ export function FlashcardsCsvImportModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/60 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="flashcards-csv-import-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !importing) {
+          handleClose();
+        }
+      }}
     >
-      <div className="brand-modal flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden">
+      <div
+        ref={modalRef}
+        tabIndex={-1}
+        className="brand-modal flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden outline-none"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-cream-border/70 px-6 py-5">
           <div>
             <h2

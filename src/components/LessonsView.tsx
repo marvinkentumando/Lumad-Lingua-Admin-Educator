@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowUp,
   BookOpen,
+  Download,
   Layers,
   Pencil,
   Plus,
@@ -19,12 +20,16 @@ import type {
   VocabularyEntry,
 } from '../types/lumad';
 import type { BulkFlashcardsImportResult, BulkLessonsImportResult } from '../lib/firestoreService';
+import { buildLessonsCsv } from '../lib/curriculumCsvExport';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PaginationBar } from './PaginationBar';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { LessonStudyModal } from './LessonStudyModal';
 import { LessonFlashcardsModal } from './LessonFlashcardsModal';
 import { FlashcardsCsvImportModal } from './FlashcardsCsvImportModal';
 import { LessonsCsvImportModal } from './LessonsCsvImportModal';
+
+const LESSONS_PAGE_SIZE = 15;
 
 interface LessonsViewProps {
   lessons: Lesson[];
@@ -71,6 +76,7 @@ export function LessonsView({
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [importLessonsModalOpen, setImportLessonsModalOpen] = useState(false);
   const [unitFilter, setUnitFilter] = useState<string>(initialUnitFilter);
+  const [currentPage, setCurrentPage] = useState(1);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [importFlashcardsOpen, setImportFlashcardsOpen] = useState(false);
   const [editingLesson, setEditingLesson] = useState<Lesson | null>(null);
@@ -97,6 +103,7 @@ export function LessonsView({
 
   useEffect(() => {
     setUnitFilter(initialUnitFilter);
+    setCurrentPage(1);
   }, [initialUnitFilter]);
 
   const sortedUnits = useMemo(
@@ -140,6 +147,34 @@ export function LessonsView({
         );
       });
   }, [lessons, search, unitFilter, unitMap]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredLessons.length / LESSONS_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const paginatedLessons = useMemo(() => {
+    const start = (safePage - 1) * LESSONS_PAGE_SIZE;
+    return filteredLessons.slice(start, start + LESSONS_PAGE_SIZE);
+  }, [filteredLessons, safePage]);
+
+  const handleExportCsv = () => {
+    const csv = buildLessonsCsv(filteredLessons, unitMap, activityCountByLessonId);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `mansaka_lessons_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${filteredLessons.length} lesson(s) to CSV.`);
+  };
 
   const lessonsByUnitSorted = useMemo(() => {
     const map = new Map<string, Lesson[]>();
@@ -287,7 +322,10 @@ export function LessonsView({
             <input
               type="search"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setCurrentPage(1);
+              }}
               placeholder="Search lessons by title or description..."
               className="brand-input w-full py-2 pl-10 pr-3 text-sm"
               aria-label="Search lessons"
@@ -296,7 +334,10 @@ export function LessonsView({
 
           <select
             value={unitFilter}
-            onChange={(e) => setUnitFilter(e.target.value)}
+            onChange={(e) => {
+              setUnitFilter(e.target.value);
+              setCurrentPage(1);
+            }}
             aria-label="Filter lessons by learning unit"
             className="brand-input px-3.5 py-2 text-sm font-medium"
           >
@@ -309,52 +350,65 @@ export function LessonsView({
           </select>
         </div>
 
-        {!readOnly && (
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {onDeleteAll && lessons.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDeleteError(null);
-                  setDeleteAllOpen(true);
-                }}
-                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-semantic-red-dark hover:bg-semantic-red/10"
-                title="Delete all lessons"
-              >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-                <span>Delete All Lessons ({lessons.length})</span>
-              </button>
-            )}
-            {onImportFlashcards && (
-              <button
-                type="button"
-                onClick={() => setImportFlashcardsOpen(true)}
-                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
-              >
-                <Upload className="h-4 w-4" aria-hidden="true" />
-                <span>Import Flashcards CSV</span>
-              </button>
-            )}
-            {onImportLessons && (
-              <button
-                type="button"
-                onClick={() => setImportLessonsModalOpen(true)}
-                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
-              >
-                <Upload className="h-4 w-4" aria-hidden="true" />
-                <span>Import Lessons CSV</span>
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {filteredLessons.length > 0 && (
             <button
               type="button"
-              onClick={openCreate}
-              className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+              onClick={handleExportCsv}
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+              aria-label="Export lessons to CSV"
             >
-              <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-              <span>New Lesson</span>
+              <Download className="h-4 w-4 text-forest-700 dark:text-gold-400" aria-hidden="true" />
+              <span>Export CSV</span>
             </button>
-          </div>
-        )}
+          )}
+          {!readOnly && (
+            <>
+              {onDeleteAll && lessons.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeleteAllOpen(true);
+                  }}
+                  className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-semantic-red-dark hover:bg-semantic-red/10"
+                  title="Delete all lessons"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Delete All Lessons ({lessons.length})</span>
+                </button>
+              )}
+              {onImportFlashcards && (
+                <button
+                  type="button"
+                  onClick={() => setImportFlashcardsOpen(true)}
+                  className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
+                >
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  <span>Import Flashcards CSV</span>
+                </button>
+              )}
+              {onImportLessons && (
+                <button
+                  type="button"
+                  onClick={() => setImportLessonsModalOpen(true)}
+                  className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
+                >
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  <span>Import Lessons CSV</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openCreate}
+                className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+              >
+                <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+                <span>New Lesson</span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {actionError && (
@@ -415,7 +469,7 @@ export function LessonsView({
                   </td>
                 </tr>
               ) : (
-                filteredLessons.map((lesson) => {
+                paginatedLessons.map((lesson) => {
                   const unit = unitMap.get(lesson.unitId);
                   const actCount = activityCountByLessonId.get(lesson.lessonId) ?? 0;
                   const siblingLessons = lessonsByUnitSorted.get(lesson.unitId) ?? [];
@@ -546,6 +600,15 @@ export function LessonsView({
           </table>
         </div>
       </div>
+
+      <PaginationBar
+        currentPage={safePage}
+        totalPages={totalPages}
+        totalItems={filteredLessons.length}
+        pageSize={LESSONS_PAGE_SIZE}
+        itemLabel="lessons"
+        onPageChange={setCurrentPage}
+      />
 
       <SlideOverDrawer
         open={drawerOpen}

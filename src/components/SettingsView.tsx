@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  ArrowRight,
   ArrowUpCircle,
   AudioWaveform,
   BellRing,
@@ -29,6 +30,7 @@ import {
 } from '../lib/facebookService';
 import type {
   AppSettings,
+  NavSection,
   PronunciationAlgorithm,
   SentimentAnalysisModel,
 } from '../types/lumad';
@@ -38,6 +40,7 @@ interface SettingsViewProps {
   onSave: (
     next: Pick<AppSettings, 'pronunciationAlgorithm' | 'sentimentAnalysisModel' | 'apifyEnabled'>
   ) => Promise<void>;
+  onNavigate?: (section: NavSection) => void;
   onAuditTokenEvent?: (evt: {
     summary: string;
     targetId?: string;
@@ -58,16 +61,19 @@ const PRONUNCIATION_OPTIONS: {
       'Combines Dynamic Time Warping acoustic alignment with Hidden Markov Model phoneme state scoring for balanced Mansaka pronunciation grading.',
   },
   {
-    value: 'dtw_only',
-    label: 'MFCC + DTW Only (dtw_only)',
-    detail:
-      'Evaluates learner speech solely against reference MFCC templates using Dynamic Time Warping distance.',
+    value: 'dtw',
+    label: 'Dynamic Time Warping (dtw)',
+    detail: 'Direct DTW template matching on audio features.',
   },
   {
-    value: 'hmm_only',
-    label: 'MFCC + HMM Only (hmm_only)',
-    detail:
-      'Evaluates learner speech using Hidden Markov Model likelihoods over extracted MFCC feature sequences.',
+    value: 'hmm',
+    label: 'Hidden Markov Model (hmm)',
+    detail: 'HMM probabilistic state decoding for speech scoring.',
+  },
+  {
+    value: 'pitch',
+    label: 'Pitch Contour Analysis (pitch)',
+    detail: 'Fundamental frequency (F0) and pitch contour matching.',
   },
 ];
 
@@ -102,7 +108,7 @@ const SENTIMENT_OPTIONS: {
   },
 ];
 
-export function SettingsView({ settings, onSave, onAuditTokenEvent, onDirtyChange }: SettingsViewProps) {
+export function SettingsView({ settings, onSave, onNavigate, onAuditTokenEvent, onDirtyChange }: SettingsViewProps) {
   const [pronunciationAlgorithm, setPronunciationAlgorithm] = useState<PronunciationAlgorithm>(
     settings.pronunciationAlgorithm
   );
@@ -411,6 +417,16 @@ export function SettingsView({ settings, onSave, onAuditTokenEvent, onDirtyChang
                 <p className="mt-2.5 text-xs leading-relaxed text-cream-text2">
                   {selectedPronunciation.detail}
                 </p>
+                {onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('pronunciation_evaluation')}
+                    className="mt-2.5 inline-flex items-center gap-1 text-xs font-bold text-forest-500 hover:text-forest-400"
+                  >
+                    <span>Evaluate Pronunciation Models</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
               </div>
             </div>
           </div>

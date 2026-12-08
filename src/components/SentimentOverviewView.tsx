@@ -2,22 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowRight,
-  BarChart2,
   Calendar,
   CheckCircle2,
-  Download,
-  Filter,
   Frown,
-  Layers,
-  Meh,
+  Pencil,
   Plus,
-  RefreshCw,
-  Scale,
   Search,
   Sliders,
   Smile,
   Sparkles,
   Target,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
@@ -36,8 +31,22 @@ import {
   calculateModelEvaluation,
   type SentimentBenchmarkItem,
 } from '../lib/sentimentEvaluation';
+import {
+  CUSTOM_BENCHMARK_STORAGE_KEY,
+  isCustomBenchmarkId,
+  mergeCustomBenchmarks,
+  parseCustomBenchmarks,
+  removeCustomBenchmark,
+  sanitizeCustomBenchmarkList,
+  upsertCustomBenchmark,
+} from '../lib/customBenchmarks';
 import { classifyLanguage } from '../lib/mansakaClassifier';
-import { fetchSentimentDatasets, logSentimentResult } from '../lib/firestoreService';
+import {
+  fetchSentimentDatasets,
+  logSentimentResult,
+  saveSentimentDataset,
+} from '../lib/firestoreService';
+import { ConfirmDialog } from './ConfirmDialog';
 import { PaginationBar } from './PaginationBar';
 import { SentimentBenchmarkModal } from './SentimentBenchmarkModal';
 import {
@@ -168,8 +177,10 @@ export function SentimentOverviewView({
   const [evalSearchQuery, setEvalSearchQuery] = useState('');
   const [benchmarksPage, setBenchmarksPage] = useState(1);
   const [benchmarkModalOpen, setBenchmarkModalOpen] = useState(false);
+  const [editingBenchmarkId, setEditingBenchmarkId] = useState<string | null>(null);
+  const [deletingBenchmark, setDeletingBenchmark] = useState<SentimentBenchmarkItem | null>(null);
 
-  // New benchmark item form state
+  // New / edited benchmark item form state
   const [newBmText, setNewBmText] = useState('');
   const [newBmGroundTruth, setNewBmGroundTruth] = useState<SentimentType>('positive');
   const [newBmDialect, setNewBmDialect] = useState<'Mansaka' | 'Mixed Mansaka'>('Mansaka');
@@ -178,18 +189,23 @@ export function SentimentOverviewView({
 
   const [customBenchmarkItems, setCustomBenchmarkItems] = useState<SentimentBenchmarkItem[]>(() => {
     try {
-      const raw = localStorage.getItem('lumad_sentiment_benchmarks_custom');
-      return raw ? JSON.parse(raw) : [];
+      return parseCustomBenchmarks(localStorage.getItem(CUSTOM_BENCHMARK_STORAGE_KEY));
     } catch {
       return [];
     }
   });
 
   const isMountedRef = useRef(true);
+  const successTimerRef = useRef<number | null>(null);
+  const migratedDatasetIdsRef = useRef<Set<string>>(new Set());
+  const pendingCloudSyncRef = useRef(false);
 
   const showTempSuccess = (msg: string, durationMs = 4000) => {
+    if (successTimerRef.current !== null) {
+      window.clearTimeout(successTimerRef.current);
+    }
     setSuccessMessage(msg);
-    setTimeout(() => {
+    successTimerRef.current = window.setTimeout(() => {
       if (isMountedRef.current) setSuccessMessage(null);
     }, durationMs);
   };
@@ -198,11 +214,19 @@ export function SentimentOverviewView({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+      }
     };
   }, []);
 
-  // Sync real-time sentiment logs from Firestore
+  // Sync real-time sentiment logs from Firestore when logs prop is not externally provided
   useEffect(() => {
+    if (initialLogs) {
+      setLogs(initialLogs);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     const orderedQuery = query(collection(db, 'sentiment_logs'), orderBy('createdAt', 'desc'), limit(250));
     const unsub = onSnapshot(
@@ -231,26 +255,89 @@ export function SentimentOverviewView({
         setLoading(false);
       },
       () => {
-        if (isMountedRef.current) setLoading(false);
+        if (isMountedRef.current) {
+          setStorageWarning('Unable to stream live sentiment logs right now. Check connection or permissions.');
+          setLoading(false);
+        }
       }
     );
     return () => unsub();
-  }, []);
+  }, [initialLogs]);
 
-  // Fetch sentiment datasets from Firestore
+  // Fetch sentiment datasets from Firestore when datasets prop is not externally provided
   useEffect(() => {
+    if (initialDatasets) {
+      setDatasets(initialDatasets);
+      return;
+    }
     fetchSentimentDatasets()
       .then((res) => {
         if (!isMountedRef.current) return;
         setDatasets(res);
       })
-      .catch(() => {});
-  }, []);
+      .catch((err) => {
+        if (!isMountedRef.current) return;
+        setStorageWarning(
+          err instanceof Error
+            ? `Failed to load classifier datasets: ${err.message}`
+            : 'Failed to load classifier datasets. Using default fallback lexicon.'
+        );
+      });
+  }, [initialDatasets]);
 
   const activeClassifierDataset = useMemo(
     () => datasets.find((d) => d.isActive) ?? datasets[0],
     [datasets]
   );
+
+  // Sync custom benchmarks across devices from activeClassifierDataset (with local migration fallback)
+  useEffect(() => {
+    if (!activeClassifierDataset) return;
+
+    if (Array.isArray(activeClassifierDataset.customBenchmarks)) {
+      const remoteItems = sanitizeCustomBenchmarkList(activeClassifierDataset.customBenchmarks);
+      const nextItems = pendingCloudSyncRef.current
+        ? mergeCustomBenchmarks(remoteItems, customBenchmarkItems)
+        : remoteItems;
+      setCustomBenchmarkItems(nextItems);
+      try {
+        localStorage.setItem(CUSTOM_BENCHMARK_STORAGE_KEY, JSON.stringify(nextItems));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return;
+    }
+
+    if (
+      !initialDatasets &&
+      customBenchmarkItems.length > 0 &&
+      !migratedDatasetIdsRef.current.has(activeClassifierDataset.datasetId)
+    ) {
+      migratedDatasetIdsRef.current.add(activeClassifierDataset.datasetId);
+      const migrated = sanitizeCustomBenchmarkList(customBenchmarkItems);
+      void saveSentimentDataset({
+        ...activeClassifierDataset,
+        customBenchmarks: migrated,
+      })
+        .then(() => {
+          if (!isMountedRef.current) return;
+          pendingCloudSyncRef.current = false;
+          setDatasets((prev) =>
+            prev.map((d) =>
+              d.datasetId === activeClassifierDataset.datasetId
+                ? { ...d, customBenchmarks: migrated }
+                : d
+            )
+          );
+        })
+        .catch(() => {
+          if (isMountedRef.current) {
+            pendingCloudSyncRef.current = true;
+          }
+        });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeClassifierDataset, initialDatasets]);
 
   // Filter logs by date range & confidence threshold
   const filteredTimelineLogs = useMemo(() => {
@@ -440,28 +527,126 @@ export function SentimentOverviewView({
     }
   };
 
-  const handleAddCustomBenchmark = () => {
-    if (!newBmText.trim()) return;
-    const newItem: SentimentBenchmarkItem = {
-      id: `bm_custom_${Date.now()}`,
-      text: newBmText.trim(),
-      groundTruth: newBmGroundTruth,
-      dialect: newBmDialect,
-      translation: newBmTranslation.trim() || newBmText.trim(),
-      domain: newBmDomain,
-    };
-    const updated = [newItem, ...customBenchmarkItems];
-    setCustomBenchmarkItems(updated);
+  const persistCustomBenchmarks = (
+    updated: SentimentBenchmarkItem[],
+    auditInfo?: { summary: string; targetId?: string }
+  ) => {
+    const sanitized = sanitizeCustomBenchmarkList(updated);
+    setCustomBenchmarkItems(sanitized);
+
+    let localSaved = true;
     try {
-      localStorage.setItem('lumad_sentiment_benchmarks_custom', JSON.stringify(updated));
-      setStorageWarning(null);
+      localStorage.setItem(CUSTOM_BENCHMARK_STORAGE_KEY, JSON.stringify(sanitized));
     } catch {
-      setStorageWarning('Saved in session only — browser storage quota prevented local persistence.');
+      localSaved = false;
     }
-    setBenchmarkModalOpen(false);
+
+    if (activeClassifierDataset && !initialDatasets) {
+      const targetDatasetId = activeClassifierDataset.datasetId;
+      setDatasets((prev) =>
+        prev.map((d) =>
+          d.datasetId === targetDatasetId ? { ...d, customBenchmarks: sanitized } : d
+        )
+      );
+      void saveSentimentDataset({
+        ...activeClassifierDataset,
+        customBenchmarks: sanitized,
+      })
+        .then(() => {
+          if (!isMountedRef.current) return;
+          pendingCloudSyncRef.current = false;
+          setStorageWarning(
+            localSaved
+              ? null
+              : 'Synced to cloud, but browser storage quota prevented local caching.'
+          );
+        })
+        .catch(() => {
+          if (!isMountedRef.current) return;
+          pendingCloudSyncRef.current = true;
+          setStorageWarning(
+            localSaved
+              ? 'Saved in this browser — cloud benchmark sync failed. Changes will retry on next update.'
+              : 'Saved in session only — both cloud sync and local browser storage failed.'
+          );
+        });
+    } else if (!localSaved) {
+      setStorageWarning('Saved in session only — browser storage quota prevented local persistence.');
+    } else {
+      setStorageWarning(null);
+    }
+
+    if (auditInfo) {
+      onAuditEvent?.({
+        summary: auditInfo.summary,
+        targetId: auditInfo.targetId,
+        status: 'success',
+        details: { totalCustomBenchmarks: sanitized.length },
+      });
+    }
+  };
+
+  const openCreateBenchmarkModal = () => {
+    setEditingBenchmarkId(null);
     setNewBmText('');
     setNewBmTranslation('');
-    showTempSuccess('Added new custom sentence to benchmark suite!');
+    setNewBmGroundTruth('positive');
+    setNewBmDialect('Mansaka');
+    setNewBmDomain('Community');
+    setBenchmarkModalOpen(true);
+  };
+
+  const openEditBenchmarkModal = (item: SentimentBenchmarkItem) => {
+    setEditingBenchmarkId(item.id);
+    setNewBmText(item.text);
+    setNewBmTranslation(item.translation);
+    setNewBmGroundTruth(item.groundTruth);
+    setNewBmDialect(item.dialect);
+    setNewBmDomain(item.domain);
+    setBenchmarkModalOpen(true);
+  };
+
+  const handleSaveCustomBenchmark = () => {
+    if (!newBmText.trim()) return;
+    const isEditing = Boolean(editingBenchmarkId);
+    const updated = upsertCustomBenchmark(customBenchmarkItems, {
+      id: editingBenchmarkId ?? undefined,
+      text: newBmText,
+      translation: newBmTranslation,
+      groundTruth: newBmGroundTruth,
+      dialect: newBmDialect,
+      domain: newBmDomain,
+    });
+    const targetItem = isEditing
+      ? updated.find((item) => item.id === editingBenchmarkId)
+      : updated[0];
+    persistCustomBenchmarks(updated, {
+      summary: isEditing
+        ? `Updated custom sentiment benchmark "${newBmText.trim().slice(0, 60)}"`
+        : `Added custom sentiment benchmark "${newBmText.trim().slice(0, 60)}"`,
+      targetId: targetItem?.id,
+    });
+    setBenchmarkModalOpen(false);
+    setEditingBenchmarkId(null);
+    setNewBmText('');
+    setNewBmTranslation('');
+    showTempSuccess(
+      isEditing
+        ? 'Updated custom benchmark sentence!'
+        : 'Added new custom sentence to benchmark suite!'
+    );
+  };
+
+  const handleDeleteCustomBenchmark = () => {
+    if (!deletingBenchmark) return;
+    const removed = deletingBenchmark;
+    const updated = removeCustomBenchmark(customBenchmarkItems, removed.id);
+    persistCustomBenchmarks(updated, {
+      summary: `Deleted custom sentiment benchmark "${removed.text.slice(0, 60)}"`,
+      targetId: removed.id,
+    });
+    setDeletingBenchmark(null);
+    showTempSuccess('Removed custom sentence from benchmark suite.');
   };
 
   const cm = activeModelEval.confusionMatrix;
@@ -572,7 +757,7 @@ export function SentimentOverviewView({
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <label
                 htmlFor="sentiment-min-confidence"
                 className="text-xs font-bold text-cream-text flex items-center gap-1.5"
@@ -673,7 +858,7 @@ export function SentimentOverviewView({
                     {loading ? 'Loading timeline data...' : 'No timeline log data matches current filters.'}
                   </div>
                 ) : (
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                     <LineChart data={trendData}>
                       <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} />
                       <XAxis dataKey="date" stroke={chartPalette.axis} fontSize={11} />
@@ -744,12 +929,12 @@ export function SentimentOverviewView({
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-cream-text">Result</span>
                     <span
-                      className={`px-2.5 py-0.5 text-[10px] font-extrabold uppercase rounded-full ${
+                      className={`text-xs font-extrabold uppercase tracking-wide ${
                         simResult.detectedSentiment === 'positive'
-                          ? 'bg-semantic-green/20 text-semantic-green-dark'
+                          ? 'text-semantic-green-dark'
                           : simResult.detectedSentiment === 'negative'
-                          ? 'bg-semantic-red/20 text-semantic-red-dark'
-                          : 'bg-gold-500/20 text-gold-900'
+                          ? 'text-semantic-red-dark'
+                          : 'text-gold-800 dark:text-gold-400'
                       }`}
                     >
                       {simResult.detectedSentiment}
@@ -792,7 +977,7 @@ export function SentimentOverviewView({
                 </select>
                 <button
                   type="button"
-                  onClick={() => setBenchmarkModalOpen(true)}
+                  onClick={openCreateBenchmarkModal}
                   className="brand-btn-primary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold"
                 >
                   <Plus className="h-4 w-4" aria-hidden="true" />
@@ -802,7 +987,7 @@ export function SentimentOverviewView({
             </div>
 
             {/* Metric KPI cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="rounded-[14px] bg-forest-500/10 p-4 border border-forest-500/20">
                 <span className="text-xs font-bold text-forest-900">Accuracy</span>
                 <p className="font-display text-2xl font-bold text-forest-900 tabular-nums">
@@ -838,7 +1023,7 @@ export function SentimentOverviewView({
                   role="img"
                   aria-label="Bar chart comparing Accuracy, Precision, Recall, and Macro F1 across Ensemble, Naive Bayes, SVM, and Logistic Regression models"
                 >
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                     <BarChart data={comparisonChartData}>
                       <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.grid} />
                       <XAxis dataKey="metric" stroke={chartPalette.axis} fontSize={11} />
@@ -863,7 +1048,7 @@ export function SentimentOverviewView({
                   </span>
                 </div>
                 <div className="rounded-[14px] border border-cream-border bg-cream-surface p-3 overflow-x-auto">
-                  <table className="w-full text-center text-xs">
+                  <table className="w-full min-w-[360px] text-center text-xs">
                     <thead>
                       <tr>
                         <th className="p-1.5 text-left text-[10px] text-cream-text2 font-bold uppercase">Actual ↓ \ Pred →</th>
@@ -964,31 +1149,71 @@ export function SentimentOverviewView({
                     <th className="py-3 px-4">Predicted</th>
                     <th className="py-3 px-4">Dialect</th>
                     <th className="py-3 px-4">Match Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-cream-border">
-                  {paginatedPredictions.map((pred) => (
-                    <tr key={pred.item.id} className="hover:bg-cream-tint/40">
-                      <td className="py-3 px-4 max-w-sm">
-                        <p className="font-semibold text-cream-text">"{pred.item.text}"</p>
-                        <p className="text-[11px] text-cream-text3">{pred.item.translation}</p>
-                      </td>
-                      <td className="py-3 px-4 uppercase font-bold text-cream-text">{pred.item.groundTruth}</td>
-                      <td className="py-3 px-4 uppercase font-bold">{pred.predicted}</td>
-                      <td className="py-3 px-4 text-cream-text2">{pred.item.dialect}</td>
-                      <td className="py-3 px-4">
-                        {pred.isCorrect ? (
-                          <span className="inline-flex items-center gap-1 text-semantic-green-dark font-bold">
-                            <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> Correct
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-semantic-red-dark font-bold">
-                            <XCircle className="h-4 w-4" aria-hidden="true" /> Mismatch
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {paginatedPredictions.map((pred) => {
+                    const isCustom = isCustomBenchmarkId(pred.item.id);
+                    return (
+                      <tr key={pred.item.id} className="hover:bg-cream-tint/40">
+                        <td className="py-3 px-4 max-w-sm">
+                          <p className="font-semibold text-cream-text">"{pred.item.text}"</p>
+                          <p className="text-[11px] text-cream-text3">
+                            {pred.item.translation}
+                            {isCustom && (
+                              <>
+                                {' · '}
+                                <span className="font-bold text-forest-700 dark:text-gold-400">
+                                  Custom
+                                </span>
+                              </>
+                            )}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4 uppercase font-bold text-cream-text">{pred.item.groundTruth}</td>
+                        <td className="py-3 px-4 uppercase font-bold">{pred.predicted}</td>
+                        <td className="py-3 px-4 text-cream-text2">{pred.item.dialect}</td>
+                        <td className="py-3 px-4">
+                          {pred.isCorrect ? (
+                            <span className="inline-flex items-center gap-1 text-semantic-green-dark font-bold">
+                              <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> Correct
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-semantic-red-dark font-bold">
+                              <XCircle className="h-4 w-4" aria-hidden="true" /> Mismatch
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {isCustom ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditBenchmarkModal(pred.item)}
+                                className="rounded-[10px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
+                                aria-label={`Edit custom benchmark sentence "${pred.item.text}"`}
+                                title="Edit custom benchmark"
+                              >
+                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingBenchmark(pred.item)}
+                                className="rounded-[10px] p-1.5 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
+                                aria-label={`Delete custom benchmark sentence "${pred.item.text}"`}
+                                title="Delete custom benchmark"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-cream-text3">Built-in</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1004,9 +1229,10 @@ export function SentimentOverviewView({
         </div>
       )}
 
-      {/* Add Custom Benchmark Sentence Modal */}
+      {/* Add / Edit Custom Benchmark Sentence Modal */}
       <SentimentBenchmarkModal
         open={benchmarkModalOpen}
+        mode={editingBenchmarkId ? 'edit' : 'create'}
         text={newBmText}
         onTextChange={setNewBmText}
         translation={newBmTranslation}
@@ -1017,8 +1243,24 @@ export function SentimentOverviewView({
         onDialectChange={setNewBmDialect}
         domain={newBmDomain}
         onDomainChange={setNewBmDomain}
-        onSubmit={handleAddCustomBenchmark}
-        onClose={() => setBenchmarkModalOpen(false)}
+        onSubmit={handleSaveCustomBenchmark}
+        onClose={() => {
+          setBenchmarkModalOpen(false);
+          setEditingBenchmarkId(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingBenchmark)}
+        title="Delete Custom Benchmark Sentence"
+        description={
+          deletingBenchmark
+            ? `Remove "${deletingBenchmark.text}" from your custom benchmark corpus? Classifier accuracy and confusion matrix metrics will recalculate immediately.`
+            : ''
+        }
+        confirmLabel="Delete Sentence"
+        onConfirm={handleDeleteCustomBenchmark}
+        onCancel={() => setDeletingBenchmark(null)}
       />
     </div>
   );

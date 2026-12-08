@@ -151,6 +151,11 @@ export function Sidebar({
             label: 'System',
             items: [
               {
+                id: 'pronunciation_evaluation',
+                label: 'Pronunciation Eval',
+                icon: BarChart3,
+              },
+              {
                 id: 'sentiment_dashboard',
                 label: 'Sentiment Analytics',
                 icon: Smile,

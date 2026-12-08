@@ -9,6 +9,9 @@ interface SlideOverDrawerProps {
   subtitle?: string;
   copyId?: string;
   hasUnsavedChanges?: boolean;
+  maxWidthClass?: string;
+  zIndexClass?: string;
+  trapFocus?: boolean;
   onClose: () => void;
   children: ReactNode;
 }
@@ -19,6 +22,9 @@ export function SlideOverDrawer({
   subtitle,
   copyId,
   hasUnsavedChanges = false,
+  maxWidthClass = 'max-w-xl',
+  zIndexClass = 'z-40',
+  trapFocus = true,
   onClose,
   children,
 }: SlideOverDrawerProps) {
@@ -43,7 +49,7 @@ export function SlideOverDrawer({
   };
 
   useFocusTrap({
-    open: open && !confirmDiscardOpen,
+    open: open && trapFocus && !confirmDiscardOpen,
     containerRef: panelRef,
     onEscape: requestClose,
   });
@@ -64,7 +70,7 @@ export function SlideOverDrawer({
   return (
     <>
       <div
-        className="fixed inset-0 z-40 flex justify-end bg-forest-900/45"
+        className={`fixed inset-0 ${zIndexClass} flex justify-end bg-forest-900/45`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             requestClose();
@@ -77,7 +83,7 @@ export function SlideOverDrawer({
         <div
           ref={panelRef}
           tabIndex={-1}
-          className="flex h-full w-full max-w-xl flex-col border-l border-cream-border bg-cream-surface shadow-xl outline-none"
+          className={`flex h-full w-full ${maxWidthClass} flex-col border-l border-cream-border bg-cream-surface shadow-xl outline-none`}
         >
           <div className="flex items-start justify-between gap-4 border-b border-cream-border bg-cream-tint/50 px-6 py-5">
             <div className="min-w-0 flex-1">

@@ -20,6 +20,7 @@ import {
   where,
   writeBatch,
   type DocumentData,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import type { LearnerLookupResult } from './educatorLearnerHelpers';
 import type {
@@ -42,6 +43,7 @@ import type {
   NotificationCategory,
   PronunciationAlgorithm,
   PronunciationAttemptRecord,
+  PronunciationCalibrationEntry,
   QuizAttemptRecord,
   SentimentAnalysisModel,
   SentimentDataset,
@@ -69,6 +71,7 @@ import {
   fetchSupabaseSentimentDatasets,
   saveSupabaseSentimentDataset,
 } from './supabaseClient';
+import { sanitizeCustomBenchmarkList } from './customBenchmarks';
 
 export enum OperationType {
   CREATE = 'create',
@@ -122,7 +125,7 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-const ADMIN_EMAILS = new Set(['marvinkentumando@gmail.com']);
+const ADMIN_EMAILS = new Set(['marvinkentumando@gmail.com', 'marvintumando15@gmail.com']);
 const ROLE_CACHE_KEY = 'lumad_admin_role_cache_v1';
 
 export function clearAdminRoleCache(uid?: string): void {
@@ -939,6 +942,18 @@ export function subscribeToLumadDatabase(
   };
 
   const handleErr = (col: CollectionName, error: unknown) => {
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (msg.includes('permission') || msg.includes('insufficient')) {
+      if (col === 'users') state.users = [];
+      else if (col === 'user_progress') state.user_progress = [];
+      else if (col === 'classrooms') state.classrooms = [];
+      else if (col === 'learning_units') state.learning_units = [];
+      else if (col === 'lessons') state.lessons = [];
+      else if (col === 'learning_activities') state.learning_activities = [];
+      loaded.add(col);
+      emitIfReady();
+      return;
+    }
     try {
       handleFirestoreError(error, OperationType.LIST, col);
     } catch (wrapped) {
@@ -2322,6 +2337,9 @@ const VALID_PRONUNCIATION_ALGORITHMS = new Set<PronunciationAlgorithm>([
   'dtw_hmm',
   'dtw_only',
   'hmm_only',
+  'dtw',
+  'hmm',
+  'pitch',
 ]);
 
 const VALID_SENTIMENT_MODELS = new Set<SentimentAnalysisModel>([
@@ -2899,6 +2917,9 @@ export async function fetchSentimentDatasets(
         keywordsPositive: Array.isArray(data.keywordsPositive) ? data.keywordsPositive : [],
         keywordsNegative: Array.isArray(data.keywordsNegative) ? data.keywordsNegative : [],
         keywordsNeutral: Array.isArray(data.keywordsNeutral) ? data.keywordsNeutral : [],
+        ...(Array.isArray(data.customBenchmarks)
+          ? { customBenchmarks: sanitizeCustomBenchmarkList(data.customBenchmarks) }
+          : {}),
         isActive: Boolean(data.isActive ?? true),
         updatedAt: data.updatedAt,
         updatedBy: data.updatedBy,
@@ -2941,6 +2962,9 @@ export async function saveSentimentDataset(dataset: SentimentDataset): Promise<v
         keywordsPositive: dataset.keywordsPositive,
         keywordsNegative: dataset.keywordsNegative,
         keywordsNeutral: dataset.keywordsNeutral,
+        ...(dataset.customBenchmarks !== undefined
+          ? { customBenchmarks: sanitizeCustomBenchmarkList(dataset.customBenchmarks) }
+          : {}),
         isActive: dataset.isActive,
         updatedAt: new Date().toISOString(),
         updatedBy: auth.currentUser?.email ?? 'admin',
@@ -3307,6 +3331,11 @@ export function subscribeToAuditLogs(
       onUpdate(snap.docs.map((d) => mapAuditLogDoc(d.id, d.data())));
     },
     (error) => {
+      const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+      if (msg.includes('permission') || msg.includes('insufficient')) {
+        onUpdate([]);
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, 'audit_logs');
       } catch (wrapped) {
@@ -3322,6 +3351,10 @@ export async function fetchAuditLogs(pageSize = 100): Promise<AuditLogEntry[]> {
     const snap = await getDocs(q);
     return snap.docs.map((d) => mapAuditLogDoc(d.id, d.data()));
   } catch (error) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (msg.includes('permission') || msg.includes('insufficient')) {
+      return [];
+    }
     handleFirestoreError(error, OperationType.LIST, 'audit_logs');
   }
 }
@@ -3352,6 +3385,10 @@ export async function fetchAuditLogsPage(options?: {
       nextCursorIso: entries.length > 0 ? entries[entries.length - 1].createdAt : undefined,
     };
   } catch (error) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (msg.includes('permission') || msg.includes('insufficient')) {
+      return { entries: [], hasMore: false };
+    }
     handleFirestoreError(error, OperationType.LIST, 'audit_logs');
   }
 }
@@ -3419,6 +3456,7 @@ interface TelemetryCacheEntry<T> {
   fetchedAt: number;
   records: T[];
   restricted: boolean;
+  truncated: boolean;
 }
 
 let quizAttemptsCache: TelemetryCacheEntry<QuizAttemptRecord> | null = null;
@@ -3458,13 +3496,24 @@ async function fetchLatestTelemetryDocs(collectionName: string, maxDocs = 500) {
   }
 }
 
-async function fetchTelemetryDocsForScope(collectionName: string, scopedUserIds?: string[]) {
+async function fetchTelemetryDocsForScope(
+  collectionName: string,
+  scopedUserIds?: string[]
+): Promise<{
+  docs: QueryDocumentSnapshot<DocumentData>[];
+  truncated: boolean;
+}> {
+  const GLOBAL_LIMIT = 500;
+  const CHUNK_DOC_LIMIT = 300;
   if (scopedUserIds === undefined) {
-    const snap = await fetchLatestTelemetryDocs(collectionName, 500);
-    return snap.docs;
+    const snap = await fetchLatestTelemetryDocs(collectionName, GLOBAL_LIMIT);
+    return {
+      docs: snap.docs,
+      truncated: snap.docs.length >= GLOBAL_LIMIT,
+    };
   }
   if (scopedUserIds.length === 0) {
-    return [];
+    return { docs: [], truncated: false };
   }
   const CHUNK_SIZE = 30; // Firestore 'in' filter supports up to 30 values per query
   try {
@@ -3473,13 +3522,35 @@ async function fetchTelemetryDocsForScope(collectionName: string, scopedUserIds?
       chunks.push(scopedUserIds.slice(i, i + CHUNK_SIZE));
     }
     const snaps = await Promise.all(
-      chunks.map((chunk) =>
-        getDocs(query(collection(db, collectionName), where('userId', 'in', chunk), limit(300)))
-      )
+      chunks.map(async (chunk) => {
+        try {
+          return await getDocs(
+            query(
+              collection(db, collectionName),
+              where('userId', 'in', chunk),
+              orderBy('createdAt', 'desc'),
+              limit(CHUNK_DOC_LIMIT)
+            )
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          // Only fall back when a composite index on (userId, createdAt) is missing
+          if (msg.includes('index') || msg.includes('failed-precondition')) {
+            return getDocs(
+              query(collection(db, collectionName), where('userId', 'in', chunk), limit(CHUNK_DOC_LIMIT))
+            );
+          }
+          throw err;
+        }
+      })
     );
     const seen = new Set<string>();
-    const docs: typeof snaps[number]['docs'] = [];
+    const docs: QueryDocumentSnapshot<DocumentData>[] = [];
+    let truncated = false;
     for (const snap of snaps) {
+      if (snap.docs.length >= CHUNK_DOC_LIMIT) {
+        truncated = true;
+      }
       for (const d of snap.docs) {
         if (!seen.has(d.id)) {
           seen.add(d.id);
@@ -3487,7 +3558,7 @@ async function fetchTelemetryDocsForScope(collectionName: string, scopedUserIds?
         }
       }
     }
-    return docs;
+    return { docs, truncated };
   } catch (err) {
     // Never fall back to unscoped telemetry when scopedUserIds is specified.
     throw err;
@@ -3499,10 +3570,11 @@ export async function fetchQuizAttempts(
 ): Promise<{
   records: QuizAttemptRecord[];
   restricted: boolean;
+  truncated?: boolean;
 }> {
   const { forceRefresh, scopedUserIds, cacheKey } = normalizeTelemetryOptions(options);
   if (scopedUserIds !== undefined && scopedUserIds.length === 0) {
-    return { records: [], restricted: false };
+    return { records: [], restricted: false, truncated: false };
   }
   if (
     !forceRefresh &&
@@ -3510,10 +3582,14 @@ export async function fetchQuizAttempts(
     quizAttemptsCache.cacheKey === cacheKey &&
     Date.now() - quizAttemptsCache.fetchedAt < TELEMETRY_CACHE_TTL_MS
   ) {
-    return { records: quizAttemptsCache.records, restricted: quizAttemptsCache.restricted };
+    return {
+      records: quizAttemptsCache.records,
+      restricted: quizAttemptsCache.restricted,
+      truncated: quizAttemptsCache.truncated,
+    };
   }
   try {
-    const docs = await fetchTelemetryDocsForScope('quiz_attempts', scopedUserIds);
+    const { docs, truncated } = await fetchTelemetryDocsForScope('quiz_attempts', scopedUserIds);
     const records: QuizAttemptRecord[] = docs.map((d) => {
       const data = d.data();
       const totalQuestions = Math.max(
@@ -3563,13 +3639,13 @@ export async function fetchQuizAttempts(
       };
     });
     records.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    quizAttemptsCache = { cacheKey, fetchedAt: Date.now(), records, restricted: false };
-    return { records, restricted: false };
+    quizAttemptsCache = { cacheKey, fetchedAt: Date.now(), records, restricted: false, truncated };
+    return { records, restricted: false, truncated };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const restricted =
       msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient');
-    return { records: [], restricted };
+    return { records: [], restricted, truncated: false };
   }
 }
 
@@ -3578,10 +3654,11 @@ export async function fetchPronunciationAttempts(
 ): Promise<{
   records: PronunciationAttemptRecord[];
   restricted: boolean;
+  truncated?: boolean;
 }> {
   const { forceRefresh, scopedUserIds, cacheKey } = normalizeTelemetryOptions(options);
   if (scopedUserIds !== undefined && scopedUserIds.length === 0) {
-    return { records: [], restricted: false };
+    return { records: [], restricted: false, truncated: false };
   }
   if (
     !forceRefresh &&
@@ -3592,10 +3669,14 @@ export async function fetchPronunciationAttempts(
     return {
       records: pronunciationAttemptsCache.records,
       restricted: pronunciationAttemptsCache.restricted,
+      truncated: pronunciationAttemptsCache.truncated,
     };
   }
   try {
-    const docs = await fetchTelemetryDocsForScope('pronunciation_attempts', scopedUserIds);
+    const { docs, truncated } = await fetchTelemetryDocsForScope(
+      'pronunciation_attempts',
+      scopedUserIds
+    );
     const records: PronunciationAttemptRecord[] = docs.map((d) => {
       const data = d.data();
       const rawAcc =
@@ -3636,13 +3717,19 @@ export async function fetchPronunciationAttempts(
       };
     });
     records.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    pronunciationAttemptsCache = { cacheKey, fetchedAt: Date.now(), records, restricted: false };
-    return { records, restricted: false };
+    pronunciationAttemptsCache = {
+      cacheKey,
+      fetchedAt: Date.now(),
+      records,
+      restricted: false,
+      truncated,
+    };
+    return { records, restricted: false, truncated };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const restricted =
       msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient');
-    return { records: [], restricted };
+    return { records: [], restricted, truncated: false };
   }
 }
 
@@ -3918,3 +4005,129 @@ export async function purgeAuditLogsOlderThan(
   }
 }
 
+const LOCAL_PRON_CALIBRATION_KEY = 'lumad_pronunciation_calibration_v1';
+
+export function sanitizePronunciationCalibrationMap(
+  raw: unknown
+): Record<string, PronunciationCalibrationEntry> {
+  if (!raw || typeof raw !== 'object') return {};
+  const result: Record<string, PronunciationCalibrationEntry> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!val || typeof val !== 'object') continue;
+    const item = val as Record<string, unknown>;
+    const attemptId =
+      typeof item.attemptId === 'string' && item.attemptId.trim() ? item.attemptId.trim() : key.trim();
+    if (!attemptId || typeof item.expectedPass !== 'boolean') continue;
+    const modelScore =
+      typeof item.modelScore === 'number' && Number.isFinite(item.modelScore)
+        ? Math.min(100, Math.max(0, item.modelScore))
+        : 0;
+    const cleaned: PronunciationCalibrationEntry = {
+      attemptId,
+      targetMansaka:
+        typeof item.targetMansaka === 'string' && item.targetMansaka.trim()
+          ? item.targetMansaka.trim()
+          : 'Unknown phrase',
+      algorithm:
+        typeof item.algorithm === 'string' && item.algorithm.trim()
+          ? item.algorithm.trim()
+          : 'dtw_hmm',
+      modelScore,
+      expectedPass: item.expectedPass,
+      updatedAt:
+        typeof item.updatedAt === 'string' && item.updatedAt.trim()
+          ? item.updatedAt.trim()
+          : new Date().toISOString(),
+    };
+    if (typeof item.humanScore === 'number' && Number.isFinite(item.humanScore)) {
+      cleaned.humanScore = Math.min(100, Math.max(0, Math.round(item.humanScore)));
+    }
+    if (typeof item.reviewerNote === 'string' && item.reviewerNote.trim()) {
+      cleaned.reviewerNote = item.reviewerNote.trim().slice(0, 300);
+    }
+    if (typeof item.reviewedBy === 'string' && item.reviewedBy.trim()) {
+      cleaned.reviewedBy = item.reviewedBy.trim();
+    }
+    result[attemptId] = cleaned;
+  }
+  return result;
+}
+
+function readLocalPronCalibration(): Record<string, PronunciationCalibrationEntry> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(LOCAL_PRON_CALIBRATION_KEY);
+    if (!raw) return {};
+    return sanitizePronunciationCalibrationMap(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalPronCalibration(entries: Record<string, PronunciationCalibrationEntry>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LOCAL_PRON_CALIBRATION_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore browser quota errors
+  }
+}
+
+export function mergePronunciationCalibrationMaps(
+  remote: Record<string, PronunciationCalibrationEntry>,
+  local: Record<string, PronunciationCalibrationEntry>
+): Record<string, PronunciationCalibrationEntry> {
+  const merged: Record<string, PronunciationCalibrationEntry> = { ...remote };
+  for (const [id, localItem] of Object.entries(local)) {
+    const remoteItem = merged[id];
+    if (!remoteItem) {
+      merged[id] = localItem;
+      continue;
+    }
+    const localTs = Date.parse(localItem.updatedAt || '');
+    const remoteTs = Date.parse(remoteItem.updatedAt || '');
+    if (!Number.isNaN(localTs) && (Number.isNaN(remoteTs) || localTs > remoteTs)) {
+      merged[id] = localItem;
+    }
+  }
+  return merged;
+}
+
+export async function fetchPronunciationCalibration(): Promise<{
+  entries: Record<string, PronunciationCalibrationEntry>;
+  cloudAvailable: boolean;
+}> {
+  const local = readLocalPronCalibration();
+  try {
+    const snap = await getDoc(doc(db, 'system_config', 'pronunciation_calibration'));
+    const remote = snap.exists()
+      ? sanitizePronunciationCalibrationMap(snap.data()?.entries)
+      : {};
+    const merged = mergePronunciationCalibrationMaps(remote, local);
+    writeLocalPronCalibration(merged);
+    return { entries: merged, cloudAvailable: true };
+  } catch {
+    return { entries: local, cloudAvailable: false };
+  }
+}
+
+export async function savePronunciationCalibration(
+  entries: Record<string, PronunciationCalibrationEntry>
+): Promise<{ savedToCloud: boolean }> {
+  const sanitized = sanitizePronunciationCalibrationMap(entries);
+  writeLocalPronCalibration(sanitized);
+  try {
+    await setDoc(
+      doc(db, 'system_config', 'pronunciation_calibration'),
+      {
+        entries: sanitized,
+        updatedAt: serverTimestamp(),
+        updatedBy: auth.currentUser?.email ?? 'admin',
+      },
+      { merge: true }
+    );
+    return { savedToCloud: true };
+  } catch {
+    return { savedToCloud: false };
+  }
+}

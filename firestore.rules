@@ -1,0 +1,139 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper function to check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Helper function to check if the user is accessing their own document
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Bootstrap Admin check by email
+    function isBootstrapAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.email == 'marvinkentumando@gmail.com' ||
+        request.auth.token.email == 'marvintumando15@gmail.com'
+      );
+    }
+
+    // Admin & Educator role validation helpers
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isAuthenticated() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin' &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status != 'suspended'
+      );
+    }
+
+    function isEducator() {
+      return isBootstrapAdmin() || (
+        isAuthenticated() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        (get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'educator' ||
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin') &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status != 'suspended'
+      );
+    }
+
+    // Admins collection
+    match /admins/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // Users collection
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+
+      // User achievements subcollection
+      match /achievements/{achievementId} {
+        allow read: if isAuthenticated();
+        allow write: if isAuthenticated();
+      }
+    }
+
+    // Learning Units
+    match /learning_units/{unitId} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+
+    // Lessons
+    match /lessons/{lessonId} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+
+    // Learning Activities
+    match /learning_activities/{activityId} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+
+    // Vocabulary / Dictionary
+    match /vocabulary/{wordId} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+
+    // Audio Recordings Library
+    match /audio_recordings/{recordingId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // User Progress collection
+    match /user_progress/{progressId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // Classrooms collection
+    match /classrooms/{classId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // Lingua Duels Arena Sessions
+    match /duel_sessions/{sessionId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Achievements collection
+    match /achievements/{achievementId} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+
+    // System Config collection
+    match /system_config/{configId} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+
+    // Sentiment Logs collection
+    match /sentiment_logs/{logId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    match /sentiment_datasets/{datasetId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Notifications
+    match /notifications/{notificationId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Audit Logs
+    match /audit_logs/{logId} {
+      allow read, write: if isAuthenticated();
+    }
+  }
+}

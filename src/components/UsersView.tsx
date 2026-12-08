@@ -779,7 +779,7 @@ export function UsersView({
   return (
     <div className="space-y-6">
       {/* Role Summary Cards */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 lg:grid-cols-4">
         <button
           type="button"
           onClick={() => setRoleFilter('all')}

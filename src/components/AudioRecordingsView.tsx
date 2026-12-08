@@ -11,14 +11,11 @@ import {
   Archive,
   ArchiveRestore,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
-  Clock,
   Folder,
   FolderOpen,
   FolderTree,
   LayoutList,
-  Link2,
   Mic,
   Pause,
   Pencil,
@@ -27,11 +24,8 @@ import {
   Replace,
   Search,
   Sparkles,
-  Star,
   Trash2,
-  Unlink,
   Upload,
-  X,
 } from 'lucide-react';
 import {
   formatAudioDuration,
@@ -60,7 +54,6 @@ import {
   type SupabaseAudioObject,
 } from '../lib/supabaseClient';
 import { resolveSupabaseAudioUrl } from '../lib/supabaseStorage';
-import { useFocusTrap } from '../lib/useFocusTrap';
 import type {
   AudioRecordingMetadata,
   LearningActivity,
@@ -69,8 +62,11 @@ import type {
   VocabularyAudioReference,
   VocabularyEntry,
 } from '../types/lumad';
+import { AudioAutoMatchModal } from './AudioAutoMatchModal';
+import { AudioMetadataDrawer } from './AudioMetadataDrawer';
+import { AudioUploadDrawer } from './AudioUploadDrawer';
 import { ConfirmDialog } from './ConfirmDialog';
-import { SlideOverDrawer } from './SlideOverDrawer';
+import { PaginationBar } from './PaginationBar';
 import { TableRowsSkeleton } from './SkeletonLoaders';
 import { AudioWaveformVisualizer } from './AudioWaveformVisualizer';
 
@@ -168,6 +164,7 @@ export function AudioRecordingsView({
   const [editDialect, setEditDialect] = useState('');
   const [editDuration, setEditDuration] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [editInitialSnapshot, setEditInitialSnapshot] = useState('');
   const [editWordSearch, setEditWordSearch] = useState('');
   const [detectingDuration, setDetectingDuration] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
@@ -181,18 +178,42 @@ export function AudioRecordingsView({
 
   // Batch auto-match state
   const [autoMatchOpen, setAutoMatchOpen] = useState(false);
-  const autoMatchModalRef = useRef<HTMLDivElement>(null);
   const [autoMatchCandidates, setAutoMatchCandidates] = useState<AutoMatchCandidate[]>([]);
   const [autoMatchMakePrimary, setAutoMatchMakePrimary] = useState(false);
   const [applyingAutoMatch, setApplyingAutoMatch] = useState(false);
 
-  useFocusTrap({
-    open: autoMatchOpen,
-    containerRef: autoMatchModalRef,
-    onEscape: () => {
-      if (!applyingAutoMatch) setAutoMatchOpen(false);
+  const isUploadDirty =
+    uploadOpen &&
+    Boolean(
+      uploadFile ||
+        uploadFolder.trim() ||
+        uploadSpeaker.trim() ||
+        uploadDuration.trim() ||
+        uploadNotes.trim() ||
+        uploadLinkedWordIds.length > 0
+    );
+
+  const isEditDirty =
+    Boolean(editingItem) &&
+    JSON.stringify({
+      speaker: editSpeaker,
+      dialect: editDialect,
+      duration: editDuration,
+      notes: editNotes,
+    }) !== editInitialSnapshot;
+
+  const stopPlaybackIfTarget = useCallback(
+    (targetAssetPath: string) => {
+      if (playingPath === targetAssetPath) {
+        audioRef.current?.pause();
+        audioRef.current = null;
+        setPlayingPath(null);
+        setPlayCurrentTime(0);
+        setPlayDuration(0);
+      }
     },
-  });
+    [playingPath]
+  );
 
   const loadAll = useCallback(async (forceRefresh = false) => {
     setLoading(true);
@@ -202,13 +223,17 @@ export function AudioRecordingsView({
         fetchSupabaseAudioInventory(forceRefresh),
         fetchAudioRecordingsMetadata(forceRefresh),
       ]);
+      if (!isMountedRef.current) return;
       setInventory(storageItems);
       setMetadataMap(metaResult.records);
       setMetadataRestricted(metaResult.restricted);
     } catch (err) {
+      if (!isMountedRef.current) return;
       setActionError(err instanceof Error ? err.message : 'Unable to load audio recordings.');
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -597,13 +622,21 @@ export function AudioRecordingsView({
 
   const openEditDrawer = (item: SupabaseAudioObject) => {
     const info = getEffectiveSpeakerInfo(item.assetPath);
+    const durationStr =
+      typeof info.durationSeconds === 'number' ? String(info.durationSeconds) : '';
     setEditingItem(item);
     setEditSpeaker(info.speakerName);
     setEditDialect(info.dialect);
-    setEditDuration(
-      typeof info.durationSeconds === 'number' ? String(info.durationSeconds) : ''
-    );
+    setEditDuration(durationStr);
     setEditNotes(info.notes);
+    setEditInitialSnapshot(
+      JSON.stringify({
+        speaker: info.speakerName,
+        dialect: info.dialect,
+        duration: durationStr,
+        notes: info.notes,
+      })
+    );
     setEditWordSearch('');
     setActionError(null);
   };
@@ -613,13 +646,16 @@ export function AudioRecordingsView({
     setDetectingDuration(true);
     try {
       const detected = await probeAudioDurationSeconds(editingItem.assetPath);
+      if (!isMountedRef.current) return;
       if (detected !== null) {
         setEditDuration(String(detected));
       } else {
         setActionError('Could not read audio duration from this file.');
       }
     } finally {
-      setDetectingDuration(false);
+      if (isMountedRef.current) {
+        setDetectingDuration(false);
+      }
     }
   };
 
@@ -971,6 +1007,7 @@ export function AudioRecordingsView({
     setReplaceTarget(null);
     if (!file || !target) return;
 
+    stopPlaybackIfTarget(target.assetPath);
     setBusyPath(target.assetPath);
     setActionError(null);
     try {
@@ -988,14 +1025,16 @@ export function AudioRecordingsView({
           isArchived: target.isArchived,
           createdAt: oldMeta?.createdAt,
         });
-        setMetadataMap((prev) => {
-          const next = { ...prev, [result.assetPath]: record };
-          if (result.assetPath !== target.assetPath) {
-            delete next[target.assetPath];
-          }
-          return next;
-        });
-        setMetadataRestricted(restricted);
+        if (isMountedRef.current) {
+          setMetadataMap((prev) => {
+            const next = { ...prev, [result.assetPath]: record };
+            if (result.assetPath !== target.assetPath) {
+              delete next[target.assetPath];
+            }
+            return next;
+          });
+          setMetadataRestricted(restricted);
+        }
       }
 
       if (result.assetPath !== target.assetPath) {
@@ -1004,6 +1043,7 @@ export function AudioRecordingsView({
       }
 
       const freshInventory = await fetchSupabaseAudioInventory(true);
+      if (!isMountedRef.current) return;
       setInventory(freshInventory);
 
       onLogAudioEvent?.({
@@ -1014,13 +1054,18 @@ export function AudioRecordingsView({
       });
       onNotify?.(`Replaced ${target.fileName} in Supabase Storage.`);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to replace audio file.');
+      if (isMountedRef.current) {
+        setActionError(err instanceof Error ? err.message : 'Unable to replace audio file.');
+      }
     } finally {
-      setBusyPath(null);
+      if (isMountedRef.current) {
+        setBusyPath(null);
+      }
     }
   };
 
   const handleArchiveToggle = async (item: SupabaseAudioObject) => {
+    stopPlaybackIfTarget(item.assetPath);
     setBusyPath(item.assetPath);
     setActionError(null);
     try {
@@ -1040,16 +1085,19 @@ export function AudioRecordingsView({
           createdAt: oldMeta.createdAt,
         });
         await deleteAudioRecordingMetadata(item.assetPath);
-        setMetadataMap((prev) => {
-          const next = { ...prev };
-          delete next[item.assetPath];
-          next[nextPath] = record;
-          return next;
-        });
+        if (isMountedRef.current) {
+          setMetadataMap((prev) => {
+            const next = { ...prev };
+            delete next[item.assetPath];
+            next[nextPath] = record;
+            return next;
+          });
+        }
       }
 
       await replacePathAcrossReferences(item.assetPath, nextPath);
       const freshInventory = await fetchSupabaseAudioInventory(true);
+      if (!isMountedRef.current) return;
       setInventory(freshInventory);
 
       onLogAudioEvent?.({
@@ -1064,18 +1112,23 @@ export function AudioRecordingsView({
           : `Archived ${item.fileName} in Supabase Storage.`
       );
     } catch (err) {
-      setActionError(
-        err instanceof Error
-          ? err.message
-          : `Unable to ${item.isArchived ? 'restore' : 'archive'} audio file.`
-      );
+      if (isMountedRef.current) {
+        setActionError(
+          err instanceof Error
+            ? err.message
+            : `Unable to ${item.isArchived ? 'restore' : 'archive'} audio file.`
+        );
+      }
     } finally {
-      setBusyPath(null);
+      if (isMountedRef.current) {
+        setBusyPath(null);
+      }
     }
   };
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
+    stopPlaybackIfTarget(deleteTarget.assetPath);
     setDeleting(true);
     setActionError(null);
     try {
@@ -1123,12 +1176,16 @@ export function AudioRecordingsView({
         }
       }
 
+      if (!isMountedRef.current) return;
       setInventory((prev) => prev.filter((item) => item.assetPath !== deleteTarget.assetPath));
       setMetadataMap((prev) => {
         const next = { ...prev };
         delete next[deleteTarget.assetPath];
         return next;
       });
+      if (editingItem?.assetPath === deleteTarget.assetPath) {
+        setEditingItem(null);
+      }
 
       onLogAudioEvent?.({
         action: 'delete',
@@ -1142,9 +1199,13 @@ export function AudioRecordingsView({
       onNotify?.(`Deleted ${deleteTarget.fileName} from Supabase Storage.`);
       setDeleteTarget(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to delete audio file.');
+      if (isMountedRef.current) {
+        setActionError(err instanceof Error ? err.message : 'Unable to delete audio file.');
+      }
     } finally {
-      setDeleting(false);
+      if (isMountedRef.current) {
+        setDeleting(false);
+      }
     }
   };
 
@@ -1765,541 +1826,109 @@ export function AudioRecordingsView({
         }
 
         return (
-          <div className="brand-card overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-sm">
-                <thead>
-                  <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
-                    <th className="px-4 py-3">Recording &amp; Duration</th>
-                    <th className="px-4 py-3">Speaker &amp; Dialect</th>
-                    <th className="px-4 py-3">Linked Words &amp; Activities</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-cream-border/60">
-                  {paginatedRecordings.map(renderRecordingRow)}
-                </tbody>
-              </table>
+          <div className="space-y-4">
+            <div className="brand-card overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-cream-border bg-cream-tint/60 text-xs font-extrabold uppercase tracking-[0.8px] text-cream-text2">
+                      <th className="px-4 py-3">Recording &amp; Duration</th>
+                      <th className="px-4 py-3">Speaker &amp; Dialect</th>
+                      <th className="px-4 py-3">Linked Words &amp; Activities</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-cream-border/60">
+                    {paginatedRecordings.map(renderRecordingRow)}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
-            {totalItems > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-4 border-t border-cream-border/70 bg-cream-tint/35 px-4 py-3 text-xs text-cream-text2">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="font-medium tabular-nums">
-                    Showing{' '}
-                    <strong className="font-bold text-cream-text">
-                      {(safePage - 1) * pageSize + 1}
-                    </strong>
-                    –
-                    <strong className="font-bold text-cream-text">
-                      {Math.min(safePage * pageSize, totalItems)}
-                    </strong>{' '}
-                    of <strong className="font-bold text-cream-text">{totalItems}</strong> recordings
-                  </span>
-
-                  <label className="inline-flex items-center gap-2">
-                    <span>Rows:</span>
-                    <select
-                      value={pageSize}
-                      onChange={(e) => {
-                        setPageSize(Number(e.target.value));
-                        setCurrentPage(1);
-                      }}
-                      aria-label="Audio recordings rows per page"
-                      className="brand-input px-2 py-1 text-xs font-semibold text-cream-text"
-                    >
-                      {PAGE_SIZE_OPTIONS.map((size) => (
-                        <option key={size} value={size}>
-                          {size}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    disabled={safePage <= 1}
-                    className="inline-flex items-center gap-1 rounded-[10px] border border-cream-border bg-cream-surface px-2.5 py-1.5 font-semibold text-cream-text hover:bg-gold-50 disabled:opacity-45"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Prev</span>
-                  </button>
-                  <span className="px-2 font-semibold text-cream-text tabular-nums">
-                    Page {safePage} of {totalPages}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                    disabled={safePage >= totalPages}
-                    className="inline-flex items-center gap-1 rounded-[10px] border border-cream-border bg-cream-surface px-2.5 py-1.5 font-semibold text-cream-text hover:bg-gold-50 disabled:opacity-45"
-                  >
-                    <span>Next</span>
-                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            )}
+            <PaginationBar
+              currentPage={safePage}
+              totalPages={totalPages}
+              totalItems={totalItems}
+              pageSize={pageSize}
+              itemLabel="recordings"
+              onPageChange={setCurrentPage}
+              pageSizeOptions={[...PAGE_SIZE_OPTIONS]}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setCurrentPage(1);
+              }}
+            />
           </div>
         );
       })()}
 
       {/* Upload Recording Drawer */}
-      <SlideOverDrawer
+      <AudioUploadDrawer
         open={uploadOpen}
-        title="Upload Native-Speaker Recording"
-        subtitle={`Uploads directly to Supabase Storage bucket "${SUPABASE_AUDIO_BUCKET}"`}
+        bucketName={SUPABASE_AUDIO_BUCKET}
+        hasUnsavedChanges={isUploadDirty}
+        uploading={uploading}
+        uploadFile={uploadFile}
+        uploadFolder={uploadFolder}
+        uploadDuration={uploadDuration}
+        uploadSpeaker={uploadSpeaker}
+        uploadDialect={uploadDialect}
+        uploadNotes={uploadNotes}
+        uploadWordSearch={uploadWordSearch}
+        uploadLinkedWordIds={uploadLinkedWordIds}
+        uploadAsPrimary={uploadAsPrimary}
+        availableFolders={availableFolders}
+        matchingWords={matchingUploadWords}
+        onFileSelected={(e) => void handleUploadFileSelected(e)}
+        onFolderChange={setUploadFolder}
+        onDurationChange={setUploadDuration}
+        onSpeakerChange={setUploadSpeaker}
+        onDialectChange={setUploadDialect}
+        onNotesChange={setUploadNotes}
+        onWordSearchChange={setUploadWordSearch}
+        onAsPrimaryChange={setUploadAsPrimary}
+        onToggleWord={(wordId, checked) => {
+          setUploadLinkedWordIds((prev) =>
+            checked ? [...prev, wordId] : prev.filter((id) => id !== wordId)
+          );
+        }}
+        onSubmit={(e) => void handleUploadSubmit(e)}
         onClose={() => setUploadOpen(false)}
-      >
-        <form onSubmit={(e) => void handleUploadSubmit(e)} className="space-y-4">
-          <div>
-            <label htmlFor="audio-upload-file" className="block text-xs font-bold text-cream-text">
-              Audio File (.mp3, .wav, .m4a, .ogg, .webm — max 15 MB)
-            </label>
-            <input
-              id="audio-upload-file"
-              type="file"
-              accept=".mp3,.wav,.m4a,.ogg,.webm,audio/*"
-              onChange={(e) => void handleUploadFileSelected(e)}
-              className="brand-input mt-1.5 w-full px-3 py-2 text-xs"
-              required
-            />
-            {uploadFile && (
-              <p className="mt-1 text-[11px] font-medium text-cream-text2 tabular-nums">
-                Selected: {uploadFile.name} ({formatFileSize(uploadFile.size)})
-              </p>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="audio-upload-folder" className="block text-xs font-bold text-cream-text">
-                Folder / Category Path (optional)
-              </label>
-              <datalist id="supabase-audio-folder-list">
-                {availableFolders
-                  .filter((f) => f.folderPath !== 'Root')
-                  .map((f) => (
-                    <option key={f.folderPath} value={f.folderPath} />
-                  ))}
-              </datalist>
-              <input
-                id="audio-upload-folder"
-                type="text"
-                list="supabase-audio-folder-list"
-                value={uploadFolder}
-                onChange={(e) => setUploadFolder(e.target.value)}
-                placeholder="e.g. ama or dataset/ama"
-                className="brand-input mt-1.5 w-full px-3 py-2 text-sm"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="audio-upload-duration" className="block text-xs font-bold text-cream-text">
-                Duration (seconds)
-              </label>
-              <input
-                id="audio-upload-duration"
-                type="number"
-                step="0.1"
-                min="0"
-                value={uploadDuration}
-                onChange={(e) => setUploadDuration(e.target.value)}
-                placeholder="Auto-detected"
-                className="brand-input mt-1.5 w-full px-3 py-2 text-sm tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="audio-upload-speaker" className="block text-xs font-bold text-cream-text">
-                Speaker Name
-              </label>
-              <input
-                id="audio-upload-speaker"
-                type="text"
-                value={uploadSpeaker}
-                onChange={(e) => setUploadSpeaker(e.target.value)}
-                placeholder="e.g. Bae Evelyn"
-                className="brand-input mt-1.5 w-full px-3 py-2 text-sm"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="audio-upload-dialect" className="block text-xs font-bold text-cream-text">
-                Dialect / Variant
-              </label>
-              <input
-                id="audio-upload-dialect"
-                type="text"
-                list="mansaka-dialect-list"
-                value={uploadDialect}
-                onChange={(e) => setUploadDialect(e.target.value)}
-                placeholder="e.g. Mansaka (Maragusan)"
-                className="brand-input mt-1.5 w-full px-3 py-2 text-sm"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="audio-upload-notes" className="block text-xs font-bold text-cream-text">
-              Recording Notes
-            </label>
-            <textarea
-              id="audio-upload-notes"
-              rows={2}
-              value={uploadNotes}
-              onChange={(e) => setUploadNotes(e.target.value)}
-              placeholder="Optional mic environment, speaking speed, or community validation note..."
-              className="brand-input mt-1.5 w-full px-3 py-2 text-sm"
-            />
-          </div>
-
-          <div className="space-y-2 rounded-[14px] border border-cream-border bg-cream-tint/30 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold text-cream-text">
-                Link to Dictionary Words ({uploadLinkedWordIds.length} selected)
-              </span>
-              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-cream-text2">
-                <input
-                  type="checkbox"
-                  checked={uploadAsPrimary}
-                  onChange={(e) => setUploadAsPrimary(e.target.checked)}
-                />
-                <span>Set as Primary audio</span>
-              </label>
-            </div>
-            <input
-              type="search"
-              value={uploadWordSearch}
-              onChange={(e) => setUploadWordSearch(e.target.value)}
-              placeholder="Search Mansaka or English words to link..."
-              aria-label="Search vocabulary words to link"
-              className="brand-input w-full px-3 py-1.5 text-xs"
-            />
-            <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
-              {matchingUploadWords.map((word) => {
-                const checked = uploadLinkedWordIds.includes(word.wordId);
-                return (
-                  <label
-                    key={word.wordId}
-                    className="flex cursor-pointer items-center justify-between gap-2 rounded-[10px] px-2 py-1.5 text-xs hover:bg-gold-50"
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          setUploadLinkedWordIds((prev) =>
-                            e.target.checked
-                              ? [...prev, word.wordId]
-                              : prev.filter((id) => id !== word.wordId)
-                          );
-                        }}
-                      />
-                      <span className="font-semibold text-cream-text">{word.mansakaWord}</span>
-                      <span className="text-cream-text2 truncate">{word.englishTranslation}</span>
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-end gap-3 border-t border-cream-border/70 pt-4">
-            <button
-              type="button"
-              onClick={() => setUploadOpen(false)}
-              className="brand-btn-secondary px-4 py-2 text-sm"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={uploading || !uploadFile}
-              className="brand-btn-primary px-4 py-2 text-sm disabled:opacity-50"
-            >
-              {uploading ? 'Uploading...' : 'Upload Recording'}
-            </button>
-          </div>
-        </form>
-      </SlideOverDrawer>
+      />
 
       {/* Edit Speaker Metadata & Linked Words Drawer */}
-      <SlideOverDrawer
-        open={Boolean(editingItem)}
-        title={editingItem ? `Recording: ${editingItem.fileName}` : 'Edit Recording'}
-        subtitle={editingItem?.assetPath}
-        copyId={editingItem?.assetPath}
+      <AudioMetadataDrawer
+        editingItem={editingItem}
+        hasUnsavedChanges={isEditDirty}
+        playingPath={playingPath}
+        playCurrentTime={playCurrentTime}
+        playDuration={playDuration}
+        editSpeaker={editSpeaker}
+        editDialect={editDialect}
+        editDuration={editDuration}
+        editNotes={editNotes}
+        editWordSearch={editWordSearch}
+        detectingDuration={detectingDuration}
+        savingMeta={savingMeta}
+        linkedWords={editingItem ? (wordLinksByPath.get(editingItem.assetPath) ?? []) : []}
+        matchingEditWords={matchingEditWords}
+        onTogglePlay={handleTogglePlay}
+        onSeek={handleSeekAudio}
+        onSpeakerChange={setEditSpeaker}
+        onDialectChange={setEditDialect}
+        onDurationChange={setEditDuration}
+        onNotesChange={setEditNotes}
+        onWordSearchChange={setEditWordSearch}
+        onAutoDetectDuration={() => void handleAutoDetectEditDuration()}
+        onSaveMetadata={(e) => void handleSaveMetadata(e)}
+        onLinkWord={(entry, assetPath, makePrimary) =>
+          void handleLinkWordToRecording(entry, assetPath, makePrimary)
+        }
+        onUnlinkWord={(entry, assetPath) =>
+          void handleUnlinkWordFromRecording(entry, assetPath)
+        }
         onClose={() => setEditingItem(null)}
-      >
-        {editingItem && (
-          <div className="space-y-6">
-            <form onSubmit={(e) => void handleSaveMetadata(e)} className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-cream-border bg-cream-tint/35 p-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-cream-text">Audio Preview</div>
-                  <div className="text-[11px] text-cream-text2 tabular-nums">
-                    {formatFileSize(editingItem.sizeBytes)} ·{' '}
-                    {editingItem.isArchived ? 'Archived' : 'Active'}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleTogglePlay(editingItem)}
-                  className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs"
-                >
-                  {playingPath === editingItem.assetPath ? (
-                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  <span>{playingPath === editingItem.assetPath ? 'Pause' : 'Play'}</span>
-                </button>
-              </div>
-
-              {playingPath === editingItem.assetPath && (
-                <div className="rounded-[14px] border border-cream-border bg-cream-tint/30 p-3">
-                  <AudioWaveformVisualizer
-                    isPlaying={true}
-                    currentTime={playCurrentTime}
-                    duration={playDuration || Number(editDuration) || 0}
-                    onSeek={handleSeekAudio}
-                  />
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="edit-speaker" className="block text-xs font-bold text-cream-text">
-                    Speaker Name
-                  </label>
-                  <input
-                    id="edit-speaker"
-                    type="text"
-                    value={editSpeaker}
-                    onChange={(e) => setEditSpeaker(e.target.value)}
-                    placeholder="e.g. Datu Ramon"
-                    className="brand-input mt-1.5 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="edit-dialect" className="block text-xs font-bold text-cream-text">
-                    Dialect / Variant
-                  </label>
-                  <input
-                    id="edit-dialect"
-                    type="text"
-                    list="mansaka-dialect-list"
-                    value={editDialect}
-                    onChange={(e) => setEditDialect(e.target.value)}
-                    placeholder="e.g. Mansaka (Maragusan)"
-                    className="brand-input mt-1.5 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="edit-duration" className="block text-xs font-bold text-cream-text">
-                    Duration (seconds)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void handleAutoDetectEditDuration()}
-                    disabled={detectingDuration}
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-forest-700 hover:underline disabled:opacity-50"
-                  >
-                    <Clock className="h-3 w-3" aria-hidden="true" />
-                    <span>{detectingDuration ? 'Detecting...' : 'Auto-detect from audio'}</span>
-                  </button>
-                </div>
-                <input
-                  id="edit-duration"
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  value={editDuration}
-                  onChange={(e) => setEditDuration(e.target.value)}
-                  placeholder="e.g. 2.4"
-                  className="brand-input mt-1.5 w-full px-3 py-2 text-sm tabular-nums"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="edit-notes" className="block text-xs font-bold text-cream-text">
-                  Recording Notes
-                </label>
-                <textarea
-                  id="edit-notes"
-                  rows={2}
-                  value={editNotes}
-                  onChange={(e) => setEditNotes(e.target.value)}
-                  placeholder="Speaker age/community, acoustic quality, validation notes..."
-                  className="brand-input mt-1.5 w-full px-3 py-2 text-sm"
-                />
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={savingMeta}
-                  className="brand-btn-primary px-4 py-2 text-sm disabled:opacity-50"
-                >
-                  {savingMeta ? 'Saving...' : 'Save Speaker Metadata'}
-                </button>
-              </div>
-            </form>
-
-            {/* Manage Linked Vocabulary Words */}
-            <div className="space-y-3 border-t border-cream-border/70 pt-5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-cream-text">
-                  Linked Dictionary Entries (
-                  {(wordLinksByPath.get(editingItem.assetPath) ?? []).length})
-                </span>
-                <span className="text-[11px] text-cream-text2">
-                  Words can hold multiple reference recordings
-                </span>
-              </div>
-
-              {(wordLinksByPath.get(editingItem.assetPath) ?? []).length === 0 ? (
-                <p className="rounded-[12px] border border-cream-border bg-cream-tint/30 px-3 py-2.5 text-xs text-cream-text2">
-                  Not linked to any vocabulary word yet. Link a word below.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {(wordLinksByPath.get(editingItem.assetPath) ?? []).map(
-                    ({ entry, isPrimary }) => (
-                      <div
-                        key={entry.wordId}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-cream-border bg-cream-surface px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-cream-text">
-                            {entry.mansakaWord}{' '}
-                            <span className="font-normal text-cream-text2">
-                              — {entry.englishTranslation}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-forest-700 font-semibold">
-                            {isPrimary ? 'Primary recording' : 'Additional reference'}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {!isPrimary && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleLinkWordToRecording(
-                                  entry,
-                                  editingItem.assetPath,
-                                  true
-                                )
-                              }
-                              className="inline-flex items-center gap-1 rounded-[10px] border border-forest-300 bg-forest-50 px-2.5 py-1 text-[11px] font-bold text-forest-700 hover:bg-forest-100 whitespace-nowrap"
-                            >
-                              <Star className="h-3 w-3" aria-hidden="true" />
-                              <span>Make Primary</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleUnlinkWordFromRecording(entry, editingItem.assetPath)
-                            }
-                            className="inline-flex items-center gap-1 rounded-[10px] px-2 py-1 text-[11px] font-bold text-semantic-red-dark hover:bg-semantic-red/10 whitespace-nowrap"
-                          >
-                            <Unlink className="h-3 w-3" aria-hidden="true" />
-                            <span>Unlink</span>
-                          </button>
-                        </div>
-                      </div>
-                    )
-                  )}
-                </div>
-              )}
-
-              <div className="space-y-2 rounded-[14px] border border-cream-border bg-cream-tint/25 p-3">
-                <label htmlFor="link-word-search" className="block text-xs font-bold text-cream-text">
-                  Link Another Dictionary Word
-                </label>
-                <input
-                  id="link-word-search"
-                  type="search"
-                  value={editWordSearch}
-                  onChange={(e) => setEditWordSearch(e.target.value)}
-                  placeholder="Search Mansaka or English headword..."
-                  className="brand-input w-full px-3 py-1.5 text-xs"
-                />
-                <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
-                  {matchingEditWords.length === 0 ? (
-                    <div className="py-2 text-center text-xs text-cream-text2">
-                      No matching unlinked words found.
-                    </div>
-                  ) : (
-                    matchingEditWords.map((word) => {
-                      const hasExisting =
-                        normalizeVocabularyAudioRefs(word.audioRecordings, word.audioUrl).length >
-                        0;
-                      return (
-                        <div
-                          key={word.wordId}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-xs hover:bg-gold-50"
-                        >
-                          <div className="min-w-0">
-                            <span className="font-semibold text-cream-text">
-                              {word.mansakaWord}
-                            </span>{' '}
-                            <span className="text-cream-text2">— {word.englishTranslation}</span>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleLinkWordToRecording(
-                                  word,
-                                  editingItem.assetPath,
-                                  !hasExisting
-                                )
-                              }
-                              className="inline-flex items-center gap-1 rounded-[8px] border border-forest-300 bg-cream-surface px-2 py-1 text-[11px] font-bold text-forest-700 hover:bg-forest-50 whitespace-nowrap"
-                            >
-                              <Link2 className="h-3 w-3" aria-hidden="true" />
-                              <span>{hasExisting ? 'Add Reference' : 'Link Primary'}</span>
-                            </button>
-                            {hasExisting && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleLinkWordToRecording(
-                                    word,
-                                    editingItem.assetPath,
-                                    true
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded-[8px] border border-cream-border bg-cream-surface px-2 py-1 text-[11px] font-bold text-cream-text hover:bg-gold-50 whitespace-nowrap"
-                              >
-                                <Star className="h-3 w-3 text-gold-600" aria-hidden="true" />
-                                <span>Set Primary</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </SlideOverDrawer>
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
@@ -2323,176 +1952,26 @@ export function AudioRecordingsView({
         onCancel={() => setDeleteTarget(null)}
       />
 
-      {autoMatchOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/60 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="audio-automatch-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !applyingAutoMatch) {
-              setAutoMatchOpen(false);
-            }
-          }}
-        >
-          <div
-            ref={autoMatchModalRef}
-            tabIndex={-1}
-            className="brand-modal flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden bg-cream-surface outline-none"
-          >
-            <div className="flex items-start justify-between gap-4 border-b border-cream-border/70 px-6 py-4">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-gold-400/50 bg-gold-50 text-gold-800 dark:bg-gold-500/20 dark:text-gold-400">
-                  <Sparkles className="h-5 w-5" aria-hidden="true" />
-                </div>
-                <div className="min-w-0">
-                  <h2
-                    id="audio-automatch-title"
-                    className="font-display text-lg font-bold text-cream-text"
-                  >
-                    Batch Auto-Match Unlinked Audio
-                  </h2>
-                  <p className="text-xs text-cream-text2">
-                    Matches unlinked active recordings against Mansaka dictionary entries by filename or folder.
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setAutoMatchOpen(false)}
-                disabled={applyingAutoMatch}
-                className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-40"
-                aria-label="Close auto-match dialog"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
-              {autoMatchCandidates.length === 0 ? (
-                <div className="rounded-[18px] border border-cream-border bg-cream-tint/40 p-8 text-center space-y-2">
-                  <p className="text-sm font-bold text-cream-text">
-                    No automatic matches found right now.
-                  </p>
-                  <p className="text-xs text-cream-text2">
-                    All unlinked active recordings either lack matching Mansaka dictionary headwords or are already linked.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-cream-border bg-cream-tint/40 px-4 py-3 text-xs">
-                    <div className="font-bold text-cream-text">
-                      Found {autoMatchCandidates.length} potential match
-                      {autoMatchCandidates.length === 1 ? '' : 'es'} (
-                      {autoMatchCandidates.filter((c) => c.selected).length} selected)
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-1.5 font-semibold text-cream-text2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={autoMatchMakePrimary}
-                          onChange={(e) => setAutoMatchMakePrimary(e.target.checked)}
-                        />
-                        <span>Override existing Primary audio</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const allSelected = autoMatchCandidates.every((c) => c.selected);
-                          setAutoMatchCandidates((prev) =>
-                            prev.map((c) => ({ ...c, selected: !allSelected }))
-                          );
-                        }}
-                        className="font-bold text-forest-600 dark:text-gold-400 hover:underline"
-                      >
-                        {autoMatchCandidates.every((c) => c.selected) ? 'Deselect All' : 'Select All'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="divide-y divide-cream-border/60 rounded-[18px] border border-cream-border bg-cream-surface overflow-hidden">
-                    {autoMatchCandidates.map((item, idx) => (
-                      <label
-                        key={item.recording.assetPath}
-                        className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-gold-50/60"
-                      >
-                        <div className="flex items-start gap-3 min-w-0 flex-1">
-                          <input
-                            type="checkbox"
-                            checked={item.selected}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setAutoMatchCandidates((prev) =>
-                                prev.map((c, i) => (i === idx ? { ...c, selected: checked } : c))
-                              );
-                            }}
-                            className="mt-1"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="font-semibold text-cream-text break-all">
-                              {item.recording.fileName}
-                            </div>
-                            <div className="font-mono text-[11px] text-cream-text2 truncate">
-                              {item.recording.assetPath}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-3 shrink-0">
-                          <div className="text-right">
-                            <div className="font-display text-sm font-bold text-forest-700 dark:text-gold-400">
-                              {item.vocabulary.mansakaWord}
-                            </div>
-                            <div className="text-[11px] text-cream-text2">
-                              {item.vocabulary.englishTranslation}
-                            </div>
-                          </div>
-                          <span className="rounded-[8px] border border-cream-border bg-cream-tint/60 px-2 py-0.5 font-mono text-[10px] font-bold text-cream-text2">
-                            {item.matchType === 'exact_filename'
-                              ? 'Exact'
-                              : item.matchType === 'folder_token'
-                                ? 'Folder'
-                                : 'Prefix'}
-                          </span>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-3 border-t border-cream-border/70 px-6 py-4">
-              <button
-                type="button"
-                onClick={() => setAutoMatchOpen(false)}
-                disabled={applyingAutoMatch}
-                className="brand-btn-secondary px-4 py-2 text-xs"
-              >
-                Cancel
-              </button>
-              {autoMatchCandidates.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleApplyAutoMatch()}
-                  disabled={
-                    applyingAutoMatch || autoMatchCandidates.every((c) => !c.selected)
-                  }
-                  className="brand-btn-gold inline-flex items-center gap-1.5 px-4 py-2 text-xs text-forest-900 disabled:opacity-50"
-                >
-                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {applyingAutoMatch
-                      ? 'Linking...'
-                      : `Link ${autoMatchCandidates.filter((c) => c.selected).length} Selected`}
-                  </span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <AudioAutoMatchModal
+        open={autoMatchOpen}
+        candidates={autoMatchCandidates}
+        makePrimary={autoMatchMakePrimary}
+        applying={applyingAutoMatch}
+        onMakePrimaryChange={setAutoMatchMakePrimary}
+        onToggleAll={() => {
+          const allSelected = autoMatchCandidates.every((c) => c.selected);
+          setAutoMatchCandidates((prev) =>
+            prev.map((c) => ({ ...c, selected: !allSelected }))
+          );
+        }}
+        onToggleCandidate={(idx, selected) => {
+          setAutoMatchCandidates((prev) =>
+            prev.map((c, i) => (i === idx ? { ...c, selected } : c))
+          );
+        }}
+        onApply={() => void handleApplyAutoMatch()}
+        onClose={() => setAutoMatchOpen(false)}
+      />
     </div>
   );
 }

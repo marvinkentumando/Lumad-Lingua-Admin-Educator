@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
 import type { LearningUnit } from '../types/lumad';
 import type { BulkUnitsImportResult } from '../lib/firestoreService';
 import { parseCsvMatrix } from '../lib/csvVocabulary';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 export const UNITS_CSV_TEMPLATE = `unitId,unitNumber,title,category,description,isUnlocked
 unit_01,1,Foundations and Greetings,Foundations,Basic greetings and introductions,true
@@ -163,6 +164,8 @@ export function UnitsCsvImportModal({
 
   if (!open) return null;
 
+  const modalRef = useRef<HTMLDivElement>(null);
+
   const resetState = () => {
     setFileName(null);
     setCsvText(null);
@@ -175,6 +178,12 @@ export function UnitsCsvImportModal({
     resetState();
     onClose();
   };
+
+  useFocusTrap({
+    open,
+    containerRef: modalRef,
+    onEscape: handleClose,
+  });
 
   const loadFile = async (file: File) => {
     setError(null);
@@ -250,8 +259,17 @@ export function UnitsCsvImportModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="import-units-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !importing) {
+          handleClose();
+        }
+      }}
     >
-      <div className="brand-modal flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden">
+      <div
+        ref={modalRef}
+        tabIndex={-1}
+        className="brand-modal flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden outline-none"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-cream-border px-6 py-4">
           <div className="flex items-center gap-3">

@@ -114,6 +114,7 @@ export interface PronunciationPhrasePoint {
   meanAccuracy: number;
   minAccuracy: number;
   maxAccuracy: number;
+  lowScoreCount: number;
 }
 
 export interface ScopedLearnerRow {
@@ -130,6 +131,7 @@ export interface ScopedLearnerRow {
   avgStars: number | null;
   subPerfectCount: number;
   tier: MasteryBucket['key'];
+  hasProgress: boolean;
 }
 
 export interface QuizPerformanceSummary {
@@ -183,6 +185,7 @@ export interface LearningAnalyticsSummary {
   lessonMetrics: LessonAnalyticsPoint[];
   commonErrorLessons: LessonAnalyticsPoint[];
   activityFormatErrors: ActivityFormatErrorPoint[];
+  activityFormatAttributionSource: 'quiz_attempts' | 'lesson_stars';
   learnerRows: ScopedLearnerRow[];
 }
 
@@ -206,6 +209,9 @@ export const SPEECH_ALGORITHM_LABELS: Record<string, string> = {
   dtw_hmm: 'Hybrid DTW + HMM',
   dtw_only: 'DTW Alignment',
   hmm_only: 'HMM Alignment',
+  dtw: 'Dynamic Time Warping (DTW)',
+  hmm: 'Hidden Markov Model (HMM)',
+  pitch: 'Pitch Contour Analysis',
 };
 
 function round2(n: number): number {
@@ -324,6 +330,7 @@ export function buildLearningAnalytics(
   options?: {
     classroomId?: string;
     unitId?: string;
+    dateRangeApplied?: boolean;
     quizAttempts?: QuizAttemptRecord[];
     pronunciationAttempts?: PronunciationAttemptRecord[];
     configuredAlgorithm?: PronunciationAlgorithm;
@@ -332,6 +339,7 @@ export function buildLearningAnalytics(
 ): LearningAnalyticsSummary {
   const classroomId = options?.classroomId ?? 'all';
   const unitId = options?.unitId ?? 'all';
+  const dateRangeApplied = Boolean(options?.dateRangeApplied);
   const configuredAlgorithm: PronunciationAlgorithm =
     options?.configuredAlgorithm ?? 'dtw_hmm';
   const userRoles = options?.userRoles;
@@ -427,19 +435,22 @@ export function buildLearningAnalytics(
   const bucketCounts = new Map<MasteryBucket['key'], number>(
     bucketDefs.map((b) => [b.key, 0])
   );
-  for (const prog of scopedProgressList) {
-    const tier = getMasteryTier(prog.overallMasteryPercentage);
+  for (const userId of scopedIds) {
+    const prog = progressById.get(userId);
+    const mastery = prog ? Math.min(100, Math.max(0, prog.overallMasteryPercentage)) : 0;
+    const tier = getMasteryTier(mastery);
     bucketCounts.set(tier, (bucketCounts.get(tier) ?? 0) + 1);
   }
 
+  const totalBucketLearners = scopedIds.length;
   const masteryDistribution: MasteryBucket[] = bucketDefs.map((def) => {
     const count = bucketCounts.get(def.key) ?? 0;
     return {
       ...def,
       count,
       percentage:
-        scopedProgressList.length > 0
-          ? Math.round((count / scopedProgressList.length) * 100)
+        totalBucketLearners > 0
+          ? Math.round((count / totalBucketLearners) * 100)
           : 0,
     };
   });
@@ -484,7 +495,7 @@ export function buildLearningAnalytics(
     }
   }
 
-  const denomLearners = Math.max(scopedProgressList.length, 0);
+  const denomLearners = Math.max(scopedIds.length, 0);
   const recordedStarValues: number[] = [];
   const lessonMetrics: LessonAnalyticsPoint[] = scopedLessons.map((lesson, idx) => {
     const unitNum = unitById.get(lesson.unitId)?.unitNumber;
@@ -565,7 +576,7 @@ export function buildLearningAnalytics(
   }
 
   const totalPossibleCompletions =
-    scopedLessons.length * scopedProgressList.length;
+    scopedLessons.length * denomLearners;
   const overallCompletionRatePct =
     totalPossibleCompletions > 0
       ? Math.round((totalLessonCompletions / totalPossibleCompletions) * 100)
@@ -576,22 +587,27 @@ export function buildLearningAnalytics(
       : 0;
   const meanStars = lessonStarsStats.mean;
 
-  // 2. Quiz Performance Descriptive Stats (direct quiz_attempts or star-equivalent fallback)
+  // 2. Quiz Performance Descriptive Stats (direct quiz_attempts or all-time star-equivalent fallback)
   const useRawQuiz = scopedQuizAttempts.length > 0;
+  const allowLessonStarFallback = !useRawQuiz && !dateRangeApplied && recordedStarValues.length > 0;
   const quizScores: number[] = useRawQuiz
     ? scopedQuizAttempts.map((qa) => qa.scorePercentage)
-    : recordedStarValues.map((stars) => round2((stars / 3) * 100));
+    : allowLessonStarFallback
+      ? recordedStarValues.map((stars) => round2((stars / 3) * 100))
+      : [];
 
   const quizStats = computeDescriptiveStats(quizScores);
   const quizPassedCount = useRawQuiz
     ? scopedQuizAttempts.filter((qa) => qa.passed).length
-    : recordedStarValues.filter((s) => s >= 2).length;
+    : allowLessonStarFallback
+      ? recordedStarValues.filter((s) => s >= 2).length
+      : 0;
   const quizPerfectCount = quizScores.filter((s) => s >= 99.5).length;
 
   const quizPerformance: QuizPerformanceSummary = {
     source: useRawQuiz
       ? 'quiz_attempts'
-      : recordedStarValues.length > 0
+      : allowLessonStarFallback
         ? 'lesson_stars'
         : 'none',
     stats: quizStats,
@@ -736,9 +752,17 @@ export function buildLearningAnalytics(
         meanAccuracy: s.mean ?? 0,
         minAccuracy: s.min ?? 0,
         maxAccuracy: s.max ?? 0,
+        lowScoreCount: scores.filter((val) => val < 75).length,
       };
     })
-    .sort((a, b) => a.meanAccuracy - b.meanAccuracy)
+    .sort((a, b) => {
+      // Prioritize recurring phrases (2+ tries) ahead of single-attempt outliers
+      const aRecurring = a.attempts >= 2 ? 0 : 1;
+      const bRecurring = b.attempts >= 2 ? 0 : 1;
+      if (aRecurring !== bRecurring) return aRecurring - bRecurring;
+      if (a.meanAccuracy !== b.meanAccuracy) return a.meanAccuracy - b.meanAccuracy;
+      return b.attempts - a.attempts;
+    })
     .slice(0, 8);
 
   const pronunciationAnalytics: PronunciationAnalyticsSummary = {
@@ -781,7 +805,7 @@ export function buildLearningAnalytics(
       }
     }
 
-    const possible = unitLessons.length * scopedProgressList.length;
+    const possible = unitLessons.length * denomLearners;
     const completionRate = possible > 0 ? Math.round((completions / possible) * 100) : 0;
     const masteryRate =
       attempts > 0 ? Math.round((starSum / (attempts * 3)) * 100) : 0;
@@ -813,8 +837,10 @@ export function buildLearningAnalytics(
     })
     .slice(0, 8);
 
-  // Activity format exposure inside sub-perfect lessons
+  // Activity format attribution: prefer direct quiz attempt logs with activityType/activityId;
+  // otherwise deduplicate activity formats per lesson when attributing lesson star deficits.
   const lessonMetricMap = new Map(lessonMetrics.map((m) => [m.lessonId, m]));
+  const activityById = new Map(db.learning_activities.map((a) => [a.activityId, a]));
   const formatAgg = new Map<
     ActivityType,
     { activityCount: number; impactedAttempts: number; starLoss: number }
@@ -825,16 +851,55 @@ export function buildLearningAnalytics(
     ])
   );
 
+  const seenLessonTypes = new Map<string, Set<ActivityType>>();
   for (const act of db.learning_activities) {
     if (!scopedLessonIdSet.has(act.lessonId)) continue;
     const agg = formatAgg.get(act.type);
     if (!agg) continue;
     agg.activityCount += 1;
-    const lm = lessonMetricMap.get(act.lessonId);
-    if (lm && lm.subPerfectAttempts > 0) {
-      agg.impactedAttempts += lm.subPerfectAttempts;
+    let typeSet = seenLessonTypes.get(act.lessonId);
+    if (!typeSet) {
+      typeSet = new Set<ActivityType>();
+      seenLessonTypes.set(act.lessonId, typeSet);
+    }
+    typeSet.add(act.type);
+  }
+
+  const typedQuizErrors = scopedQuizAttempts
+    .map((qa) => {
+      const resolvedType =
+        qa.activityType ?? (qa.activityId ? activityById.get(qa.activityId)?.type : undefined);
+      return resolvedType ? { ...qa, resolvedType } : null;
+    })
+    .filter(
+      (qa): qa is QuizAttemptRecord & { resolvedType: ActivityType } =>
+        Boolean(qa) && (!qa!.passed || qa!.scorePercentage < 100)
+    );
+
+  const activityFormatAttributionSource: 'quiz_attempts' | 'lesson_stars' =
+    typedQuizErrors.length > 0 ? 'quiz_attempts' : 'lesson_stars';
+
+  if (typedQuizErrors.length > 0) {
+    for (const qa of typedQuizErrors) {
+      const agg = formatAgg.get(qa.resolvedType);
+      if (!agg) continue;
+      agg.impactedAttempts += 1;
+      agg.starLoss += Number(
+        Math.min(3, Math.max(0, (100 - qa.scorePercentage) / 33.33)).toFixed(2)
+      );
+    }
+  } else {
+    for (const [lid, types] of seenLessonTypes.entries()) {
+      const lm = lessonMetricMap.get(lid);
+      if (!lm || lm.subPerfectAttempts <= 0 || types.size === 0) continue;
       const avgStarDeficit = lm.avgStars !== null ? Math.max(0, 3 - lm.avgStars) : 0;
-      agg.starLoss += Number((avgStarDeficit * lm.attempts).toFixed(2));
+      const shareFactor = 1 / types.size;
+      for (const t of types) {
+        const agg = formatAgg.get(t);
+        if (!agg) continue;
+        agg.impactedAttempts += Number((lm.subPerfectAttempts * shareFactor).toFixed(2));
+        agg.starLoss += Number((avgStarDeficit * lm.attempts * shareFactor).toFixed(2));
+      }
     }
   }
 
@@ -855,7 +920,7 @@ export function buildLearningAnalytics(
         label,
         shortLabel: ACTIVITY_FORMAT_SHORT_LABELS[value],
         activityCount: agg.activityCount,
-        impactedAttempts: agg.impactedAttempts,
+        impactedAttempts: Math.round(agg.impactedAttempts),
         starLoss: Number(agg.starLoss.toFixed(1)),
         errorSharePct:
           totalImpactedSum > 0
@@ -914,6 +979,7 @@ export function buildLearningAnalytics(
         avgStars,
         subPerfectCount,
         tier: getMasteryTier(mastery),
+        hasProgress: Boolean(prog),
       };
     })
     .sort((a, b) => a.overallMasteryPercentage - b.overallMasteryPercentage);
@@ -942,6 +1008,7 @@ export function buildLearningAnalytics(
     lessonMetrics,
     commonErrorLessons,
     activityFormatErrors,
+    activityFormatAttributionSource,
     learnerRows,
   };
 }

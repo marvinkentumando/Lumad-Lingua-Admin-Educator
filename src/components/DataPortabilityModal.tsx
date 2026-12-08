@@ -1,6 +1,7 @@
-import { useEffect, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { AlertTriangle, Download, RotateCcw, Upload, X } from 'lucide-react';
 import type { LumadDatabase } from '../types/lumad';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface DataPortabilityModalProps {
   open: boolean;
@@ -42,19 +43,21 @@ export function DataPortabilityModal({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [pendingImport, setPendingImport] = useState<PendingImportPreview | null>(null);
 
+  const modalRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (!open) {
       setPendingImport(null);
-      return;
     }
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [open, busy, onClose]);
+  }, [open]);
+
+  useFocusTrap({
+    open,
+    containerRef: modalRef,
+    onEscape: () => {
+      if (!busy) onClose();
+    },
+  });
 
   if (!open) return null;
 
@@ -169,7 +172,7 @@ export function DataPortabilityModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-forest-900/60 p-4 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) {
           onClose();
@@ -179,7 +182,11 @@ export function DataPortabilityModal({
       aria-modal="true"
       aria-labelledby="data-portability-title"
     >
-      <div className="brand-modal w-full max-w-lg max-h-[90vh] overflow-y-auto p-6">
+      <div
+        ref={modalRef}
+        tabIndex={-1}
+        className="brand-modal w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 outline-none"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-cream-border/70 pb-4">
           <div>
             <h2 id="data-portability-title" className="font-display text-xl font-semibold text-cream-text">
@@ -256,8 +263,8 @@ export function DataPortabilityModal({
                   </div>
                 </div>
 
-                <div className="overflow-hidden rounded-[12px] border border-cream-border bg-cream-surface">
-                  <table className="w-full text-left text-xs">
+                <div className="overflow-x-auto rounded-[12px] border border-cream-border bg-cream-surface">
+                  <table className="w-full min-w-[320px] text-left text-xs">
                     <thead className="border-b border-cream-border bg-cream-tint/50 text-[11px] font-bold uppercase tracking-wider text-cream-text2">
                       <tr>
                         <th className="px-3 py-2">Collection</th>

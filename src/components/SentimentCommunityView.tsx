@@ -207,7 +207,14 @@ export function SentimentCommunityView({
           setEditingDataset(cloneSentimentDataset(active));
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!isMountedRef.current) return;
+        setError(
+          err instanceof Error
+            ? `Failed to load classifier datasets: ${err.message}`
+            : 'Failed to load classifier datasets.'
+        );
+      });
   }, [selectedDatasetId]);
 
   const activeClassifierDataset = useMemo(

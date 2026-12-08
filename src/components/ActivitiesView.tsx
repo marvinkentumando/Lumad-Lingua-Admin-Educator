@@ -6,6 +6,7 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  Download,
   Eye,
   Pencil,
   Plus,
@@ -23,6 +24,7 @@ import {
   type Lesson,
   type VocabularyEntry,
 } from '../types/lumad';
+import { buildActivitiesCsv } from '../lib/curriculumCsvExport';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { PaginationBar } from './PaginationBar';
@@ -204,6 +206,20 @@ export function ActivitiesView({
     const start = (safePage - 1) * ACTIVITIES_PAGE_SIZE;
     return filteredActivities.slice(start, start + ACTIVITIES_PAGE_SIZE);
   }, [filteredActivities, safePage]);
+
+  const handleExportCsv = () => {
+    const csv = buildActivitiesCsv(filteredActivities, lessonMap, unitMap);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `mansaka_activities_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${filteredActivities.length} learning activity record(s) to CSV.`);
+  };
 
   const canReorder = !readOnly && lessonFilter !== 'all' && !search.trim() && typeFilter === 'all';
 
@@ -572,6 +588,17 @@ export function ActivitiesView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {filteredActivities.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap px-4 py-2 text-sm"
+              aria-label="Export learning activities to CSV"
+            >
+              <Download className="h-4 w-4 text-forest-700 dark:text-gold-400" aria-hidden="true" />
+              <span>Export CSV</span>
+            </button>
+          )}
           {lessons.length > 0 && (
             <button
               type="button"

@@ -57,6 +57,11 @@ const LessonsView = lazy(() =>
 const OverviewView = lazy(() =>
   import('./components/OverviewView').then((m) => ({ default: m.OverviewView }))
 );
+const PronunciationEvaluationView = lazy(() =>
+  import('./components/PronunciationEvaluationView').then((m) => ({
+    default: m.PronunciationEvaluationView,
+  }))
+);
 const SentimentOverviewView = lazy(() =>
   import('./components/SentimentOverviewView').then((m) => ({ default: m.SentimentOverviewView }))
 );
@@ -226,6 +231,11 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'Audit Log',
     subtitle: 'Track administrative actions, role changes, bulk imports, and security events.',
   },
+  pronunciation_evaluation: {
+    title: 'Pronunciation Model Evaluation',
+    subtitle:
+      'Compare DTW + HMM, DTW, and HMM acoustic scoring, threshold sensitivity, and native-speaker calibration.',
+  },
 };
 
 const EDUCATOR_RESTRICTED_SECTIONS = new Set<NavSection>([
@@ -235,6 +245,7 @@ const EDUCATOR_RESTRICTED_SECTIONS = new Set<NavSection>([
   'sentiment_logs',
   'sentiment_keywords',
   'sentiment_benchmarks',
+  'pronunciation_evaluation',
   'audit_logs',
 ]);
 
@@ -315,6 +326,7 @@ const VALID_NAV_SECTIONS = new Set<NavSection>([
   'sentiment_logs',
   'sentiment_keywords',
   'sentiment_benchmarks',
+  'pronunciation_evaluation',
   'audit_logs',
 ]);
 
@@ -3140,6 +3152,7 @@ export default function App() {
                   <SettingsView
                     settings={appSettings}
                     onSave={handleSaveSettings}
+                    onNavigate={handleNavigate}
                     onDirtyChange={setSettingsDirty}
                     onAuditTokenEvent={(evt) =>
                       logAdminEvent({
@@ -3154,6 +3167,29 @@ export default function App() {
                         details: evt.details,
                       })
                     }
+                  />
+                )}
+
+                {activeSection === 'pronunciation_evaluation' && activeRole === 'admin' && (
+                  <PronunciationEvaluationView
+                    db={db}
+                    userRoles={adminRoles}
+                    configuredAlgorithm={appSettings.pronunciationAlgorithm}
+                    onNavigate={handleNavigate}
+                    onAuditEvent={(evt) =>
+                      logAdminEvent({
+                        action: 'settings_update',
+                        collection: 'pronunciation_calibration',
+                        targetId: evt.targetId,
+                        summary: evt.summary,
+                        notificationTitle: 'Pronunciation calibration updated',
+                        notificationMessage: evt.summary,
+                        category: 'system',
+                        targetSection: 'pronunciation_evaluation',
+                        details: evt.details,
+                      })
+                    }
+                    onNotify={showToast}
                   />
                 )}
 
@@ -3304,7 +3340,7 @@ export default function App() {
 
       {toast && (
         <div
-          className="fixed bottom-5 right-5 z-50 rounded-[16px] border border-gold-500/50 bg-forest-700 px-4 py-2.5 text-sm font-bold text-gold-50 shadow-[0_4px_0_0_#030A04]"
+          className="fixed bottom-5 right-5 z-50 max-w-[calc(100vw-2.5rem)] rounded-[16px] border border-gold-500/50 bg-forest-700 px-4 py-2.5 text-sm font-bold text-gold-50 shadow-[0_4px_0_0_#030A04]"
           role="status"
           aria-live="polite"
         >

@@ -1,20 +1,11 @@
 import type {
   SentimentAnalysisModel,
+  SentimentBenchmarkItem,
   SentimentDataset,
   SentimentType,
 } from '../types/lumad';
 
-export interface SentimentBenchmarkItem {
-  id: string;
-  text: string;
-  groundTruth: SentimentType;
-  dialect: 'Mansaka' | 'Mixed Mansaka';
-  translation: string;
-  domain: 'Community' | 'Cultural Heritage' | 'Education' | 'Everyday Life';
-  isCustom?: boolean;
-  needsLinguisticReview?: boolean;
-  reviewNote?: string;
-}
+export type { SentimentBenchmarkItem };
 
 export interface ModelPerClassMetrics {
   sentiment: SentimentType;

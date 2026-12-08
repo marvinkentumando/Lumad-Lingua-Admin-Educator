@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -20,6 +20,7 @@ import {
   bulkUpdateActivityAudioPaths,
   bulkUpdateLessonFlashcardAudioPaths,
 } from '../lib/firestoreService';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface CurriculumHealthModalProps {
   open: boolean;
@@ -131,14 +132,15 @@ export function CurriculumHealthModal({
     void runStorageCheck(false);
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  const modalRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap({
+    open,
+    containerRef: modalRef,
+    onEscape: () => {
+      if (!repairing) onClose();
+    },
+  });
 
   const report = useMemo(
     () => analyzeCurriculumHealth(db, storagePaths),
@@ -161,8 +163,17 @@ export function CurriculumHealthModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="curriculum-health-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !repairing) {
+          onClose();
+        }
+      }}
     >
-      <div className="brand-modal flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden bg-cream-surface">
+      <div
+        ref={modalRef}
+        tabIndex={-1}
+        className="brand-modal flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden bg-cream-surface outline-none"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-cream-border/70 px-6 py-4">
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-gold-400/50 bg-gold-50 text-gold-800 dark:bg-gold-500/20 dark:text-gold-400">

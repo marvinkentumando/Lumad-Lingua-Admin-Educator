@@ -5,6 +5,7 @@ import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface SentimentBenchmarkModalProps {
   open: boolean;
+  mode?: 'create' | 'edit';
   text: string;
   onTextChange: (text: string) => void;
   translation: string;
@@ -23,6 +24,7 @@ interface SentimentBenchmarkModalProps {
 
 export function SentimentBenchmarkModal({
   open,
+  mode = 'create',
   text,
   onTextChange,
   translation,
@@ -68,10 +70,14 @@ export function SentimentBenchmarkModal({
               className="font-display text-base font-bold text-cream-text flex items-center gap-2"
             >
               <Database className="h-4 w-4 text-forest-700" aria-hidden="true" />
-              <span>Add Benchmark Test Sentence</span>
+              <span>
+                {mode === 'edit' ? 'Edit Custom Benchmark Sentence' : 'Add Benchmark Test Sentence'}
+              </span>
             </h3>
             <p className="text-xs text-cream-text2">
-              Add an annotated ground-truth sentence to evaluate against classifier algorithms.
+              {mode === 'edit'
+                ? 'Update this custom ground-truth sentence and recompute classifier metrics.'
+                : 'Add an annotated ground-truth sentence to evaluate against classifier algorithms.'}
             </p>
           </div>
           <button
@@ -235,7 +241,7 @@ export function SentimentBenchmarkModal({
             disabled={!text.trim()}
             className="brand-btn-primary px-4 py-2 text-xs disabled:opacity-50"
           >
-            Add to Benchmark Suite
+            {mode === 'edit' ? 'Save Changes' : 'Add to Benchmark Suite'}
           </button>
         </div>
       </div>

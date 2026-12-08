@@ -1,8 +1,9 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  Download,
   Lock,
   Pencil,
   Plus,
@@ -13,9 +14,13 @@ import {
 } from 'lucide-react';
 import type { LearningActivity, LearningUnit, Lesson } from '../types/lumad';
 import type { BulkUnitsImportResult } from '../lib/firestoreService';
+import { buildUnitsCsv } from '../lib/curriculumCsvExport';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PaginationBar } from './PaginationBar';
 import { SlideOverDrawer } from './SlideOverDrawer';
 import { UnitsCsvImportModal } from './UnitsCsvImportModal';
+
+const UNITS_PAGE_SIZE = 12;
 
 interface UnitsViewProps {
   units: LearningUnit[];
@@ -53,6 +58,7 @@ export function UnitsView({
 }: UnitsViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
+  const [currentPage, setCurrentPage] = useState(1);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [importUnitsModalOpen, setImportUnitsModalOpen] = useState(false);
@@ -108,6 +114,35 @@ export function UnitsView({
     }
     return counts;
   }, [lessons, activities]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedUnits.length / UNITS_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const startIndex = (safePage - 1) * UNITS_PAGE_SIZE;
+  const paginatedUnits = useMemo(
+    () => sortedUnits.slice(startIndex, startIndex + UNITS_PAGE_SIZE),
+    [sortedUnits, startIndex]
+  );
+
+  const handleExportCsv = () => {
+    const csv = buildUnitsCsv(sortedUnits, unitCountsById);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `mansaka_units_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${sortedUnits.length} learning unit(s) to CSV.`);
+  };
 
   const openCreate = () => {
     const nextNum =
@@ -249,7 +284,10 @@ export function UnitsView({
             <input
               type="search"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setCurrentPage(1);
+              }}
               placeholder="Search units by title or category..."
               className="brand-input w-full py-2 pl-10 pr-3 text-sm"
               aria-label="Search learning units"
@@ -261,7 +299,10 @@ export function UnitsView({
               <button
                 key={status}
                 type="button"
-                onClick={() => setStatusFilter(status)}
+                onClick={() => {
+                  setStatusFilter(status);
+                  setCurrentPage(1);
+                }}
                 className={`whitespace-nowrap rounded-[12px] px-3 py-1 text-xs font-bold capitalize transition-colors ${
                   statusFilter === status
                     ? 'bg-cream-surface text-cream-text shadow-xs'
@@ -274,42 +315,55 @@ export function UnitsView({
           </div>
         </div>
 
-        {!readOnly && (
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {onDeleteAll && units.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDeleteError(null);
-                  setDeleteAllOpen(true);
-                }}
-                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-semantic-red-dark hover:bg-semantic-red/10"
-                title="Delete all learning units"
-              >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-                <span>Delete All Units ({units.length})</span>
-              </button>
-            )}
-            {onImportUnits && (
-              <button
-                type="button"
-                onClick={() => setImportUnitsModalOpen(true)}
-                className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
-              >
-                <Upload className="h-4 w-4" aria-hidden="true" />
-                <span>Import Units CSV</span>
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {sortedUnits.length > 0 && (
             <button
               type="button"
-              onClick={openCreate}
-              className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+              onClick={handleExportCsv}
+              className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+              aria-label="Export learning units to CSV"
             >
-              <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
-              <span>New Unit</span>
+              <Download className="h-4 w-4 text-forest-700 dark:text-gold-400" aria-hidden="true" />
+              <span>Export CSV</span>
             </button>
-          </div>
-        )}
+          )}
+          {!readOnly && (
+            <>
+              {onDeleteAll && units.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeleteAllOpen(true);
+                  }}
+                  className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-semantic-red-dark hover:bg-semantic-red/10"
+                  title="Delete all learning units"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Delete All Units ({units.length})</span>
+                </button>
+              )}
+              {onImportUnits && (
+                <button
+                  type="button"
+                  onClick={() => setImportUnitsModalOpen(true)}
+                  className="brand-btn-secondary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm text-forest-500"
+                >
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  <span>Import Units CSV</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openCreate}
+                className="brand-btn-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 px-4 py-2 text-sm"
+              >
+                <Plus className="h-4 w-4 text-gold-400" aria-hidden="true" />
+                <span>New Unit</span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {actionError && (
@@ -352,125 +406,137 @@ export function UnitsView({
           )}
         </div>
       ) : (
-        <div className="brand-card overflow-hidden">
-          <div className="divide-y divide-cream-border/70">
-            {sortedUnits.map((unit, idx) => {
-              const counts = unitCountsById.get(unit.unitId) ?? { lessons: 0, activities: 0 };
-              const unitLessons = { length: counts.lessons };
-              const unitActivities = { length: counts.activities };
+        <div className="space-y-4">
+          <div className="brand-card overflow-hidden">
+            <div className="divide-y divide-cream-border/70">
+              {paginatedUnits.map((unit, idx) => {
+                const globalIdx = startIndex + idx;
+                const counts = unitCountsById.get(unit.unitId) ?? { lessons: 0, activities: 0 };
+                const unitLessons = { length: counts.lessons };
+                const unitActivities = { length: counts.activities };
 
-              return (
-                <div
-                  key={unit.unitId}
-                  className="flex flex-col justify-between gap-4 p-5 transition-colors hover:bg-gold-50 md:flex-row md:items-center"
-                >
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-cream-text2">
-                      <span className="font-mono font-semibold text-cream-text tabular-nums">
-                        Unit {unit.unitNumber}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-semibold">{unit.category}</span>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className={`inline-flex items-center gap-1 font-bold ${
-                          unit.isUnlocked ? 'text-semantic-green-dark' : 'text-terracotta'
-                        }`}
-                      >
-                        {unit.isUnlocked ? (
-                          <>
-                            <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Unlocked</span>
-                          </>
-                        ) : (
-                          <>
-                            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Locked</span>
-                          </>
-                        )}
-                      </span>
+                return (
+                  <div
+                    key={unit.unitId}
+                    className="flex flex-col justify-between gap-4 p-5 transition-colors hover:bg-gold-50 md:flex-row md:items-center"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-cream-text2">
+                        <span className="font-mono font-semibold text-cream-text tabular-nums">
+                          Unit {unit.unitNumber}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-semibold">{unit.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={`inline-flex items-center gap-1 font-bold ${
+                            unit.isUnlocked ? 'text-semantic-green-dark' : 'text-terracotta'
+                          }`}
+                        >
+                          {unit.isUnlocked ? (
+                            <>
+                              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Unlocked</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Locked</span>
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      <h3 className="font-display text-lg font-semibold text-cream-text">{unit.title}</h3>
+                      <p className="max-w-2xl text-sm text-cream-text2">{unit.description}</p>
+
+                      <div className="pt-1 text-xs font-mono text-cream-text2 tabular-nums">
+                        {unitLessons.length} lessons · {unitActivities.length} activities
+                      </div>
                     </div>
 
-                    <h3 className="font-display text-lg font-semibold text-cream-text">{unit.title}</h3>
-                    <p className="max-w-2xl text-sm text-cream-text2">{unit.description}</p>
-
-                    <div className="pt-1 text-xs font-mono text-cream-text2 tabular-nums">
-                      {unitLessons.length} lessons · {unitActivities.length} activities
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {!readOnly && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleLock(unit)}
+                          disabled={togglingUnitId === unit.unitId}
+                          className="brand-btn-secondary whitespace-nowrap px-3 py-1.5 text-xs disabled:opacity-50"
+                        >
+                          {togglingUnitId === unit.unitId
+                            ? 'Updating...'
+                            : unit.isUnlocked
+                              ? 'Lock Unit'
+                              : 'Unlock Unit'}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => void handleToggleLock(unit)}
-                        disabled={togglingUnitId === unit.unitId}
-                        className="brand-btn-secondary whitespace-nowrap px-3 py-1.5 text-xs disabled:opacity-50"
+                        onClick={() => onOpenUnitLessons(unit.unitId)}
+                        className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs text-forest-500"
                       >
-                        {togglingUnitId === unit.unitId
-                          ? 'Updating...'
-                          : unit.isUnlocked
-                            ? 'Lock Unit'
-                            : 'Unlock Unit'}
+                        <span>View Lessons</span>
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onOpenUnitLessons(unit.unitId)}
-                      className="brand-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs text-forest-500"
-                    >
-                      <span>View Lessons</span>
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                    {!readOnly && (
-                      <>
-                        {canReorder && (
-                          <div className="inline-flex items-center gap-0.5 rounded-[12px] border border-cream-border bg-cream-tint/40 p-0.5">
-                            <button
-                              type="button"
-                              onClick={() => void handleMoveUnit(idx, -1)}
-                              disabled={idx === 0 || reorderingUnitId !== null}
-                              className="rounded-[9px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
-                              aria-label={`Move ${unit.title} earlier`}
-                              title="Move unit up"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleMoveUnit(idx, 1)}
-                              disabled={idx === sortedUnits.length - 1 || reorderingUnitId !== null}
-                              className="rounded-[9px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
-                              aria-label={`Move ${unit.title} later`}
-                              title="Move unit down"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openEdit(unit)}
-                          className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
-                          aria-label={`Edit ${unit.title}`}
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeletingUnit(unit)}
-                          className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
-                          aria-label={`Delete ${unit.title}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </>
-                    )}
+                      {!readOnly && (
+                        <>
+                          {canReorder && (
+                            <div className="inline-flex items-center gap-0.5 rounded-[12px] border border-cream-border bg-cream-tint/40 p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleMoveUnit(globalIdx, -1)}
+                                disabled={globalIdx === 0 || reorderingUnitId !== null}
+                                className="rounded-[9px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
+                                aria-label={`Move ${unit.title} earlier`}
+                                title="Move unit up"
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleMoveUnit(globalIdx, 1)}
+                                disabled={globalIdx === sortedUnits.length - 1 || reorderingUnitId !== null}
+                                className="rounded-[9px] p-1.5 text-cream-text2 hover:bg-gold-100 hover:text-cream-text disabled:opacity-30"
+                                aria-label={`Move ${unit.title} later`}
+                                title="Move unit down"
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openEdit(unit)}
+                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-gold-100 hover:text-cream-text"
+                            aria-label={`Edit ${unit.title}`}
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingUnit(unit)}
+                            className="rounded-[12px] p-2 text-cream-text2 hover:bg-semantic-red/10 hover:text-semantic-red-dark"
+                            aria-label={`Delete ${unit.title}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
+
+          <PaginationBar
+            currentPage={safePage}
+            totalPages={totalPages}
+            totalItems={sortedUnits.length}
+            pageSize={UNITS_PAGE_SIZE}
+            itemLabel="units"
+            onPageChange={setCurrentPage}
+          />
         </div>
       )}
 

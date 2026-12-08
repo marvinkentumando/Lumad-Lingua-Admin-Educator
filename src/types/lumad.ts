@@ -166,6 +166,19 @@ export interface SentimentLog {
   createdAt?: string;
 }
 
+export interface SentimentBenchmarkItem {
+  id: string;
+  text: string;
+  groundTruth: SentimentType;
+  dialect: 'Mansaka' | 'Mixed Mansaka';
+  translation: string;
+  domain: 'Community' | 'Cultural Heritage' | 'Education' | 'Everyday Life';
+  isCustom?: boolean;
+  needsLinguisticReview?: boolean;
+  reviewNote?: string;
+  updatedAt?: string;
+}
+
 export interface SentimentDataset {
   datasetId: string;
   name: string;
@@ -173,6 +186,7 @@ export interface SentimentDataset {
   keywordsPositive: string[];
   keywordsNegative: string[];
   keywordsNeutral: string[];
+  customBenchmarks?: SentimentBenchmarkItem[];
   isActive: boolean;
   updatedAt?: string;
   updatedBy?: string;
@@ -194,7 +208,8 @@ export type NavSection =
   | 'sentiment_logs'
   | 'sentiment_keywords'
   | 'sentiment_benchmarks'
-  | 'audit_logs';
+  | 'audit_logs'
+  | 'pronunciation_evaluation';
 
 export type AdminRole = 'admin' | 'educator' | 'learner';
 
@@ -209,7 +224,7 @@ export interface AdminRecord {
   updatedAt?: string;
 }
 
-export type PronunciationAlgorithm = 'dtw_hmm' | 'dtw_only' | 'hmm_only';
+export type PronunciationAlgorithm = 'dtw_hmm' | 'dtw_only' | 'hmm_only' | 'dtw' | 'hmm' | 'pitch';
 
 export type SentimentAnalysisModel = 'ensemble' | 'naive_bayes' | 'svm' | 'logistic_regression';
 
@@ -295,4 +310,15 @@ export interface PronunciationAttemptRecord {
   createdAt: string;
 }
 
+export interface PronunciationCalibrationEntry {
+  attemptId: string;
+  targetMansaka: string;
+  algorithm: string;
+  modelScore: number;
+  expectedPass: boolean;
+  humanScore?: number;
+  reviewerNote?: string;
+  reviewedBy?: string;
+  updatedAt: string;
+}
 
